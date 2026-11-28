@@ -21,7 +21,7 @@ function onlineQueueDeviceDefenseGate(PDO $db,array &$records,array &$pending,ar
  $ids=array_column(array_column($rows,'token'),'id');$eligible=[];$parties=[];$damageTargets=[];
  foreach($rows as$row){$token=$row['token'];if($row['health']['hp']>0&&($device['definition']['noDefensePossible']??false)!==true)$eligible[]=$token['id'];$parties[$token['id']]=onlineDefenseParty($db,onlineDeviceOverlayRecords($records,$pending),$token,$map);$damageTargets[]=['tokenId'=>$token['id'],'damagePercent'=>$row['damagePercent'],'amount'=>(int)round($rolled['total']*$row['damagePercent']/100)];}
  $attack=['id'=>'attack-'.randomToken(16),'requestId'=>$eventId,'sceneId'=>$device['sceneId'],'layerId'=>$device['layerId'],'sourceTokenId'=>$device['id'],'deviceOrigin'=>$device['id'],'sourceName'=>$device['name'],'targetTokenId'=>$device['id'],'targetName'=>'Cibles du dispositif','accountId'=>$identity['id'],'attackerRole'=>'gm','playerName'=>$device['name'],'visibility'=>'gm','attackId'=>$device['abilityId'],'attackName'=>$device['name'],'attackKind'=>'ability','status'=>'pending','validationKind'=>'area-gate','areaAnchorOnly'=>true,'damage'=>[],'finalDamage'=>0,'opposed'=>false,'createdAt'=>$now,
-  'areaGate'=>['version'=>1,'kind'=>'device-damage','deferred'=>true,'defenseStatId'=>'','targetTokenIds'=>$ids,'defenseEligibleTokenIds'=>$eligible,'sourcePoint'=>['x'=>$device['x'],'y'=>$device['y'],'size'=>$device['size']??1],'sourceParty'=>['unitId'=>unitIdForToken($device)],'targetParties'=>$parties,'deviceDamage'=>['effectType'=>$effectType,'device'=>$device,'origin'=>onlineDeviceDefenseOrigin($device),'rolled'=>$rolled,'targets'=>$damageTargets]]];
+  'areaGate'=>['version'=>1,'kind'=>'device-damage','deferred'=>true,'defenseStatId'=>'','targetTokenIds'=>$ids,'defenseEligibleTokenIds'=>$eligible,'sourcePoint'=>['x'=>$device['x'],'y'=>$device['y'],'size'=>$device['size']??1],'sourceParty'=>['unitId'=>unitIdForToken($device)],'targetParties'=>$parties,'targetNames'=>array_column(array_column($rows, 'token'), 'name', 'id'),'deviceDamage'=>['effectType'=>$effectType,'device'=>$device,'origin'=>onlineDeviceDefenseOrigin($device),'rolled'=>$rolled,'targets'=>$damageTargets]]];
  $activity=$pending['activity']['payload']??$activity;$activity['pendingAttacks'][]=$attack;$activity['attackReceipts'][]=['requestId'=>$eventId,'accountId'=>$identity['id'],'requestSignature'=>json_encode([$device['id'],$effectType,$requestId],JSON_THROW_ON_ERROR),'expiresAt'=>$now+XAR_ATTACK_RECEIPT_TTL_MILLISECONDS,'attack'=>$attack];queueOnlineDomainUpsert($pending,$records,'activity',$activity);return $attack;
 }
 function onlineResolveDeviceDefenseGate(PDO $db,array &$records,array &$pending,array $identity,array $arguments,array $attack):array{
@@ -37,9 +37,26 @@ function onlineResolveDeviceDefenseGate(PDO $db,array &$records,array &$pending,
  if($arguments['decision']==='approve'){
   $state=onlineDeviceSelectScene(onlineDeviceState($db,$records,$pending),$attack['sceneId'],$attack['layerId']);$device=null;foreach($state['devices']['devices']as$entry)if($entry['id']===$snapshot['device']['id'])$device=$entry;
   if($device===null||dsCanonical(onlineDeviceDefenseOrigin($device))!==dsCanonical($snapshot['origin']))throw new RuntimeException('L’origine du dispositif a changé. Refusez cette demande.',409);
-  $targets=[];$eligible=[];foreach($snapshot['targets']as$row){$token=null;foreach($state['map']['tokens']as$entry)if($entry['id']===$row['tokenId'])$token=$entry;if($token===null)throw new RuntimeException('Une cible du dispositif a changé. Refusez cette demande.',409);$health=onlineDeviceDefenseHealth($db,$records,$pending,$token);
-   if((!empty($token['hidden'])&&(applicationEffectiveBeamDefinition($snapshot['device'])['affectUnseen']??false)!==true)||$health['dead']||dsCanonical(onlineDefenseParty($db,onlineDeviceOverlayRecords($records,$pending),$token,$state['map']))!==dsCanonical($gate['targetParties'][$row['tokenId']]))throw new RuntimeException('Une cible du dispositif a changé. Refusez cette demande.',409);
-   if($health['hp']>0&&($snapshot['device']['definition']['noDefensePossible']??false)!==true)$eligible[]=$row['tokenId'];$targets[]=[...$row,'token'=>$token];
+  $targets = [];
+  $eligible = [];
+  $issues = [];
+  $tokensById = array_column($state['map']['tokens'], null, 'id');
+  foreach ($snapshot['targets'] as $row) {
+   $id = $row['tokenId'];
+   $token = $tokensById[$id] ?? null;
+   $health = $token === null ? null : onlineDeviceDefenseHealth($db, $records, $pending, $token);
+   if ($token === null || (!empty($token['hidden']) && (applicationEffectiveBeamDefinition($snapshot['device'])['affectUnseen'] ?? false) !== true)
+       || $health['dead'] || dsCanonical(onlineDefenseParty($db, onlineDeviceOverlayRecords($records, $pending),
+           $token, $state['map'])) !== dsCanonical($gate['targetParties'][$id])) {
+    $issues[] = onlineAreaGateMovementDetail($db, $records, $pending, $attack, $state['map'], $id, $token,
+     $token === null ? 'n’est plus sur la scène' : 'a changé depuis la préparation du dispositif');
+    continue;
+   }
+   if ($health['hp'] > 0 && ($snapshot['device']['definition']['noDefensePossible'] ?? false) !== true) $eligible[] = $id;
+   $targets[] = [...$row, 'token'=>$token];
+  }
+  if ($issues !== []) {
+   throw new OnlineAreaGateMovementConflict('Une cible du dispositif a changé.', $issues);
   }
   if(!onlineDefenseIdsEqual($eligible,$gate['defenseEligibleTokenIds']))throw new RuntimeException('Les cibles pouvant se défendre ont changé.',409);
   $initiative=$pending['initiative:'.$attack['sceneId']]['payload']??applicationDomainPayload($records,'initiative:'.$attack['sceneId']);$pendingSlots=($initiative['active']??false)===true?count($allowed):count($targets);

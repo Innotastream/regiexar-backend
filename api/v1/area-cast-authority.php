@@ -63,6 +63,7 @@ function onlineBeginAreaCastGate(PDO $connection,array &$records,array &$pending
     $attack['areaGate']['sourceUnitId']=unitIdForToken($source);$attack['areaGate']['sourceControllerId']=onlineTokenControllerIdFromRecords($connection,$records,$source);
     $map['tokens']=onlineSceneTokensForLights($connection,$records,$pending,$sceneId);$attack['areaGate']['kind']='chance';$attack['areaGate']['defenseStatId']='character-stat-agility';$attack['areaGate']['defenseEligibleTokenIds']=[];$attack['areaGate']['sourceParty']=onlineDefenseParty($connection,$records,$source,$map);$attack['areaGate']['targetParties']=[];
     foreach($targets as$target){$attack['areaGate']['targetParties'][$target['id']]=onlineDefenseParty($connection,$records,$target,$map);if(($ability['noDefensePossible']??false)!==true&&(float)($target['hp']??0)>0)$attack['areaGate']['defenseEligibleTokenIds'][]=$target['id'];}
+    $attack['areaGate']['targetNames']=array_column($targets,'name','id');
     $attack['areaGate']['targetUnitIds']=[];foreach($targets as $target)$attack['areaGate']['targetUnitIds'][$target['id']]=unitIdForToken($target);
     if (onlineWantsTotalOpposition($arguments)) $attack['areaGate']['oppositionMode'] = 'total';
     $activity=$pending['activity']['payload']??$activity;
@@ -91,7 +92,9 @@ function onlineCurrentChanceConeTargets(PDO $connection, array &$records, array 
         || ($role === 'player' && ($sourceController !== $accountId || !empty($source['hidden'])))
         || !onlineTokenOnActiveLayer($source, $map)
         || canonicalApplicationDomainValue($sourceParty) !== canonicalApplicationDomainValue($gate['sourceParty'] ?? null)) {
-        throw new RuntimeException('Le lanceur a changé de position, de taille, de niveau ou de visibilité. Refusez cette tentative et visez à nouveau.', 409);
+        $issue = onlineAreaGateMovementDetail($connection, $records, $pending, $attack, $map, $source['id'],
+            $source, 'a changé depuis la préparation du cône');
+        throw new OnlineAreaGateMovementConflict('Le lanceur a changé.', [$issue]);
     }
     $aim = applicationAreaTargetPoint($gate['targetPoint'] ?? null, $attack['layerId']);
     $targeting = $ability['damageTargeting'];
@@ -113,6 +116,7 @@ function onlineCurrentChanceConeTargets(PDO $connection, array &$records, array 
     $eligible = [];
     foreach (applicationConeAreaTargets($tokens, $source, $aim, $map, $length) as $target) {
         $id = $target['id'];
+        if (in_array($id, $gate['removedTargetTokenIds'] ?? [], true)) continue;
         $controller = onlineTokenControllerIdFromRecords($connection, $records, $target);
         if (!applicationDamageAreaAffects($targeting, $source['id'], $sourceController, $id, $controller,
             $sourceParty['unitId'], unitIdForToken($target))
@@ -133,7 +137,8 @@ function onlineCurrentChanceConeTargets(PDO $connection, array &$records, array 
     }
     $targetIds = $gate['targetTokenIds'];
     if (!onlineDefenseIdsEqual(array_keys($targets), $targetIds)) {
-        throw new RuntimeException('Les unités visibles et à portée dans le cône ont changé. Refusez cette tentative et visez à nouveau.', 409);
+        $issues = onlineAreaGateTargetChanges($connection, $records, $pending, $attack, $map, array_keys($targets));
+        throw new OnlineAreaGateMovementConflict('Les unités visibles et à portée dans le cône ont changé.', $issues);
     }
     $identityKeys = array_fill_keys(['unitId', 'controllerId', 'layerId'], true);
     foreach ($targetIds as $id) {
@@ -153,7 +158,15 @@ function onlineCurrentChanceConeTargets(PDO $connection, array &$records, array 
 
 function onlineResolveAreaCastGate(PDO $connection,array &$records,array &$pending,array $identity,array $arguments,bool $isGm): array {
     if(!$isGm)throw new RuntimeException('Seul le MJ choisit les esquives de la zone.',403);
-    if(($arguments['confirmed']??false)!==true||!in_array($arguments['decision']??'',['approve','reject'],true))throw new RuntimeException('Confirmez la décision de la zone.',400);
+    if (($arguments['confirmed'] ?? false) !== true
+        || !in_array($arguments['decision'] ?? '', ['approve','reject','restore-position'], true)) {
+        throw new RuntimeException('Confirmez la décision de la zone.',400);
+    }
+    if ($arguments['decision'] === 'restore-position') {
+        $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
+        return onlineRestoreAreaGatePosition($connection, $records, $pending,
+            onlineLightPendingDomainPayload($records, $pending, 'activity'), $arguments);
+    }
     if (array_key_exists('oppositionMode', $arguments)
         && (!onlineWantsTotalOpposition($arguments) || $arguments['decision'] !== 'approve')) {
         throw new RuntimeException('Le mode d’opposition de la zone est invalide.',400);
@@ -227,12 +240,22 @@ function onlineResolveAreaCastGate(PDO $connection,array &$records,array &$pendi
         }
         $map['tokens'] = $tokens;
         $source=null;foreach($tokens as $token)if($token['id']===$attack['sourceTokenId'])$source=$token;
-        if(!$source)throw new RuntimeException('Le lanceur n’existe plus. Refusez cette tentative.',409);
+        if (!$source) {
+            $issue = onlineAreaGateMovementDetail($connection, $records, $pending, $attack, $map,
+                $attack['sourceTokenId'], null, 'n’est plus sur la scène');
+            throw new OnlineAreaGateMovementConflict('Le lanceur n’existe plus.', [$issue]);
+        }
         if(unitUsesCharacterSheet($source)){$key='character:'.$source['characterId'];$records=array_replace($records,applicationDomainRecords($connection,[$key]));$source=synchronizeOnlineCharacterToken($source,$pending[$key]['payload']??applicationDomainPayload($records,$key));}
         $ability=null;foreach(normalizeOnlineAbilities($source['abilities']??[]) as $row)if($row['id']===$attack['attackId'])$ability=$row;
         $snapshot=applicationConfiguredElementalBreath($attack['areaGate']['ability']);
         if(!$ability||canonicalApplicationDomainValue($ability)!==canonicalApplicationDomainValue($snapshot))throw new RuntimeException('La compétence du lanceur a changé. Refusez cette tentative.',409);
-        if(onlineTokenLayerId($source)!==$attack['layerId']||unitIdForToken($source)!==$attack['areaGate']['sourceUnitId']||onlineTokenControllerIdFromRecords($connection,$records,$source)!==$attack['areaGate']['sourceControllerId']||(float)($source['hp']??0)<=0)throw new RuntimeException('Le porteur du souffle a changé ou ne peut plus agir. Refusez cette tentative.',409);
+        if (onlineTokenLayerId($source, $map) !== $attack['layerId'] || unitIdForToken($source) !== $attack['areaGate']['sourceUnitId']
+            || onlineTokenControllerIdFromRecords($connection,$records,$source) !== $attack['areaGate']['sourceControllerId']
+            || (float) ($source['hp'] ?? 0) <= 0) {
+            $issue = onlineAreaGateMovementDetail($connection, $records, $pending, $attack, $map, $source['id'],
+                $source, 'a changé ou ne peut plus agir');
+            throw new OnlineAreaGateMovementConflict('Le porteur du souffle a changé.', [$issue]);
+        }
         $targets = onlineCurrentChanceConeTargets($connection, $records, $pending, $attack, $ability, $source, $tokens, $map);
         if(count($activity['pendingAttacks']??[])-1+count($allowed)>XAR_PENDING_ATTACK_MAXIMUM||count($activity['attackReceipts']??[])+count($targets)>XAR_ATTACK_RECEIPT_MAXIMUM)throw new RuntimeException('La file des attaques est pleine.',409);
         $enemyVisualMap = applicationEnemyAttackVisualSource($source) ? [...$map, 'tokens'=>$tokens] : null;

@@ -91,8 +91,7 @@ function applicationMixtureFieldTargets(array $state, array $field, array $token
   if (isset($targets[$id])) continue;
   $unit = unitById($state, $id, false);
   $resources = $unit['resources'] ?? [];
-  $heals = ($field['kind'] ?? '') === 'restoration';
-  if ($unit === null || ($resources['maxHp'] ?? 0) <= 0 || !$heals && ($resources['hp'] ?? 0) <= 0) continue;
+  if ($unit === null || ($resources['maxHp'] ?? 0) <= 0) continue;
   $health = [...$token,...$resources,'healthOverride'=>$unit['healthOverride'] ?? $token['healthOverride'] ?? null];
   if (onlineTokenIsDead($health, applicationUnitControllerId($token, $state) !== '')) continue;
   $targets[$id] = ['token'=>$token,'unit'=>$unit];

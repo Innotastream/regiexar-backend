@@ -82,6 +82,22 @@ function applicationBloodEnhancementSkin(array $effect): array {
 }
 
 function applicationEnhancementVisualSkin(array $effect): array {
+    if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture' && ($effect['mode'] ?? '') === 'stats') {
+        return ['skin'=>'vital-concentrate'];
+    }
+    if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-lightning' && ($effect['mode'] ?? '') === 'stats') {
+        return ['skin'=>'mixture-lightning'];
+    }
+    if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-invincibility'
+        && ($effect['mode'] ?? '') === 'immunity' && ($effect['family'] ?? '') === 'all-harm') {
+        return ['skin'=>'mixture-invincibility'];
+    }
+    if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-acid' && ($effect['mode'] ?? '') === 'molecular-acid') {
+        return ['skin'=>'mixture-molecular-acid'];
+    }
+    if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-irradiation' && ($effect['mode'] ?? '') === 'mixture-irradiation') {
+        return ['skin'=>'mixture-irradiation'];
+    }
     $blood=applicationBloodEnhancementSkin($effect);if($blood!==[])return $blood;
     $skins=['ability-inho-metabolic-acceleration'=>'metabolic-overdrive','ability-6a6d080e-96b7-4d12-b25b-d179d5e17766'=>'stigma-awakening','ability-5f30d8c5-4efc-47d5-bf03-ea5cb192222b'=>'sacred-circle'];
     $skin=$skins[$effect['abilityId']??'']??null;if($skin===null)return [];
@@ -99,6 +115,8 @@ function applicationTokenBuffVisuals(array $token, array $state, string $sceneId
     $map=($state['activeSceneId']??$state['activeScene']['id']??'')===$sceneId?($state['map']??[]):[];
     if($map===[])foreach($state['scenes']??[] as $scene)if(($scene['id']??'')===$sceneId)$map=$scene['combat']['map']??[];
     foreach($received as $effect){
+        if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-irradiation'
+            && ($effect['mode'] ?? '') === 'mixture-irradiation' && ($effect['targetTokenId'] ?? '') !== $token['id']) continue;
         $fixed=isset($effect['fixedArea']);$image = $fixed?null:($effect['abilityImage'] ?? null);
         if (!$fixed && !$image) foreach ($tokens as $caster) if (($caster['id'] ?? '') === ($effect['casterTokenId'] ?? '')) {
             $abilities = $caster['abilities'] ?? [];

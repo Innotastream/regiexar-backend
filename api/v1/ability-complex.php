@@ -206,9 +206,10 @@ function onlineBloodSphereAttackHit(PDO $connection, array &$records, array &$pe
     $state = onlineAttackEnhancementState($connection, $records, $pending, $sceneId);
     $state['devices'] = $pending['devices']['payload'] ?? applicationDomainPayload($records, 'devices');
     $threshold = max(0, min(100, (int) $stat['value']));
-    $penalty = applicationTimedAttackPenalty($state, $source, $target['id'], $sceneId);
-    $resultModifier = -applicationPredatoryResultBonus($source, $target['id'], 'attack')
-        - applicationAttackResultBonus($source, $state, $sceneId);
+    $blindAttackPenalty = applicationBlindAttackPenalty($source);
+    $penalty = applicationTimedAttackPenalty($state, $source, $target['id'], $sceneId) + $blindAttackPenalty;
+    $resultModifier = normalizeOnlineD100Modifier(-applicationPredatoryResultBonus($source, $target['id'], 'attack')
+        - applicationAttackResultBonus($source, $state, $sceneId) + $blindAttackPenalty);
     $formula = '1d100' . ($resultModifier < 0 ? (string) $resultModifier : ($resultModifier > 0 ? '+' . $resultModifier : ''));
     $mode = applicationOverdriveRollMode($source, $state, $sceneId, $stat['id'], 'normal');
     onlineCloseFixedEscapeWindows($connection, $records, $pending, $source['id'], $sceneId);
@@ -480,7 +481,7 @@ function onlineUseComplexAbility(
             $arguments['initialSelection']=$selection;
         }
         if($continuation===null&&($ability['noDefensePossible']??false)!==true){
-            try{$preview=onlineComplexDefensePreview($connection,$records,$pending,$identity,$arguments,$ability,$source,$sceneId,$map,$isGm,$sourceSightPath);}catch(ApplicationComplexAbilityException $error){rejectOnlineCommand($connection,$error->httpStatus,$error->getMessage(),$error->errorCode);}catch(RuntimeException $error){rejectOnlineCommand($connection,$error->getCode()?:400,$error->getMessage(),'complex_defense_preparation_invalid');}
+            try{$preview=onlineComplexDefensePreview($connection,$records,$pending,$identity,$arguments,$ability,$source,$sceneId,$map,$isGm,$sourceSightPath,$defenseApproval['gate']??[]);}catch(ApplicationComplexAbilityException $error){rejectOnlineCommand($connection,$error->httpStatus,$error->getMessage(),$error->errorCode);}catch(RuntimeException $error){rejectOnlineCommand($connection,$error->getCode()?:400,$error->getMessage(),'complex_defense_preparation_invalid');}
             if($preview!==null){
                 if($defenseApproval!==null){
                     $currentIds=array_column($preview['targets'],'id');
@@ -491,7 +492,13 @@ function onlineUseComplexAbility(
                     }
                 }
                 elseif($preview['targets']!==[])return onlineQueueDeferredDefenseGate($connection,$records,$pending,$identity,$arguments,['kind'=>'complex-start','source'=>$source,'definition'=>$ability,'sceneId'=>$sceneId,'map'=>$map,'targets'=>$preview['targets'],'isGm'=>$isGm,'requestSignature'=>$signature,'sourceSight'=>$sourceSightPath,...(isset($preview['pathStrikeFingerprint'])?['pathStrikeFingerprint'=>$preview['pathStrikeFingerprint']]:[])]);
-                if($defenseApproval!==null&&isset($preview['pathStrikeFingerprint'])&&($defenseApproval['gate']['pathStrikeFingerprint']??'')!==$preview['pathStrikeFingerprint'])rejectOnlineCommand($connection,409,'Le trajet réel a changé depuis sa préparation.','complex_path_strike_changed');
+                // Removing an allocated strike stop changes the computed route. The preview above
+                // still validates the saved destination, waypoints, remaining targets and distance.
+                if ($defenseApproval !== null && empty($defenseApproval['gate']['removedTargetTokenIds'])
+                    && isset($preview['pathStrikeFingerprint'])
+                    && ($defenseApproval['gate']['pathStrikeFingerprint'] ?? '') !== $preview['pathStrikeFingerprint']) {
+                    rejectOnlineCommand($connection, 409, 'Le trajet réel a changé depuis sa préparation.', 'complex_path_strike_changed');
+                }
                 $emptyPathSelection=!empty($preview['pathStrike'])&&$preview['targets']===[];
             }
         }
@@ -521,6 +528,7 @@ function onlineUseComplexAbility(
             } catch (ApplicationComplexAbilityException $error) {
                 rejectOnlineCommand($connection, $error->httpStatus, $error->getMessage(), $error->errorCode);
             }
+            $execution = onlineRebasePrunedComplexWorkflow($execution, $arguments, $defenseApproval['gate'] ?? []);
             if($sourceSightPath)$execution['sourceSight']=true;
             $currentActivity = is_array($pending['activity']['payload'] ?? null) ? $pending['activity']['payload'] : $activity;
             applicationCaptureChainFailureTimer($execution,$ability,$chainTimersBefore,$currentActivity['actionTimers']??[],applicationDomainPayload($records,'initiative:'.$sceneId));
@@ -838,7 +846,7 @@ function onlineUseComplexAbility(
             ? applicationComplexAbilityTokenById($tokens, $next['stepStates'][$newStep['id']]['targets'][$rollIndex]['tokenId'] ?? '')
             : $rollSubject;
         $subjectName = $startAwareness ? (string) ($subject['name'] ?? 'Cible') : $rollSubjectName;
-        $gate = $batch ? $next['stepStates'][$currentStep['id']]['rolls'][$gateOffset + $rollIndex] : null;
+        $gate = $batch || $workflowAction === 'gate-roll' ? $next['stepStates'][$currentStep['id']]['rolls'][$gateOffset + $rollIndex] : null;
         $roll = onlineRollEntry($identity, $rolled, $next['abilityName'] . ' · ' . ($startAwareness ? 'Vigilance' : $stepTitle), $subjectName, $gate['outcomeDetails'] ?? (($rolled['joker'] ?? false) ? applicationSpecialSuccessOutcome() : null));
         $stepState=$next['stepStates'][$currentStep['id']??'']??[];$last=$stepState['rolls'][array_key_last($stepState['rolls']??[])]??[];$awareness=null;
         if($startAwareness){$a=$next['stepStates'][$newStep['id']]['targets'][$rollIndex]['awarenessRolls']??[];$awareness=$a[array_key_last($a)]??null;}else foreach($stepState['targets']??[]as$t)if(($t['tokenId']??'')===$participantTokenId){$a=$t['awarenessRolls']??[];$awareness=$a[array_key_last($a)]??null;}

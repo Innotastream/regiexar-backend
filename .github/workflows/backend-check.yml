@@ -149,6 +149,7 @@ jobs:
           php tests/map-animation.php
           php tests/map-animation-recipes.php
           php tests/gm-defense-selection.php
+          php tests/area-gate-position-recovery.php
           php tests/total-opposition.php
           php tests/pending-attack-lifecycle.php
           php tests/pending-attack-removal.php

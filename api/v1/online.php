@@ -2918,12 +2918,12 @@ function onlineRollFormulaWithMode(
     return $selected;
 }
 
-function rejectOnlineCommand(PDO $connection, int $status, string $message, string $code): never
+function rejectOnlineCommand(PDO $connection, int $status, string $message, string $code, array $details = []): never
 {
     if ($connection->inTransaction()) {
         $connection->rollBack();
     }
-    sendError($status, $message, $code);
+    sendError($status, $message, $code, $details);
 }
 
 function queueOnlineDomainUpsert(array &$pending, array $records, string $key, mixed $payload): void
@@ -6567,6 +6567,8 @@ function onlinePerformAreaOppositions(
     $notifications = [];
     $deduplicated = true;
     foreach ($selected as $id => $defense) {
+        $child = $receiptAttacks[$id];
+        if (($child['status'] ?? '') === 'cancelled' && !empty($child['removedParty'])) continue;
         $defense['requestId'] = 'area-opp-' . hash('sha256', $signature . ':' . $id);
         $result = onlinePerformAttackOpposition($connection, $records, $pending, $identity, $defense, true, $sceneId);
         $attacks[] = $result['attack'];
@@ -7605,7 +7607,15 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 $result = onlineResolveTotalOppositionResults($connection, $records, $pending, $result, $isGm, $total);
             }
         } elseif ($command === 'token.attack.area.resolve') {
-            try{$result=onlineResolveAreaCastGate($connection,$records,$pending,$identity,$arguments,$isGm);}catch(RuntimeException $error){rejectOnlineCommand($connection,in_array($error->getCode(),[400,403,404,409,429],true)?$error->getCode():400,$error->getMessage(),'area_gate_refused');}
+            try {
+                $result = onlineResolveAreaCastGate($connection, $records, $pending, $identity, $arguments, $isGm);
+            } catch (OnlineAreaGateMovementConflict $error) {
+                rejectOnlineCommand($connection, 409, $error->getMessage(), 'area_gate_refused',
+                    ['areaGateMovement'=>$error->movement]);
+            } catch (RuntimeException $error) {
+                rejectOnlineCommand($connection, in_array($error->getCode(), [400,403,404,409,429], true) ? $error->getCode() : 400,
+                    $error->getMessage(), 'area_gate_refused');
+            }
             if (onlineWantsTotalOpposition($result['attack']['areaGate'] ?? [])) {
                 $result = onlineResolveTotalOppositionResults($connection, $records, $pending, $result, $isGm);
             }
@@ -7820,6 +7830,9 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 $modifier = $modifierMode === 'threshold' ? $normalizedModifier : 0;
                 $resultModifier = $modifierMode === 'result' ? $normalizedModifier : 0;
                 $label = 'Touché';
+                $blindAttackPenalty = applicationBlindAttackPenalty($token);
+                $modifier -= $blindAttackPenalty;
+                $resultModifier = normalizeOnlineD100Modifier($resultModifier + $blindAttackPenalty);
                 $formula = '1d100' . ($resultModifier !== 0 ? ($resultModifier > 0 ? '+' : '') . (string) $resultModifier : '');
             } elseif ($kind === 'initiative') {
                 $bonus=-applicationEffectiveInitiativeBonus($token,onlineAttackEnhancementState($connection,$records,$pending,$sceneId??onlineActiveSceneId($table)),$sceneId??onlineActiveSceneId($table));

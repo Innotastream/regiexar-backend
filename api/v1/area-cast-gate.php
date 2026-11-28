@@ -95,6 +95,15 @@ function onlineRestoreConsumedElementalBreathPotion(PDO $connection,array &$reco
 }
 function applicationApprovedAreaDefenseIds(array $gate,mixed $values): array {
     if(!is_array($values)||!array_is_list($values)||count($values)>100||count(array_unique($values,SORT_REGULAR))!==count($values))throw new RuntimeException('La sélection des esquives est invalide.',400);
-    foreach($values as $id)if(!is_string($id)||!in_array($id,$gate['targetTokenIds']??[],true))throw new RuntimeException('Seules les unités prises dans le cône peuvent recevoir une esquive.',400);
-    sort($values,SORT_STRING);return $values;
+    $remaining = [];
+    $removed = $gate['removedTargetTokenIds'] ?? [];
+    foreach ($values as $id) {
+        if (is_string($id) && in_array($id, $removed, true)) continue;
+        if (!is_string($id) || !in_array($id, $gate['targetTokenIds'] ?? [], true)) {
+            throw new RuntimeException('Seules les unités ciblées peuvent recevoir une esquive.', 400);
+        }
+        $remaining[] = $id;
+    }
+    sort($remaining, SORT_STRING);
+    return $remaining;
 }

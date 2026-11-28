@@ -177,7 +177,7 @@ function onlineAdvanceIrradiationOnChanges(PDO $db, array &$records, array &$pen
         }
         if ($events !== []) {
             onlineDeviceEffects($db, $records, $pending, $identity, $events);
-            $emitted = true;
+            $emitted = $emitted || array_filter($events, static fn(array $event): bool => $event['targetTokenIds'] !== []) !== [];
         }
     }
     return $emitted;
@@ -256,19 +256,44 @@ function onlineDeviceAutomaticAttack(PDO $db,array &$records,array &$pending,arr
 }
 function onlineDeviceEffects(PDO $db,array &$records,array &$pending,array $identity,array $effects,?string $requestId=null): array {
     $attacks=[];
-    $fireResistanceStates = [];
+    $mixtureResistanceStates = [];
+    $mixtureVisibility = [];
+    $mixtureVisibilityRecords = null;
+    $mixtureOutcomes = null;
     foreach($effects as $effect) {
         if ($effect['type'] === 'mixture-irradiation.damage') {
             $sceneId = $effect['sceneId'];
-            $state = $fireResistanceStates[$sceneId] ??= onlineAttackEnhancementState($db, $records, $pending, $sceneId);
-            $outcome = applicationExperimentalMixtureOutcomes()['mixture-irradiation'];
-            foreach ($effect['targetTokenIds'] as $id) {
-                $key = onlineTokenDomainKey($sceneId, $id);
-                $target = $pending[$key]['payload'] ?? applicationDomainPayload($records, $key);
-                if ($target === []) continue;
-                $roll = onlineRollFormulaWithMode($outcome['pulseFormula'], 'normal');
-                onlineApplyMixtureDamage($db, $records, $pending, $sceneId, $target, $outcome['damageType'], (int)$roll['total'],
-                    $state, true, minimumHpPercent:0);
+            $mixtureOutcomes ??= applicationExperimentalMixtureOutcomes();
+            $outcome = $mixtureOutcomes['mixture-irradiation'];
+            $sourceId = $effect['sourceTokenId'];
+            $layer = $effect['layerId'];
+            $source = $effect['source'];
+            $sourceKey = onlineTokenDomainKey($sceneId, $sourceId);
+            $caster = $pending[$sourceKey]['payload'] ?? applicationDomainPayload($records, $sourceKey);
+            $table = $pending['table']['payload'] ?? applicationDomainPayload($records, 'table');
+            $mixtureVisibilityRecords ??= onlineDeviceOverlayRecords($records, $pending);
+            $visible = $mixtureVisibility[$sceneId] ??= onlineGmTokenVisibility($db, $mixtureVisibilityRecords, $table, $sceneId);
+            $casterFootprint = [...$caster,...$source,'layerId'=>$layer];
+            $public = $caster !== [] && $visible($casterFootprint);
+            if ($caster !== [] && $effect['targetTokenIds'] !== []) {
+                $targets = [];
+                foreach ($effect['targetTokenIds'] as $id) {
+                    $key = onlineTokenDomainKey($sceneId, $id);
+                    $target = $pending[$key]['payload'] ?? applicationDomainPayload($records, $key);
+                    if ($target !== []) $targets[] = $target;
+                }
+                $state = $mixtureResistanceStates[$sceneId] ??= onlineAttackEnhancementState($db, $records, $pending, $sceneId);
+                $pulse = [...$outcome,'formula'=>$outcome['pulseFormula'],'exposureMinimumPercent'=>0];
+                onlineExperimentalMixtureDamage($db, $records, $pending, $table, $identity, $casterFootprint, $targets, $pulse,
+                    $sceneId, true, $state, $visible);
+            }
+            $cue = normalizeApplicationAbilityCompletionCue(['spell'=>[
+                'version'=>1,'presetId'=>'mania-irradiation-pulse','placement'=>'area','sceneId'=>$sceneId,'layerId'=>$layer,
+                'source'=>$source,'targetPoint'=>['x'=>$source['x'],'y'=>$source['y']],'radiusCells'=>$outcome['radius'],
+            ]]);
+            $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
+            if (appendApplicationAbilityCueEvent($activity, $cue, $sceneId, $layer, $sourceId, $public ? 'public' : 'gm', $effect['eventId']) !== '') {
+                queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
             }
         } elseif (in_array($effect['type'], ['restoration.heal','alchemical-fire.damage'], true)) {
             $sceneId = $effect['sceneId'];
@@ -278,8 +303,13 @@ function onlineDeviceEffects(PDO $db,array &$records,array &$pending,array $iden
                 if ($effect['type'] === 'restoration.heal') {
                     onlineExperimentalMixtureHeal($db, $records, $pending, $sceneId, $target, random_int(1, 20), $identity['id']);
                 } else {
-                    $state = $fireResistanceStates[$sceneId] ??= onlineAttackEnhancementState($db, $records, $pending, $sceneId);
-                    onlineApplyMixtureDamage($db, $records, $pending, $sceneId, $target, 'fire', random_int(1, 25)+5, $state);
+                    $mixtureOutcomes ??= applicationExperimentalMixtureOutcomes();
+                    $table = $pending['table']['payload'] ?? applicationDomainPayload($records, 'table');
+                    $mixtureVisibilityRecords ??= onlineDeviceOverlayRecords($records, $pending);
+                    $visible = $mixtureVisibility[$sceneId] ??= onlineGmTokenVisibility($db, $mixtureVisibilityRecords, $table, $sceneId);
+                    $state = $mixtureResistanceStates[$sceneId] ??= onlineAttackEnhancementState($db, $records, $pending, $sceneId);
+                    onlineExperimentalMixtureDamage($db, $records, $pending, $table, $identity, null, [$target],
+                        $mixtureOutcomes['alchemical-blast'], $sceneId, true, $state, $visible);
                 }
             }
         } elseif($effect['type']==='consumable.crafted'){

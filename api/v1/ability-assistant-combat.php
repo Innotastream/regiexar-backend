@@ -74,14 +74,26 @@ function abilityAssistantInspectCombat(array $activity, string $sceneId, array $
         }
     }
     $clean = applicationCancelPendingAttacksForRemovedTokens($finalized, $missing, $now);
-    $keepers = array_fill_keys(array_column($clean['pendingAttacks'], 'id'), true);
-    $activity['pendingAttacks'] = array_values(array_filter($activity['pendingAttacks'] ?? [],
-        static fn($attack): bool => ($attack['sceneId'] ?? null) !== $sceneId || isset($keepers[$attack['id'] ?? ''])));
+    $keepers = array_column($clean['pendingAttacks'], null, 'id');
+    $updated = 0;
+    $pending = [];
+    foreach ($activity['pendingAttacks'] ?? [] as $attack) {
+        if (($attack['sceneId'] ?? null) !== $sceneId) {
+            $pending[] = $attack;
+            continue;
+        }
+        $kept = $keepers[$attack['id'] ?? ''] ?? null;
+        if ($kept === null) continue;
+        if ($kept !== $attack) ++$updated;
+        $pending[] = $kept;
+    }
+    $activity['pendingAttacks'] = $pending;
     $activity['attackReceipts'] = $clean['attackReceipts'] ?? $activity['attackReceipts'] ?? [];
     return [
         'activity'=>$activity,
         'finished'=>count($scope)-count($finalized['pendingAttacks']),
         'orphaned'=>count($finalized['pendingAttacks'])-count($clean['pendingAttacks']),
+        'updated'=>$updated,
         'remaining'=>count($clean['pendingAttacks']),
     ];
 }
@@ -108,12 +120,16 @@ function completeAbilityAssistantCombatCommand(PDO $connection, array $identity,
             $name = $scene['metadata']['name'];
             $counts = sprintf('%d validation(s) déjà terminée(s), %d orpheline(s) et %d encore en attente.', $result['finished'], $result['orphaned'], $result['remaining']);
             $response = sprintf('Scène « %s » : %s Aucune modification.', $name, $counts);
-            if ($command['repair'] && $removed > 0) {
+            if ($command['repair'] && ($removed > 0 || $result['updated'] > 0)) {
                 $pending = [];
                 queueOnlineDomainUpsert($pending, $records, 'activity', $result['activity']);
                 if (!isset($pending['activity'])) throw new RuntimeException('La correction des validations n’a pas pu être préparée.', 409);
                 persistDomainChangesInTransaction($connection, $identity, $clock, array_values($pending));
                 $response = sprintf('Scène « %s » : %d fiche(s) retirée(s), dont %d déjà terminée(s) et %d orpheline(s). %d fiche(s) encore en attente. Aucun dégât appliqué, aucun pion ni jet du journal modifié.', $name, $removed, $result['finished'], $result['orphaned'], $result['remaining']);
+            }
+            if ($result['updated'] > 0) {
+                $response .= sprintf($command['repair'] ? ' %d zone(s) restent validables sur leurs cibles présentes.'
+                    : ' %d zone(s) peuvent être réparées en conservant leurs cibles présentes.', $result['updated']);
             }
         }
         $id = randomToken(18);

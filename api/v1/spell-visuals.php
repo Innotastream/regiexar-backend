@@ -23,7 +23,7 @@ function applicationMixtureCinematicDurations(): array {
         'mania-mixture-cinematic-mixture-irradiation',
     ], 5500);
 }
-function applicationSpellVisualCatalogue(): array { return ['healing-touch'=>3600,'ethereal-weapon-echo'=>1220,'root-entanglement'=>3400,'thorn-wall-growth'=>3650,'feral-metamorphosis'=>4600,'mirror-copy'=>3800,'whisper-puppet'=>3300,'hypnotic-words'=>3600,'supreme-eye'=>3900,'weapon-poison-brew'=>2300,'weapon-poison-coat'=>2700,'timed-flux-explosion'=>1900,'stationary-blue-bolt'=>1350,'trass-plasma-beam'=>2200,'moonlight-density'=>2400,'mist-capsule'=>1600,'potion-satchel'=>3400,'super-potion-charge'=>2800,'predator-analysis'=>3300,'venom-awakening'=>2800,'venom-ramifications'=>1300,'venom-affliction'=>1700,'barbed-chain-area-sweep'=>1260,'compact-force-wave'=>2150,'force-wall-shatter'=>1250,'intimidation-red'=>2300,'blood-awakening'=>2600,'arvin-valse-prologue'=>1900,'arvin-blood-invocation'=>3950,'blood-burst'=>1290,'blood-crystal'=>1640,'elemental-fire'=>2200,'elemental-ice'=>2400,'elemental-lightning'=>1900,'elemental-acid'=>2400,'elemental-darkness'=>2600,'elemental-roots'=>2800]; }
+function applicationSpellVisualCatalogue(): array { return ['healing-touch'=>3600,'ethereal-weapon-echo'=>1220,'root-entanglement'=>3400,'thorn-wall-growth'=>3650,'feral-metamorphosis'=>4600,'mirror-copy'=>3800,'whisper-puppet'=>3300,'hypnotic-words'=>3600,'supreme-eye'=>3900,'weapon-poison-brew'=>2300,'weapon-poison-coat'=>2700,'timed-flux-explosion'=>1900,'stationary-blue-bolt'=>1350,'trass-plasma-beam'=>2200,'moonlight-density'=>2400,'mist-capsule'=>1600,'potion-satchel'=>3400,'super-potion-charge'=>2800,'predator-analysis'=>3300,'venom-awakening'=>2800,'venom-ramifications'=>1300,'venom-affliction'=>1700,'barbed-chain-area-sweep'=>1260,'compact-force-wave'=>2150,'force-wall-shatter'=>1250,'intimidation-red'=>2300,'blood-awakening'=>2600,'arvin-valse-prologue'=>1900,'arvin-blood-invocation'=>3950,'blood-burst'=>1290,'blood-crystal'=>1640,'elemental-fire'=>2200,'elemental-ice'=>2400,'elemental-lightning'=>1900,'elemental-acid'=>2400,'elemental-darkness'=>2600,'elemental-roots'=>2800,'mania-alchemical-fire'=>1050,'mania-restoration-field'=>1220,'mania-vital-concentrate'=>2300,'mania-blinding-lightning'=>1850,'mania-invincibility-shell'=>1850,'mania-molecular-acid'=>2050,'mania-mixture-petrification'=>1700,'mania-irradiation-exposure'=>1600,'mania-irradiation-pulse'=>1750]; }
 function applicationSpellVisualDuration(mixed $value): int {
     $spell=applicationSpellVisual($value);if($spell===null)return 0;
     if($spell['placement']==='dash')return applicationCombatAnimationDuration(match($spell['presetId']){'token-body-charge'=>800,'token-body-charge-ultimate'=>2240,'token-body-charge-slow'=>1140,'token-fulgurant-dash'=>1210,'token-celestial-dash'=>910,default=>900})+1600;
@@ -32,6 +32,9 @@ function applicationSpellVisualDuration(mixed $value): int {
     if($enemy!==null)return applicationCombatAnimationDuration($enemy)+1600;
     $mixture = applicationMixtureCinematicDurations()[$spell['presetId']] ?? null;
     if ($mixture !== null) return applicationCombatAnimationDuration($mixture) + 2800;
+    if (in_array($spell['presetId'], ['mania-alchemical-fire','mania-restoration-field','mania-vital-concentrate','mania-blinding-lightning','mania-invincibility-shell','mania-molecular-acid','mania-mixture-petrification','mania-irradiation-exposure','mania-irradiation-pulse'], true)) {
+        return applicationCombatAnimationDuration(applicationSpellVisualCatalogue()[$spell['presetId']]) + 1600;
+    }
     if($spell['presetId']==='ethereal-weapon-echo')return applicationCombatAnimationDuration(1220)+3000;
     return applicationCombatAnimationDuration(applicationSpellVisualCatalogue()[$spell['presetId']])+(in_array($spell['presetId'],['healing-touch','root-entanglement','thorn-wall-growth','feral-metamorphosis','mirror-copy','whisper-puppet','hypnotic-words','supreme-eye','weapon-poison-brew','weapon-poison-coat','timed-flux-explosion','stationary-blue-bolt','trass-plasma-beam','blood-awakening','arvin-valse-prologue','arvin-blood-invocation','blood-burst','blood-crystal','force-wall-shatter','compact-force-wave','venom-awakening','venom-ramifications','venom-affliction','barbed-chain-area-sweep','potion-satchel','mist-capsule','super-potion-charge','predator-analysis'],true)?1600:0);
 }
@@ -45,12 +48,32 @@ function applicationSpellVisual(mixed $value): ?array {
         ||!in_array($value['layerId']??null,['ground','upper','basement'],true)||!in_array($value['placement']??null,['source','target','area','cone','beam'],true))return null;
     if (isset(applicationMixtureCinematicDurations()[$value['presetId']])
         && ($value['placement'] !== 'source' || ($value['followSource'] ?? false) !== true)) return null;
+    if (in_array($value['presetId'], ['mania-vital-concentrate','mania-blinding-lightning'], true)
+        && ($value['placement'] !== 'area' || !in_array($value['radiusCells'] ?? null,[2,2.0],true)
+        || array_key_exists('areaShape',$value)
+        || ($value['followSource'] ?? false) === true || ($value['followAnchor'] ?? false) === true)) return null;
+    $mixtureField = in_array($value['presetId'], ['mania-alchemical-fire','mania-restoration-field'], true);
+    if ($mixtureField
+        && ($value['placement'] !== 'area' || !in_array($value['radiusCells'] ?? null,[4,4.0],true)
+        || !equipmentId($value['fieldId'] ?? null) || array_key_exists('areaShape',$value) || array_key_exists('excludeSource',$value)
+        || ($value['followSource'] ?? false) === true || ($value['followAnchor'] ?? false) === true)) return null;
+    if (in_array($value['presetId'], ['mania-invincibility-shell','mania-molecular-acid'], true)
+        && ($value['placement'] !== 'target' || !in_array($value['radiusCells'] ?? null,[1,1.0],true)
+        || ($value['followAnchor'] ?? false) !== true || !equipmentId($value['anchorTokenId'] ?? null)
+        || ($value['followSource'] ?? false) === true)) return null;
+    if (in_array($value['presetId'], ['mania-mixture-petrification','mania-irradiation-exposure'], true)
+        && ($value['placement'] !== 'source' || !in_array($value['radiusCells'] ?? null,[1,1.0],true)
+        || ($value['followSource'] ?? false) !== true || ($value['followAnchor'] ?? false) === true)) return null;
     $point=static fn($p)=>is_array($p)&&array_reduce(['x','y'],static fn($ok,$key)=>$ok&&(is_int($p[$key]??null)||is_float($p[$key]??null))&&is_finite((float)$p[$key])&&$p[$key]>=0&&$p[$key]<=100,true);
     $source=$value['source']??null;if(!$point($source)||(!is_int($source['size']??null)&&!is_float($source['size']??null))||!is_finite((float)$source['size'])||$source['size']<10||$source['size']>10000)return null;
     if(($value['placement']??'')==='beam'){$size=$value['widthCells']??null;return $value['presetId']==='trass-plasma-beam'&&$point($value['targetPoint']??null)&&(is_int($size)||is_float($size))&&is_finite((float)$size)&&$size>=.5&&$size<=100&&floor($size*2)==$size*2&&hypot($value['targetPoint']['x']-$source['x'],$value['targetPoint']['y']-$source['y'])>1e-6?['version'=>1,'presetId'=>$value['presetId'],'sceneId'=>$value['sceneId'],'layerId'=>$value['layerId'],'placement'=>'beam','source'=>['x'=>$source['x'],'y'=>$source['y'],'size'=>$source['size']],'targetPoint'=>array_intersect_key($value['targetPoint'],array_flip(['x','y'])),'widthCells'=>$size]:null;}
     $cone=$value['placement']==='cone';$size=$value[$cone?'rangeCells':'radiusCells']??null;
     if((!is_int($size)&&!is_float($size))||!is_finite((float)$size)||$size<($cone?1:.5)||$size>20||($cone?floor($size)!=$size:floor($size*2)!=$size*2))return null;
     if($value['placement']!=='source'&&!$point($value['targetPoint']??null))return null;
+    if ($value['presetId'] === 'mania-irradiation-pulse'
+        && ($value['placement'] !== 'area' || !in_array($size,[4,4.0],true)
+        || ($value['followSource'] ?? false) === true || ($value['followAnchor'] ?? false) === true
+        || array_key_exists('areaShape',$value) || $source['x'] != $value['targetPoint']['x'] || $source['y'] != $value['targetPoint']['y'])) return null;
     $thorn=$value['presetId']==='thorn-wall-growth';
     $rotation=$value['targetPoint']['rotation']??null;
     if($thorn&&($value['placement']!=='target'||($value['followAnchor']??false)!==true
@@ -74,6 +97,7 @@ function applicationSpellVisual(mixed $value): ?array {
     if(($value['excludeSource']??false)===true)$result['excludeSource']=true;
     if(isset($value['weaponProfile']))$result['weaponProfile']=$value['weaponProfile'];
     if($weaponEcho)$result['effectId']=$value['effectId'];
+    if($mixtureField)$result['fieldId']=$value['fieldId'];
     if($value['placement']!=='source')$result['targetPoint']=array_intersect_key($value['targetPoint'],array_flip($thorn?['x','y','rotation']:['x','y']));
     if(isset($value['wallImpact']))$result['wallImpact']=array_intersect_key($value['wallImpact'],array_flip(['x','y']));
     if(in_array($value['placement'],['source','target'],true)&&($value['followAnchor']??false)===true&&is_string($value['anchorTokenId']??null)&&preg_match('/^[A-Za-z0-9_-]{1,180}$/D',$value['anchorTokenId'])){$result['followAnchor']=true;$result['anchorTokenId']=$value['anchorTokenId'];}

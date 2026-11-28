@@ -116,6 +116,7 @@ requireTactical($playerAim->status === 409 && count($hidden->payload('token:scen
 $gmAim = mixtureCommand($hidden, $secretAim, true, 'account-gm');
 requireTactical($gmAim->status === 409 && count($hidden->payload('token:scene-one:token-player')['experimentalMixtureCharges']) === 1,
     'Normal GM targeting also rejects a hidden enemy and preserves the stored charge: '.json_encode($gmAim->body, JSON_UNESCAPED_UNICODE));
+requireTactical(empty($hidden->payload('activity')['abilityCueEvents']), 'A rejected Acid target does not play an impact');
 
 $hiddenArea = mixtureFixture();
 $hiddenArea->put('token:scene-one:token-monster', [...$secret, 'hidden'=>true]);
@@ -170,11 +171,221 @@ $secretRolls=$paused->payload('activity')['rolls'];
 requireTactical($gmPaused->status === 200 && $gmPaused->body['damage'] > 0
      && ($secretRolls[array_key_last($secretRolls)]['visibility'] ?? '') === 'gm',
     'The GM can resolve a Mixture from a hidden caster during preparation and the journal stays private');
+$privateAcid = $paused->payload('activity')['abilityCueEvents'][0] ?? [];
+requireTactical(($privateAcid['id'] ?? '') === 'mixture-impact-'.$lockedCharge && ($privateAcid['visibility'] ?? '') === 'gm',
+    'Acid from a hidden caster plays only for the GM');
 requireTactical(mixtureCommand($paused, $recipe, true, 'account-gm')->status === 200
     && $paused->payload('character:'.MIXTURE_TEST_MANIA)['resources']['mana'] === 30,
     'The GM can prepare a Mixture during secret preparation');
 requireTactical($paused->payload('activity')['abilityCueEvents'][0]['visibility'] === 'gm',
     'The cinematic stays in the GM view when prepared during a pause');
+$rangedFire = mixtureFixture();
+$map = $rangedFire->payload('map:scene-one');
+$casterKey = 'token:scene-one:token-player';
+$caster = $rangedFire->payload($casterKey);
+$maxX = $caster['x'] + (8*$map['gridSize']+($caster['size'] ?? 40)/2)*100/$map['naturalWidth'];
+$fireCharge = mixtureSeedPending($rangedFire, 'alchemical-blast');
+$request = ['action'=>'resolve','mixtureId'=>$fireCharge];
+$outOfRange = mixtureCommand($rangedFire, [...$request,'targetPoint'=>['x'=>$maxX+.01,'y'=>$caster['y']]]);
+requireTactical($outOfRange->status === 409 && ($outOfRange->body['code'] ?? '') === 'experimental_mixture_aim_invalid'
+    && empty($rangedFire->payload('activity')['abilityCueEvents']) && empty($rangedFire->payload('devices')['spellFields'])
+    && count($rangedFire->payload($casterKey)['experimentalMixtureCharges'] ?? []) === 1,
+    'A throw beyond eight cells produces neither fire nor impact and preserves the charge');
+$rangedFire->put($casterKey,[...$rangedFire->payload($casterKey),'hidden'=>true]);
+$rangeAim = ['x'=>$maxX,'y'=>$caster['y']];
+$atLimit = mixtureCommand($rangedFire,[...$request,'targetPoint'=>$rangeAim],true,'account-gm');
+$field = $rangedFire->payload('devices')['spellFields'][0] ?? [];
+$cue = $rangedFire->payload('activity')['abilityCueEvents'][0] ?? [];
+requireTactical($atLimit->status === 200 && ($cue['visibility'] ?? '') === 'gm' && ($field['x'] ?? null) === $maxX
+    && ($cue['completionCue']['spell']['fieldId'] ?? '') === $field['id'],
+    'A throw at the exact limit works and its private cue uses the real field ID: '.json_encode($atLimit->body));
+$rangedFireSnapshot = domainsToApplicationState($rangedFire->domains, $rangedFire->revision);
+foreach ([false, true] as $stream) {
+    $view = publicPlayerState($rangedFireSnapshot, ['id'=>'account-ally','display_name'=>'Joueur'], [], $stream);
+    requireTactical($view['abilityCueEvents'] === [] && array_column($view['devices']['spellFields'],'id') === [$field['id']]
+        && !isset($view['devices']['spellFields'][0]['castId']), 'Player and Stream still see the fire field when the flask throw is private');
+}
+
+$strictFlaskRange = mixtureFixture();
+$rangeSource = $strictFlaskRange->payload($casterKey);
+$rangeTargetKey = 'token:scene-one:token-monster';
+$rangeTarget = $strictFlaskRange->payload($rangeTargetKey);
+$flaskLimitX = $rangeSource['x'] + (8*$map['gridSize']+(($rangeSource['size'] ?? 40)+($rangeTarget['size'] ?? 40))/2)*100/$map['naturalWidth'];
+$rangeTarget = [...$rangeTarget,'x'=>$flaskLimitX+.01,'y'=>$rangeSource['y'],'conditions'=>['Cible'],'hp'=>200,'maxHp'=>200];
+$strictFlaskRange->put($rangeTargetKey,$rangeTarget);
+$strictFlaskCharge = mixtureSeedPending($strictFlaskRange,'corrosive-catalyst');
+$strictFlaskAim = ['action'=>'resolve','mixtureId'=>$strictFlaskCharge,'targetTokenId'=>$rangeTarget['id']];
+$beforeStrictFlask = $strictFlaskRange->domains;
+$distantFlask = mixtureCommand($strictFlaskRange,$strictFlaskAim);
+requireTactical($distantFlask->status === 409 && ($distantFlask->body['code'] ?? '') === 'experimental_mixture_aim_invalid'
+    && $strictFlaskRange->domains === $beforeStrictFlask,
+    'The Cible condition cannot bypass the eight-cell range for a targeted Mixture flask: '.json_encode($distantFlask->body));
+$strictFlaskRange->put($rangeTargetKey,[...$rangeTarget,'x'=>$flaskLimitX]);
+$inRangeFlask = mixtureCommand($strictFlaskRange,$strictFlaskAim);
+requireTactical($inRangeFlask->status === 200
+    && empty($strictFlaskRange->payload($casterKey)['experimentalMixtureCharges']),
+    'A targeted Mixture flask reaches and spends its charge at exactly eight cells');
+$flaskAction = $strictFlaskRange->payload('activity')['combatActions'][0];
+$flaskRefund = runCommand($strictFlaskRange,'action.undo',[
+    'requestId'=>'mixture-acid-target-undo','actionId'=>$flaskAction['actionIds'][0],'scope'=>'target-damage','tokenId'=>$rangeTarget['id'],
+],true,'account-gm');
+requireTactical($flaskRefund->status === 200
+    && (int) $strictFlaskRange->payload($rangeTargetKey)['hp'] === 200
+    && empty($strictFlaskRange->payload($casterKey)['experimentalMixtureCharges']),
+    'The GM can refund molecular acid damage without restoring a spent charge: '.json_encode($flaskRefund->body));
+
+$koFlask = mixtureFixture();
+$koCasterSheet = 'character:'.MIXTURE_TEST_MANIA;
+$koFlask->put($koCasterSheet,[...$koFlask->payload($koCasterSheet),'friendlyFire'=>true]);
+$koAllyKey = 'character:character-gohachu';
+$koAlly = $koFlask->payload($koAllyKey);
+$koFlask->put($koAllyKey,[...$koAlly,'resources'=>[...$koAlly['resources'],'hp'=>0,'maxHp'=>1000]]);
+$koCharge = mixtureSeedPending($koFlask,'corrosive-catalyst');
+$koCast = mixtureCommand($koFlask,['action'=>'resolve','mixtureId'=>$koCharge,'targetTokenId'=>'token-gohachu']);
+$acidHp = $koFlask->payload($koAllyKey)['resources']['hp'];
+requireTactical($koCast->status === 200 && $acidHp < 0 && $acidHp >= -250
+    && in_array(XAR_MIXTURE_ACID_ID,array_column($koFlask->payload('activity')['attackEnhancements'],'abilityId'),true),
+    'Acid damages and applies its modifier to a controlled KO who remains alive after impact: '.json_encode([$koCast->body,$acidHp]));
+
+$privateRestoration = mixtureFixture();
+$casterKey = 'token:scene-one:token-player';
+$privateRestoration->put($casterKey, [...$privateRestoration->payload($casterKey),'hidden'=>true]);
+$restorationCharge = mixtureSeedPending($privateRestoration, 'restoration-field');
+$hiddenHeal = mixtureCommand($privateRestoration, [
+    'action'=>'resolve','mixtureId'=>$restorationCharge,'targetPoint'=>['x'=>25,'y'=>50],
+],true,'account-gm');
+$hiddenCue = $privateRestoration->payload('activity')['abilityCueEvents'][0] ?? [];
+requireTactical($hiddenHeal->status === 200 && ($hiddenCue['id'] ?? '') === 'mixture-impact-'.$restorationCharge
+    && ($hiddenCue['visibility'] ?? '') === 'gm' && $hiddenCue['completionCue']['spell']['fieldId'] === $hiddenHeal->body['fieldId'],
+    'A GM can throw the restorative flask from a hidden token and retain a private impact');
+$restorationSnapshot = domainsToApplicationState($privateRestoration->domains, $privateRestoration->revision);
+foreach ([false, true] as $stream) {
+    $view = publicPlayerState($restorationSnapshot, ['id'=>'account-ally','display_name'=>'Joueur'], [], $stream);
+    requireTactical($view['abilityCueEvents'] === [] && array_column($view['devices']['spellFields'],'id') === [$hiddenHeal->body['fieldId']],
+        'Player and Stream still see the restorative field when the flask cue is hidden');
+}
+
+$pausedImpact = mixtureFixture();
+$pausedImpact->put('table', [...$pausedImpact->payload('table'),'tacticalSync'=>['paused'=>true]]);
+$pausedImpact->put('token:scene-one:token-player',[...$pausedImpact->payload('token:scene-one:token-player'),'hidden'=>true]);
+$privateVital = mixtureSeedPending($pausedImpact, 'vital-concentrate');
+$privateVitalResult = mixtureCommand($pausedImpact, ['action'=>'resolve','mixtureId'=>$privateVital,'targetPoint'=>['x'=>26,'y'=>50]], true, 'account-gm');
+$privateVitalCues = array_column($pausedImpact->payload('activity')['abilityCueEvents'], null, 'id');
+requireTactical($privateVitalResult->status === 200 && ($privateVitalCues['mixture-impact-'.$privateVital]['visibility'] ?? '') === 'gm',
+    'The impact of a vital concentrate spent from a hidden caster stays private during a pause');
+
+foreach ([false, true] as $private) {
+    $emptyArea = mixtureFixture();
+    $emptyArea->put('token-index:scene-one', ['order'=>['token-player']]);
+    if ($private) {
+        $emptyArea->put('table', [...$emptyArea->payload('table'),'tacticalSync'=>['paused'=>true]]);
+        $emptyArea->put('token:scene-one:token-player',[...$emptyArea->payload('token:scene-one:token-player'),'hidden'=>true]);
+    }
+    $lightning = mixtureSeedPending($emptyArea, 'caustic-reaction');
+    $aim = ['x'=>35,'y'=>50];
+    $result = mixtureCommand($emptyArea, ['action'=>'resolve','mixtureId'=>$lightning,'targetPoint'=>$aim], $private,
+        $private ? 'account-gm' : 'account-player');
+    $cues = array_column($emptyArea->payload('activity')['abilityCueEvents'] ?? [], null, 'id');
+    $impact = $cues['mixture-impact-'.$lightning] ?? [];
+    requireTactical($result->status === 200 && count($cues) === 1
+        && ($impact['visibility'] ?? '') === ($private ? 'gm' : 'public')
+        && ($impact['completionCue']['spell']['targetPoint'] ?? []) === $aim
+        && empty($emptyArea->payload('devices')['timedConditions']) && empty($emptyArea->payload('activity')['attackEnhancements']),
+        'Spending Foudre on an empty area still plays once and the source sets visibility: '.json_encode($result->body));
+    if ($private) {
+        $snapshot = domainsToApplicationState($emptyArea->domains, $emptyArea->revision);
+        foreach ([false, true] as $stream) {
+            $view = publicPlayerState($snapshot, ['id'=>'account-player','display_name'=>'Joueur'], [], $stream);
+            requireTactical($view['abilityCueEvents'] === [], 'The private impact is not sent to Player or Stream');
+        }
+    }
+}
+
+$blindAttack = mixtureFixture();
+$blindCharge = mixtureSeedPending($blindAttack, 'caustic-reaction');
+$blinded = mixtureCommand($blindAttack, ['action'=>'resolve','mixtureId'=>$blindCharge,'targetPoint'=>['x'=>25,'y'=>50]]);
+requireTactical($blinded->status === 200, 'Foudre creates the normal blindness status in this combat test');
+$sheetKey = 'character:'.MIXTURE_TEST_MANIA;
+$sheet = $blindAttack->payload($sheetKey);
+$sheet['hitThreshold'] = 80;
+$sheet['weaponText'] = '1d6';
+$sheet['weaponAttacks'] = [['id'=>'weapon-1','formula'=>'1d6','damageType'=>'physical']];
+$blindAttack->put($sheetKey, $sheet);
+$basic = ['sceneId'=>'scene-one','layerId'=>'ground','attackKind'=>'weapon','opposed'=>false];
+foreach ([
+    [false,'account-player','token-player','token-gohachu','weapon-1','character-stat-force',50],
+    [true,'account-gm','token-monster','token-monster-two','monster-claw','monster-force',70],
+] as [$gm,$account,$source,$target,$weapon,$stat,$base]) {
+    $attack = runCommand($blindAttack, 'token.attack', [...$basic,'sourceTokenId'=>$source,'targetTokenId'=>$target,
+        'attackId'=>$weapon,'statId'=>$stat,'requestId'=>'blind-regular-attack-'.$source], $gm, $account);
+    $outcome = $attack->body['attack']['hit']['outcome'] ?? [];
+    requireTactical($attack->status === 200 && ($outcome['baseThreshold'] ?? null) === $base
+        && ($outcome['threshold'] ?? null) === $base - 25 && ($outcome['resultModifier'] ?? null) === 25,
+        'The standard Aveuglé status applies both attack modifiers for the player and creature: '.json_encode($attack->body));
+}
+$rollRequest = ['sceneId'=>'scene-one','layerId'=>'ground','tokenId'=>'token-player'];
+$plain = runCommand($blindAttack, 'token.roll', [...$rollRequest,'kind'=>'stat','statId'=>'character-stat-force','requestId'=>'blind-normal-stat-01']);
+$manual = runCommand($blindAttack, 'token.roll', [...$rollRequest,'kind'=>'hit','requestId'=>'blind-manual-attack-01']);
+requireTactical($plain->status === 200 && ($plain->body['roll']['outcome']['modifier'] ?? null) === 0
+    && ($plain->body['roll']['outcome']['resultModifier'] ?? 0) === 0
+    && $manual->status === 200 && ($manual->body['roll']['outcome']['threshold'] ?? null) === 55
+    && ($manual->body['roll']['outcome']['resultModifier'] ?? null) === 25,
+    'A simple Force check stays unchanged while the explicit Touché roll carries both modifiers');
+$blindPenalty = applicationBlindAttackPenalty(['conditions'=>['Aveuglé','blinded','Aveuglée']]);
+$attackOutcome = classifyOnlineD100Outcome(27, 80, -$blindPenalty, $blindPenalty);
+$defenseOutcome = classifyOnlineD100Outcome(45, 80);
+$critical = classifyOnlineD100Outcome(11, 80, -$blindPenalty, $blindPenalty);
+requireTactical($attackOutcome['result'] === 52 && onlineDefenderWinsOpposition($attackOutcome, $defenseOutcome)
+    && $critical['code'] === 'critical-success' && $critical['result'] === 11
+    && applicationBlindAttackPenalty(['condition'=>'Aveuglé']) === 25
+    && applicationBlindAttackPenalty(['conditions'=>[],'condition'=>'Aveuglé']) === 0,
+    'Opposition uses the adjusted score, natural criticals stay natural, and aliases count as one status');
+$chainDice = [27, 48];
+$chainStep = ['id'=>'blind-chain','title'=>'Série','statId'=>'character-stat-force','count'=>2,'penaltyPerSuccess'=>10,
+    'criticalSuccessCompletesChain'=>true,'stopOnFailure'=>true];
+$chainState = ['rolls'=>[]];
+$chainExecution = ['workflow'=>['steps'=>[$chainStep]],'currentStepIndex'=>0,'events'=>[]];
+$chainCaster = ['id'=>'token-player','conditions'=>['Aveuglé'],'stats'=>[['id'=>'character-stat-force','value'=>80]]];
+applicationComplexAbilityPrepareChainBatch($chainExecution, $chainStep, $chainState, $chainCaster, 'account-player', 'Mania',
+    static function (string $formula) use (&$chainDice): array {
+        $raw = array_shift($chainDice);
+        return ['formula'=>$formula,'rawD100'=>$raw,'total'=>$raw + 25];
+    }, 'normal', 0);
+$firstGate = $chainState['rolls'][0];
+$secondGate = $chainState['rolls'][1];
+requireTactical($firstGate['threshold'] === 55 && $firstGate['total'] === 52
+    && applicationComplexAbilityGateRoll($firstGate)['rawD100'] === 27
+    && $secondGate['threshold'] === 45 && $secondGate['success'] === false && $chainState['queuedAttackCount'] === 1,
+    'A blind attack chain applies both modifiers to each raw gate and retains the true die when consumed');
+for ($turn = 1; $turn <= 2; $turn++) {
+    $advance = runCommand($blindAttack, 'mechanics.command', ['sceneId'=>'scene-one','command'=>'scene.advance',
+        'arguments'=>['requestId'=>'blind-off-turn-expires-'.$turn]], true);
+    requireTactical($advance->status === 200, 'A free turn advances the actual blindness clock');
+}
+$clear = runCommand($blindAttack, 'token.roll', [...$rollRequest,'kind'=>'hit','requestId'=>'blind-manual-attack-clear']);
+requireTactical($clear->status === 200 && ($clear->body['roll']['outcome']['threshold'] ?? null) === 80
+    && ($clear->body['roll']['outcome']['resultModifier'] ?? 0) === 0, 'Expiring blindness clears both attack modifiers');
+
+$blindArea = mixtureFixture();
+$areaSheet = $blindArea->payload($sheetKey);
+$areaSheet['conditions'] = ['Aveuglé'];
+$areaSheet['abilities'][] = ['id'=>'blind-area-fixture','name'=>'Explosion de test','effect'=>'damage','formula'=>'2','damageType'=>'ignore',
+    'castingStatId'=>'character-stat-force','damageTargeting'=>['mode'=>'area','origin'=>'caster','radiusCells'=>4,
+        'affectCaster'=>false,'affectAllies'=>true,'affectEnemies'=>true]];
+$blindArea->put($sheetKey, $areaSheet);
+$prepared = runCommand($blindArea, 'token.attack', ['sceneId'=>'scene-one','sourceTokenId'=>'token-player',
+    'targetTokenId'=>'token-player','attackKind'=>'ability','attackId'=>'blind-area-fixture','statId'=>'character-stat-force',
+    'opposed'=>false,'requestId'=>'blind-area-prepare']);
+$pendingArea = $blindArea->payload('activity')['pendingAttacks'][0] ?? [];
+$preparedHit = $pendingArea['areaGate']['preparedHit'] ?? [];
+requireTactical($prepared->status === 200 && ($preparedHit['blindAttackPenalty'] ?? null) === 25
+    && ($preparedHit['hit']['outcome']['threshold'] ?? null) === 25,
+    'A prepared area records the blinded dice once: '.json_encode($prepared->body));
+$blindArea->put($sheetKey, [...$areaSheet,'conditions'=>[]]);
+$decision = ['requestId'=>'blind-area-approve','attackId'=>$pendingArea['id'],'confirmed'=>true,'decision'=>'approve','defenseTokenIds'=>[]];
+$approved = runCommand($blindArea, 'token.attack.area.resolve', $decision, true);
+requireTactical($approved->status === 200, 'Removing blindness between the attack roll and the GM decision does not invalidate the attack: '
+    .json_encode($approved->body));
 
 $oddMax = mixtureFixture();
 $maniaKey = 'character:'.MIXTURE_TEST_MANIA;
@@ -232,7 +443,8 @@ $prepared = mixtureCommand($db,$recipe);
 requireTactical($prepared->status===200, 'An owned Mania can prepare the mixture: '.json_encode($prepared->body));
 $mix = $prepared->body['mixture'];
 requireTactical(in_array($mix['outcomeId'], applicationExperimentalMixturePool('positive'), true)&&!isset($mix['accountId']), 'Preparation reveals one candidate outcome with a private receipt');
-$event = $db->payload('activity')['abilityCueEvents'][0];
+$events = $db->payload('activity')['abilityCueEvents'];
+$event = $events[0];
 $preset = 'mania-mixture-cinematic-'.$mix['outcomeId'];
 requireTactical($event['id'] === 'mixture-cinematic-'.$mix['id'] && $event['sceneId'] === 'scene-one'
     && $event['sourceTokenId'] === 'token-player' && $event['visibility'] === 'public'
@@ -240,6 +452,10 @@ requireTactical($event['id'] === 'mixture-cinematic-'.$mix['id'] && $event['scen
     && ($event['completionCue']['spell']['presetId'] ?? '') === $preset
     && ($event['completionCue']['spell']['followSource'] ?? false) === true,
     'The successful transaction emits its one authoritative cinematic cue on the actual pawn');
+requireTactical(count($events)===($mix['outcomeId']==='mixture-explosion' ? 2 : 1)
+    && ($mix['outcomeId']!=='mixture-explosion' || (($events[1]['id'] ?? '')==='mixture-impact-'.$mix['id']
+        && ($events[1]['completionCue']['spell']['presetId'] ?? '')==='mania-mixture-petrification')),
+    'Only petrification adds the distinct pawn impact to the preparation cinematic');
 requireTactical(count(applicationMixtureCinematicDurations()) === 8 && array_diff(array_keys(applicationMixtureCinematicDurations()), array_map(
     static fn(string $id): string => 'mania-mixture-cinematic-'.$id,
     array_keys(applicationExperimentalMixtureOutcomes())
@@ -260,7 +476,7 @@ requireTactical($db->payload('character:'.MIXTURE_TEST_MANIA)['fatigue']['curren
 $replay = mixtureCommand($db,$recipe);
 requireTactical($replay->status===200&&$replay->body['deduplicated']&&$replay->body['mixture']===$mix
     && $db->payload('character:'.MIXTURE_TEST_MANIA)['resources']['mana']===30, 'Retry preserves the draw and does not pay again');
-requireTactical($db->payload('activity')['abilityCueEvents'] === [$event], 'A request replay never starts the video again');
+requireTactical($db->payload('activity')['abilityCueEvents'] === $events, 'A request replay never starts the video or the impact again');
 requireTactical(mixtureCommand($db,[...$recipe,'polarity'=>'negative'])->status===409, 'Reusing a receipt for different arguments fails');
 $bankToken = $db->payload('token:scene-one:token-player');
 $charges = $bankToken['experimentalMixtureCharges'];
@@ -339,6 +555,13 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
         $hidden['hidden'] = true;
         $hidden['hp'] = $hidden['maxHp'] = 150;
         $db->put('token:scene-one:token-monster-two',$hidden);
+        $tokenIndex = $db->payload('token-index:scene-one');
+        foreach (['token-fire-ko'=>null,'token-fire-dead'=>'dead'] as $id=>$healthOverride) {
+            $db->put('token:scene-one:'.$id,[...$hidden,'id'=>$id,'name'=>$id,'hidden'=>false,'hp'=>0,'healthOverride'=>$healthOverride]);
+            $tokenIndex['order'][] = $id;
+        }
+        $db->put('token-index:scene-one',$tokenIndex);
+        $fireIngredients = array_column($db->domains,'payload','domain_key');
     }
     if ($outcomeId==='vital-concentrate') {
         $source = $db->payload('token:scene-one:token-player');
@@ -404,6 +627,26 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
     if ($outcomeId==='restoration-field') {
         $field = $db->payload('devices')['spellFields'][0];
         requireTactical($field['kind']==='restoration'&&$field['remainingTurns']===5&&$field['radiusCells']===4, 'Restoration is a five-turn physical field');
+        $restorationCues = $db->payload('activity')['abilityCueEvents'] ?? [];
+        $impact = $restorationCues[0] ?? [];
+        $spell = $impact['completionCue']['spell'] ?? [];
+        $casterPawn = $db->payload('token:scene-one:token-player');
+        requireTactical(count($restorationCues) === 1 && ($impact['id'] ?? '') === 'mixture-impact-'.$mixtureId
+            && ($impact['sourceTokenId'] ?? '') === 'token-player' && ($spell['presetId'] ?? '') === 'mania-restoration-field'
+            && $spell['placement'] === 'area' && $spell['radiusCells'] === 4 && $spell['fieldId'] === $field['id']
+            && $spell['source'] === ['x'=>$casterPawn['x'],'y'=>$casterPawn['y'],'size'=>$casterPawn['size'] ?? 40]
+            && $spell['targetPoint'] === $args['targetPoint'] && $impact['expiresAt'] - $impact['createdAt'] === 4040,
+            'Resolving restoration emits the one impact linked to its correctly aimed field even after a request retry');
+        requireTactical(applicationSpellVisual([...$spell,'fieldId'=>'']) === null
+            && applicationSpellVisual([...$spell,'radiusCells'=>8]) === null
+            && applicationSpellVisual([...$spell,'excludeSource'=>true]) === null, 'A restoration impact cannot change the projected field footprint');
+        $restorationSnapshot = domainsToApplicationState($db->domains, $db->revision);
+        foreach ([false, true] as $stream) {
+            $view = publicPlayerState($restorationSnapshot, ['id'=>'account-ally','display_name'=>'Joueur'], [], $stream);
+            requireTactical(array_column($view['abilityCueEvents'],'id') === [$impact['id']]
+                && array_column($view['devices']['spellFields'],'id') === [$field['id']],
+                'Player and Stream receive the same restorative flask impact and visible field');
+        }
         $t = $db->payload('token:scene-one:token-monster');$t['hp'] = 15;
         $db->put('token:scene-one:token-monster',$t);
         $db->put('token:scene-one:token-ko',[...$t,'id'=>'token-ko','hp'=>0]);
@@ -425,16 +668,118 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
         $fire = $db->payload('devices')['spellFields'][0];
         requireTactical($fire['kind']==='alchemical-fire'&&$fire['remainingTurns']===5&&$fire['radiusCells']===4
             && !isset($resolved->body['damage'],$resolved->body['effects']), 'Fire is a five-turn field and its private targets are not echoed');
+        $fireCues = $db->payload('activity')['abilityCueEvents'] ?? [];
+        $impact = $fireCues[0] ?? [];
+        $spell = $impact['completionCue']['spell'] ?? [];
+        $casterPawn = $db->payload('token:scene-one:token-player');
+        requireTactical(count($fireCues) === 1 && ($impact['id'] ?? '') === 'mixture-impact-'.$mixtureId
+            && ($impact['sourceTokenId'] ?? '') === $casterPawn['id'] && ($spell['presetId'] ?? '') === 'mania-alchemical-fire'
+            && $spell['placement'] === 'area' && $spell['radiusCells'] === 4 && $spell['fieldId'] === $fire['id']
+            && $spell['source'] === ['x'=>$casterPawn['x'],'y'=>$casterPawn['y'],'size'=>$casterPawn['size'] ?? 40]
+            && $spell['targetPoint'] === $args['targetPoint'] && $impact['expiresAt'] - $impact['createdAt'] === 3700,
+            'Resolving Fire emits one exact impact paired to the born field, even after retries');
+        requireTactical(applicationSpellVisual([...$spell,'fieldId'=>'']) === null
+            && applicationSpellVisual([...$spell,'areaShape'=>'square']) === null
+            && applicationSpellVisual([...$spell,'radiusCells'=>8]) === null,
+            'The Fire cue has a valid field ID and uses precisely the four-cell radius');
+        $fireSnapshot = domainsToApplicationState($db->domains, $db->revision);
+        foreach ([false, true] as $stream) {
+            $view = publicPlayerState($fireSnapshot, ['id'=>'account-ally','display_name'=>'Joueur'], [], $stream);
+            requireTactical(array_column($view['abilityCueEvents'],'id') === [$impact['id']]
+                && array_column($view['devices']['spellFields'],'id') === [$fire['id']],
+                'Player and Stream receive the same Fire cue and public geometry when visible');
+        }
         requireTactical($db->payload('token:scene-one:token-monster')['hp']===40, 'Fire immunity prevents the initial heat');
         $hiddenHp = $db->payload('token:scene-one:token-monster-two')['hp'];
         $casterHp = $db->payload('character:'.MIXTURE_TEST_MANIA)['resources']['hp'];
-        requireTactical($hiddenHp>=120&&$hiddenHp<=144&&$casterHp>=70&&$casterHp<=94
-            && $db->payload('character:character-gohachu')['resources']['hp']===$casterHp, 'The initial ring damages hidden enemies, allies and the caster within range');
-        $advance = runCommand($db,'mechanics.command',['sceneId'=>'scene-one','command'=>'scene.advance','arguments'=>['requestId'=>'mixture-fire-manual-turn-01']],true);
+        $allyHp = $db->payload('character:character-gohachu')['resources']['hp'];
+        requireTactical($hiddenHp>=120&&$hiddenHp<=144&&$casterHp>=70&&$casterHp<=94&&$allyHp>=70&&$allyHp<=94,
+            'The initial ring damages hidden enemies, allies and the caster within range');
+        $initialLosses = ['token-player'=>100-$casterHp,'token-gohachu'=>100-$allyHp,'token-monster'=>0,
+            'token-monster-two'=>150-$hiddenHp,'token-fire-ko'=>-(int) $db->payload('token:scene-one:token-fire-ko')['hp']];
+        $initialRolls = [];
+        foreach ($db->payload('activity')['rolls'] as $roll) $initialRolls[$roll['mapEvent']['targetTokenId']] = $roll;
+        requireTactical(count($initialRolls)===count($initialLosses) && $initialLosses['token-fire-ko']>=6
+            && (int) $db->payload('token:scene-one:token-fire-dead')['hp']===0,
+            'The initial Fire hits a living KO and skips a corpse even at equal HP');
+        foreach ($initialLosses as $id=>$loss) {
+            $roll = $initialRolls[$id];
+            requireTactical($roll['formula']==='1d25+5' && $roll['total']>=6 && $roll['total']<=30
+                && $roll['mapEvent']['value']===$loss && $roll['damageMitigation']['finalDamage']===$loss
+                && $roll['mapEvent']['applied']===($loss>0), 'The initial Fire records the actual roll and mitigation for '.$id);
+        }
+        $varies = count(array_unique(array_column($initialRolls,'total')))>1;
+        for ($attempt=0; !$varies && $attempt<5; $attempt++) {
+            $sample = new MemoryConnection($fireIngredients);
+            requireTactical(mixtureCommand($sample,$args)->status===200,'An independent Fire sample resolves');
+            $varies = count(array_unique(array_column($sample->payload('activity')['rolls'],'total')))>1;
+        }
+        requireTactical($varies,'Multiple occupants get independent rolls within the same Fire cast');
+        requireTactical($initialRolls['token-monster-two']['visibility']==='gm','A roll on a hidden enemy remains private');
+        $immune = $db->payload('token:scene-one:token-monster');
+        $db->put('token:scene-one:token-monster',[...$immune,'hp'=>0,'elementalResistances'=>['fire'=>50]]);
+        $advanceRequest = ['sceneId'=>'scene-one','command'=>'scene.advance','arguments'=>['requestId'=>'mixture-fire-manual-turn-01']];
+        $advance = runCommand($db,'mechanics.command',$advanceRequest,true);
         requireTactical($advance->status===200&&$db->payload('devices')['spellFields'][0]['remainingTurns']===4
             && $db->payload('token:scene-one:token-monster-two')['hp']<$hiddenHp, 'A manual turn damages the field occupants again');
+        $afterFireTicks = $db->payload('activity')['rolls'];
+        $newFireTicks = array_filter($afterFireTicks, static fn(array $roll): bool=>$roll['label']==='Feu grégeois'
+            && !in_array($roll['id'],array_column($initialRolls,'id'),true));
+        $tick = array_column(array_column($newFireTicks,'mapEvent'),'targetTokenId');
+        sort($tick);
+        requireTactical($tick===['token-gohachu','token-monster','token-monster-two','token-player'],
+            'One roll is logged per periodic Fire victim, excluding both corpses: '.json_encode($tick));
+        foreach ($newFireTicks as $roll) {
+            $id = $roll['mapEvent']['targetTokenId'];
+            requireTactical($roll['formula']==='1d25+5' && !isset($roll['mapEvent']['sourceTokenId'])
+                && is_numeric($roll['damageMitigation']['finalDamage'])
+                && ($id!=='token-monster' || $roll['damageMitigation']['elementalResistancePercent']===50
+                    && $roll['mapEvent']['value']===-(int) $db->payload('token:scene-one:token-monster')['hp'])
+                && ($id!=='token-monster-two' || $roll['visibility']==='gm'),
+                'Periodic Fire records applied mitigation, stays private for a hidden victim and needs no caster');
+        }
+        requireTactical((runCommand($db,'mechanics.command',$advanceRequest,true)->body['deduplicated']??false)
+            && $afterFireTicks === $db->payload('activity')['rolls'], 'Retrying the same turn appends no duplicate Fire rolls');
+        $fireTickSnapshot = domainsToApplicationState(applicationDomainRecords($db),$db->revision);
+        foreach ([false,true] as $streamPov) {
+            $viewer = publicPlayerState($fireTickSnapshot,['id'=>'account-ally'],[],$streamPov);
+            $viewerRollIds = array_column($viewer['rolls'],'id');
+            foreach ($newFireTicks as $roll) {
+                requireTactical(in_array($roll['id'],$viewerRollIds,true)===($roll['visibility']==='public'),
+                    'Player and Stream receive only the public periodic Fire rolls');
+            }
+        }
+        for ($step = 2; $step <= 6; $step++) {
+            $oldHp = $db->payload('token:scene-one:token-monster-two')['hp'];
+            $advance = runCommand($db,'mechanics.command',['sceneId'=>'scene-one','command'=>'scene.advance',
+                'arguments'=>['requestId'=>'mixture-fire-manual-turn-0'.$step]],true);
+            $advancedField = $db->payload('devices')['spellFields'][0];
+            requireTactical($advance->status === 200 && $advancedField['remainingTurns'] === max(0,5-$step)
+                && ($step < 6 || $db->payload('token:scene-one:token-monster-two')['hp'] === $oldHp),
+                'Only five free turns tick the Fire field');
+        }
+        $endedFire = domainsToApplicationState($db->domains,$db->revision);
+        foreach ([false, true] as $stream) {
+            $view = publicPlayerState($endedFire,['id'=>'account-ally','display_name'=>'Joueur'],[],$stream);
+            $ending = $view['devices']['spellFields'][0] ?? [];
+            requireTactical(($ending['status'] ?? '') === 'ending' && $ending['remainingTurns'] === 0
+                && $ending['endedAt'] >= $ending['createdAt'], 'Player and Stream keep a valid timestamp for the extinguishing animation');
+        }
     } elseif ($outcomeId==='vital-concentrate') {
         $activity = $db->payload('activity');
+        $impact = $activity['abilityCueEvents'][0] ?? [];
+        $spell = $impact['completionCue']['spell'] ?? [];
+        requireTactical(count($activity['abilityCueEvents'] ?? [])===1 && ($impact['id'] ?? '')==='mixture-impact-'.$mixtureId
+            && ($impact['sourceTokenId'] ?? '')==='token-player' && ($spell['presetId'] ?? '')==='mania-vital-concentrate'
+            && $spell['placement']==='area' && $spell['radiusCells']===2 && $spell['targetPoint']===$args['targetPoint'],
+            'Spending the vital concentrate emits its single impact at the selected four-cell-wide area');
+        $casterPawn = $db->payload('token:scene-one:token-player');
+        requireTactical($spell['source']===['x'=>$casterPawn['x'],'y'=>$casterPawn['y'],'size'=>$casterPawn['size'] ?? 40],
+            'The effect originates at the position and size of the real caster pawn');
+        requireTactical($impact['expiresAt']-$impact['createdAt']===6200
+            && applicationSpellVisual([...$spell,'placement'=>'target'])===null
+            && applicationSpellVisual([...$spell,'radiusCells'=>4])===null,
+            'The impact has the shared delivery window and a fixed two-cell-radius area');
         $buffs = array_values(array_filter($activity['attackEnhancements'],static fn(array $effect):bool=>$effect['abilityId']===XAR_EXPERIMENTAL_MIXTURE_ID));
         $affected = ['token-player','token-gohachu','token-monster','token-monster-two'];
         requireTactical(count($buffs)===4 && array_diff($affected,array_column($buffs,'targetTokenId'))===[]
@@ -442,6 +787,40 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
             && $buffs[0]['bonuses']===['fireResistance'=>50,'iceResistance'=>50,'poisonResistance'=>50,'bleedingResistance'=>50,
                 'physicalResistance'=>10,'magicalResistance'=>10] && $db->payload('character:'.MIXTURE_TEST_MANIA)['resources']['hp']===10,
             'The vital concentrate grants timed protection to the caster, ally, enemy and neutral inside the radius without healing');
+        $viewState = domainsToApplicationState($db->domains, $db->revision);
+        $player = ['id'=>'account-player','display_name'=>'Joueur'];
+        $vitalVisuals = static function (array $snapshot, bool $stream) use ($player): array {
+            $visuals = [];
+            foreach (publicPlayerState($snapshot, $player, [], $stream)['map']['tokens'] as $pawn) {
+                foreach ($pawn['buffVisuals'] ?? [] as $buff) {
+                    if (($buff['skin'] ?? '') === 'vital-concentrate') $visuals[$pawn['id']][] = $buff['remainingTurns'];
+                }
+            }
+            return $visuals;
+        };
+        $expectedVisuals = array_fill_keys($affected, [5]);
+        foreach ([false, true] as $stream) {
+            $visuals = $vitalVisuals($viewState, $stream);
+            requireTactical($visuals == $expectedVisuals, 'Only actual protected units receive the visual in Player and Stream');
+        }
+        $hiddenView = $viewState;
+        foreach ($hiddenView['map']['tokens'] as &$pawn) {
+            if ($pawn['id'] === 'token-monster') $pawn['hidden'] = true;
+        }
+        unset($pawn);
+        requireTactical(!isset($vitalVisuals($hiddenView, false)['token-monster']) && !isset($vitalVisuals($hiddenView, true)['token-monster']),
+            'Neither Player nor Stream exposes the aura of a hidden protected enemy');
+        $finishedView = $viewState;
+        $freeTurn = ['active'=>false];
+        for ($turn = 0; $turn < 5; $turn++) {
+            $finishedView['attackEnhancements'] = applicationAdvanceAttackEnhancements(
+                $finishedView['attackEnhancements'], 'scene-one', $freeTurn, $freeTurn, true);
+        }
+        requireTactical($vitalVisuals($finishedView, false) === [] && $vitalVisuals($finishedView, true) === [],
+            'Player and Stream remove the visual on the actual protection expiration');
+        requireTactical(applicationEnhancementVisualSkin(['abilityId'=>XAR_EXPERIMENTAL_MIXTURE_ID,'mode'=>'immunity']) === []
+            && applicationEnhancementVisualSkin(['abilityId'=>XAR_MIXTURE_LIGHTNING_ID,'mode'=>'stats']) === ['skin'=>'mixture-lightning'],
+            'Other mixture outcomes cannot use the vital concentrate skin');
         requireTactical(array_column($activity['damageOverTime'],'id')===['mixture-outside-dot']
             && in_array('mixture-beneficial-coating',array_column($activity['attackEnhancements'],'id'),true), 'The cleanse removes hostile and friendly poisons inside the radius while keeping a beneficial coating and out-of-range effects');
         $token = $db->payload('token:scene-one:token-player');
@@ -453,6 +832,18 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
             'Stopping combat retains remaining vital protection and free turns advance its clock');
     } elseif ($outcomeId==='caustic-reaction') {
         $effects = $db->payload('activity');
+        $impact = $effects['abilityCueEvents'][0] ?? [];
+        $spell = $impact['completionCue']['spell'] ?? [];
+        requireTactical(count($effects['abilityCueEvents'] ?? []) === 1 && ($impact['id'] ?? '') === 'mixture-impact-'.$mixtureId
+            && ($impact['sourceTokenId'] ?? '') === 'token-player' && ($spell['presetId'] ?? '') === 'mania-blinding-lightning'
+            && $spell['placement'] === 'area' && $spell['radiusCells'] === 2 && $spell['targetPoint'] === $args['targetPoint'],
+            'Foudre emits one four-cell impact at the chosen point after the saved charge is spent');
+        $casterPawn = $db->payload('token:scene-one:token-player');
+        requireTactical($spell['source'] === ['x'=>$casterPawn['x'],'y'=>$casterPawn['y'],'size'=>$casterPawn['size'] ?? 40]
+            && $impact['expiresAt'] - $impact['createdAt'] === 5300
+            && applicationSpellVisual([...$spell,'radiusCells'=>4]) === null
+            && applicationSpellVisual([...$spell,'followSource'=>true]) === null,
+            'Foudre uses the actual source and a fixed two-cell radius with the shared delivery window');
         $blindness = array_values(array_filter($db->payload('devices')['timedConditions'],static fn(array $entry): bool =>
             ($entry['sourceAbilityId'] ?? '') === XAR_MIXTURE_LIGHTNING_ID));
         $susceptibility = array_values(array_filter($effects['attackEnhancements'],static fn(array $entry): bool =>
@@ -465,6 +856,25 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
             && $susceptibility[0]['remainingTurns']===5 && $susceptibility[0]['bonuses']===[
                 'fireResistance'=>-50,'iceResistance'=>-50,'poisonResistance'=>-50,'bleedingResistance'=>-50,
             ], 'Elemental vulnerability reaches the same four units and lasts five turns');
+        $lightningVisuals = static function (MemoryConnection $store, bool $stream): array {
+            $snapshot = domainsToApplicationState($store->domains, $store->revision);
+            $view = publicPlayerState($snapshot, ['id'=>'account-player','display_name'=>'Joueur'], [], $stream);
+            $visuals = [];
+            foreach ($view['map']['tokens'] as $pawn) {
+                foreach ($pawn['buffVisuals'] ?? [] as $buff) {
+                    if (($buff['skin'] ?? '') === 'mixture-lightning') $visuals[$pawn['id']][] = $buff['remainingTurns'];
+                }
+            }
+            return [$visuals, array_column($view['abilityCueEvents'], null, 'id')];
+        };
+        foreach ([false, true] as $stream) {
+            [$visuals, $cues] = $lightningVisuals($db, $stream);
+            requireTactical($visuals == array_fill_keys($affected, [5]) && isset($cues[$impact['id']]),
+                'Only units with the actual vulnerability get its buff visual and both views get the impact');
+        }
+        requireTactical(applicationEnhancementVisualSkin(['abilityId'=>XAR_MIXTURE_LIGHTNING_ID,'mode'=>'immunity']) === []
+            && applicationEnhancementVisualSkin(['abilityId'=>XAR_MIXTURE_LIGHTNING_ID.'-local','mode'=>'stats']) === [],
+            'Unrelated buffs do not get the Foudre skin');
         $target = $db->payload('token:scene-one:token-monster');
         requireTactical(!isset($resolved->body['damage']) && $target['hp']===40
             && in_array('Aveuglé',$target['conditions'],true) && empty($db->payload('devices')['spellFields']), 'Foudre applies instant penalties, without direct damage or a persistent area');
@@ -489,9 +899,49 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
         $target = $db->payload('token:scene-one:token-monster');
         requireTactical(!in_array('Aveuglé',$target['conditions'],true)
             && applicationHasMixtureLightning($target,$db->payload('activity'),'scene-one'), 'Blindness expires before the remaining vulnerability');
+        foreach ([false, true] as $stream) {
+            [$visuals] = $lightningVisuals($db, $stream);
+            requireTactical($visuals == array_fill_keys($affected, [3]),
+                'Foudre keeps its vulnerability visual after the standard blindness status expires');
+        }
     } elseif ($outcomeId==='corrosive-catalyst') {
         $target = $db->payload('token:scene-one:token-monster');
         $state = $db->payload('activity');
+        $impact = $state['abilityCueEvents'][0] ?? [];
+        $spell = $impact['completionCue']['spell'] ?? [];
+        requireTactical(count($state['abilityCueEvents'] ?? []) === 1 && ($impact['id'] ?? '') === 'mixture-impact-'.$mixtureId
+            && ($impact['sourceTokenId'] ?? '') === 'token-player' && ($spell['presetId'] ?? '') === 'mania-molecular-acid'
+            && $spell['placement'] === 'target' && $spell['radiusCells'] === 1 && $spell['followAnchor'] === true
+            && $spell['anchorTokenId'] === $target['id'] && $spell['targetPoint'] === ['x'=>$target['x'],'y'=>$target['y']]
+            && $impact['expiresAt'] - $impact['createdAt'] === 5700,
+            'Acid administration emits only one visual impact at the original target snapshot');
+        requireTactical(applicationSpellVisual([...$spell,'anchorTokenId'=>'']) === null
+            && applicationSpellVisual([...$spell,'followAnchor'=>false]) === null
+            && applicationSpellVisual([...$spell,'radiusCells'=>2]) === null,
+            'Acid rejects free positions and guarantees its intended target attachment');
+        $visibleAcid = domainsToApplicationState($db->domains, $db->revision);
+        $removedAcid = $visibleAcid;
+        $removedAcid['map']['tokens'] = array_values(array_filter($removedAcid['map']['tokens'],
+            static fn(array $token): bool => $token['id'] !== $target['id']));
+        $visualActors = static function (array $view): array {
+            $tokens = [];
+            foreach ($view['map']['tokens'] as $token) foreach ($token['buffVisuals'] ?? [] as $buff) {
+                if (($buff['skin'] ?? '') === 'mixture-molecular-acid') $tokens[] = $token['id'];
+            }
+            return $tokens;
+        };
+        foreach ([false, true] as $stream) {
+            $viewer = ['id'=>'account-player','display_name'=>'Joueur'];
+            $visible = publicPlayerState($visibleAcid,$viewer,[],$stream);
+            requireTactical(array_column($visible['abilityCueEvents'],'id') === [$impact['id']] && $visualActors($visible) === [$target['id']],
+                'Player and Stream see the Acid impact and only the debuffed pawn');
+            $removed = publicPlayerState($removedAcid,$viewer,[],$stream);
+            requireTactical($removed['abilityCueEvents'] === [] && $visualActors($removed) === [],
+                'Removing the target drops the temporary impact and its armor marker from Player and Stream');
+        }
+        requireTactical(applicationEnhancementVisualSkin(['abilityId'=>'other-acid','mode'=>'molecular-acid']) === []
+            && applicationEnhancementVisualSkin(['abilityId'=>XAR_MIXTURE_ACID_ID,'mode'=>'stats']) === [],
+            'Only canonical molecular acid gets the persistent visual');
         $roll = $state['rolls'][0];
         $afterArmor = (int)round($roll['total']*.8);
         $firstDamage = $afterArmor - (int)round($afterArmor/2);
@@ -560,12 +1010,27 @@ $db->put('token:scene-one:token-gohachu',$source);
 $gohachu = $db->payload('character:character-gohachu');
 $gohachu['conditions'] = $source['conditions'];
 $db->put('character:character-gohachu',$gohachu);
-$resolve = mixtureCommand($db,['action'=>'resolve','mixtureId'=>$mixtureId,'targetTokenId'=>'token-gohachu']);
+$dose = ['action'=>'resolve','mixtureId'=>$mixtureId,'targetTokenId'=>'token-gohachu','requestId'=>'mixture-serum-gohachu-dose'];
+$resolve = mixtureCommand($db,$dose);
 $state = $db->payload('activity');
 $target = $db->payload('token:scene-one:token-gohachu');
 requireTactical($resolve->status===200&&$resolve->body['healing']===0
     && $target['conditions']===['Motivé','Invisible']&&applicationHasAllHarmImmunity($target,$state,'scene-one'),
     'Gohachu receives purge and protection while keeping positive conditions and current HP');
+$serumImpact = $state['abilityCueEvents'][0] ?? [];
+$serumSpell = $serumImpact['completionCue']['spell'] ?? [];
+requireTactical(count($state['abilityCueEvents'] ?? []) === 1 && ($serumImpact['id'] ?? '') === 'mixture-impact-'.$mixtureId
+    && ($serumImpact['sourceTokenId'] ?? '') === 'token-player' && ($serumSpell['presetId'] ?? '') === 'mania-invincibility-shell'
+    && $serumSpell['placement'] === 'target' && $serumSpell['radiusCells'] === 1 && $serumSpell['followAnchor'] === true
+    && $serumSpell['anchorTokenId'] === $target['id'] && $serumSpell['targetPoint'] === ['x'=>$target['x'],'y'=>$target['y']]
+    && $serumImpact['expiresAt'] - $serumImpact['createdAt'] === 5300,
+    'Invincibility emits its targeted impact at administration even with the Gohachu healing restriction');
+requireTactical(applicationSpellVisual([...$serumSpell,'anchorTokenId'=>'']) === null
+    && applicationSpellVisual([...$serumSpell,'followAnchor'=>false]) === null
+    && applicationSpellVisual([...$serumSpell,'radiusCells'=>2]) === null,
+    'The invincibility cue requires a real target anchor at the prescribed radius');
+requireTactical((mixtureCommand($db,$dose)->body['deduplicated'] ?? false)
+    && $db->payload('activity')['abilityCueEvents'] === $state['abilityCueEvents'], 'Retrying a dose does not emit a second impact');
 foreach (['physical','magical','fire','poison','ignore'] as $damageType) {
     $damage = onlineRollAttackDamage(['damageFormula'=>'80','damageType'=>$damageType,'sceneId'=>'scene-one'],$target,null,$state);
     requireTactical($damage['damage']['finalDamage']===0, 'Invincibility blocks '.$damageType.' damage');
@@ -577,15 +1042,107 @@ $correction = runCommand($db,'token.resource.adjust',['requestId'=>'mixture-manu
     'resource'=>'hp','delta'=>-1],true);
 requireTactical($correction->status===200&&$db->payload('character:character-gohachu')['resources']['hp']===9, 'Explicit GM correction is available during invincibility');
 
+$knockoutAcid = mixtureFixture();
+$targetKey = 'character:character-gohachu';
+$targetSheet = $knockoutAcid->payload($targetKey);
+$targetSheet['resources']['hp'] = 1;
+$targetSheet['resources']['maxHp'] = 2000;
+$knockoutAcid->put($targetKey, $targetSheet);
+$actorKey = 'character:'.MIXTURE_TEST_MANIA;
+$knockoutAcid->put($actorKey,[...$knockoutAcid->payload($actorKey),'friendlyFire'=>true]);
+$targetKey = 'token:scene-one:token-gohachu';
+$knockoutAcid->put($targetKey,synchronizeOnlineCharacterToken($knockoutAcid->payload($targetKey),$targetSheet));
+$koMixture = mixtureSeedPending($knockoutAcid,'corrosive-catalyst');
+$koResult = mixtureCommand($knockoutAcid,['action'=>'resolve','mixtureId'=>$koMixture,'targetTokenId'=>'token-gohachu']);
+$koTarget = $knockoutAcid->payload($targetKey);
+$koCue = $knockoutAcid->payload('activity')['abilityCueEvents'][0] ?? [];
+requireTactical($koResult->status === 200 && $koTarget['hp'] <= 0 && !onlineTokenIsDead($koTarget,true)
+    && ($koCue['id'] ?? '') === 'mixture-impact-'.$koMixture
+    && ($koCue['completionCue']['spell']['anchorTokenId'] ?? '') === $koTarget['id'],
+    'An Acid hit that knocks the victim out still has its one-shot anchored to the victim: '.json_encode($koResult->body));
+
+$fullSerum = mixtureFixture();
+$targetKey = 'character:character-gohachu';
+$targetSheet = $fullSerum->payload($targetKey);
+$targetSheet['resources']['hp'] = $targetSheet['resources']['maxHp'];
+$fullSerum->put($targetKey, $targetSheet);
+$hiddenPawn = $fullSerum->payload('token:scene-one:token-gohachu');
+$fullSerum->put('token:scene-one:token-gohachu',[...$hiddenPawn,'hidden'=>true]);
+$serumCharge = mixtureSeedPending($fullSerum,'regenerative-serum');
+$serumRequest = ['action'=>'resolve','mixtureId'=>$serumCharge,'targetTokenId'=>'token-gohachu'];
+$hiddenDose = mixtureCommand($fullSerum,$serumRequest,true,'account-gm');
+requireTactical($hiddenDose->status === 409 && empty($fullSerum->payload('activity')['abilityCueEvents']),
+    'A truly hidden target is invalid even for the GM from the caster view');
+$fullSerum->put('token:scene-one:token-gohachu',$hiddenPawn);
+$targetNormal = $fullSerum->payload('token:scene-one:token-player');
+$ownerKey = 'character:'.MIXTURE_TEST_MANIA;
+$ownerSheet = $fullSerum->payload($ownerKey);
+$ownerSheet['resources']['hp'] = $ownerSheet['resources']['maxHp'];
+$fullSerum->put($ownerKey, $ownerSheet);
+$fullDose = mixtureCommand($fullSerum,[...$serumRequest,'targetTokenId'=>$targetNormal['id']]);
+requireTactical($fullDose->status === 200 && $fullDose->body['healing'] === 0, 'A valid dose is applied at maximum HP');
+$serumViewState = domainsToApplicationState($fullSerum->domains, $fullSerum->revision);
+$serumCues = array_column($serumViewState['abilityCueEvents'], null, 'id');
+$id = 'mixture-impact-'.$serumCharge;
+$hiddenSerumView = $serumViewState;
+foreach ($hiddenSerumView['map']['tokens'] as &$pawn) if ($pawn['id'] === $targetNormal['id']) $pawn['hidden'] = true;
+unset($pawn);
+$getSerumSkins = static function (array $view): array {
+    $skins = [];
+    foreach ($view['map']['tokens'] as $token) foreach ($token['buffVisuals'] ?? [] as $buff) {
+        if (($buff['skin'] ?? '') === 'mixture-invincibility') $skins[$token['id']][] = $buff['remainingTurns'];
+    }
+    return $skins;
+};
+foreach ([false, true] as $stream) {
+    $viewer = ['id'=>'account-ally','display_name'=>'Observateur'];
+    $view = publicPlayerState($serumViewState, $viewer, [], $stream);
+    requireTactical(array_column($view['abilityCueEvents'], null, 'id') === $serumCues && isset($serumCues[$id])
+        && $getSerumSkins($view) === [$targetNormal['id']=>[5]], 'Player and Stream expose only the correct invincible target and its impact');
+    $hiddenView = publicPlayerState($hiddenSerumView, $viewer, [], $stream);
+    requireTactical($hiddenView['abilityCueEvents'] === [] && $getSerumSkins($hiddenView) === [],
+        'Hiding the anchor removes its impact and status visual for Player and Stream');
+}
+requireTactical(applicationEnhancementVisualSkin(['abilityId'=>XAR_MIXTURE_INVINCIBILITY_ID,'mode'=>'immunity','family'=>'poison']) === []
+    && applicationEnhancementVisualSkin(['abilityId'=>'other-immunity','mode'=>'immunity','family'=>'all-harm']) === [],
+    'Ordinary immunities do not get the potion armor');
+
 $db = mixtureFixture();
 $records = applicationDomainRecords($db);
 $pending = [];
 $source = $db->payload('token:scene-one:token-player');
-onlineExperimentalMixtureExplosion($db,$records,$pending,'scene-one','ground',$source);
+$petrified = onlineExperimentalMixtureExplosion($db,$records,$pending,'scene-one','ground',$source);
 $timer = $pending['devices']['payload']['timedConditions'][0];
 $source = $pending['token:scene-one:token-player']['payload'];
-requireTactical($timer['label']==='Pétrifié'&&$timer['remainingTurns']===3&&$timer['blocksActions']&&$timer['blocksMovement']
+requireTactical($petrified&&$timer['label']==='Pétrifié'&&$timer['remainingTurns']===3&&$timer['blocksActions']&&$timer['blocksMovement']
     && str_starts_with($timer['id'],'mixture-petrification-'), 'An unstable mixture petrifies its caster for three turns and prevents actions and movement');
+$animation = ['id'=>'mixture-petrification-recette','outcomeId'=>'mixture-explosion'];
+$map = [...$db->payload('map:scene-one'),'tokens'=>[$source]];
+$animated = [];
+appendApplicationMixturePreparationCues($animated,$animation,$source,$map,'scene-one','ground','public',$petrified);
+appendApplicationMixturePreparationCues($animated,$animation,$source,$map,'scene-one','ground','public',$petrified);
+$impact = $animated['abilityCueEvents'][1] ?? [];
+$spell = $impact['completionCue']['spell'] ?? [];
+requireTactical(count($animated['abilityCueEvents'] ?? [])===2 && ($impact['id'] ?? '')==='mixture-impact-'.$animation['id']
+    && ($spell['presetId'] ?? '')==='mania-mixture-petrification' && $spell['placement']==='source'
+    && $spell['radiusCells']===1 && $spell['followSource']===true && $spell['sourceTokenId']===$source['id']
+    && $spell['source']===['x'=>$source['x'],'y'=>$source['y'],'size'=>$source['size'] ?? 40]
+    && $impact['expiresAt']-$impact['createdAt']===5000
+    && applicationSpellVisual([...$spell,'followSource'=>false])===null,
+    'The successful petrification has a single canonical five-second delivery cue on its caster');
+$projectionRecords = array_replace($records, $pending);
+$projectionRecords['activity']['payload'] = [...$projectionRecords['activity']['payload'], ...$animated];
+$petrifiedSnapshot=domainsToApplicationState($projectionRecords,$db->revision);
+foreach ([false,true] as $streamPov) {
+    $view = publicPlayerState($petrifiedSnapshot,['id'=>'account-ally'],[],$streamPov);
+    $viewCues = array_column($view['abilityCueEvents'],null,'id');
+    $viewSource = array_column($view['map']['tokens'],null,'id')[$source['id']] ?? [];
+    requireTactical(($viewCues[$impact['id']]['completionCue']['spell'] ?? null)===$spell
+        && in_array('Pétrifié',$viewSource['conditions'] ?? [],true), 'The real condition and pawn impact project in the public view');
+}
+$immuneVisual=[];
+appendApplicationMixturePreparationCues($immuneVisual,$animation,$source,$map,'scene-one','ground','public',false);
+requireTactical(count($immuneVisual['abilityCueEvents'] ?? [])===1, 'No petrification impact is emitted when the condition was blocked');
 $state = onlineAttackEnhancementState($db,$records,$pending,'scene-one');
 $armored = [...$source,'armorCategory'=>'medium','armor'=>20];
 $effective = applicationEnhancedResistanceTarget($armored,$state,'scene-one');
@@ -636,9 +1193,17 @@ requireTactical(count($fieldEffects)===1&&$fieldEffects[0]['targetTokenId']==='t
 $db = mixtureFixture();
 $stock = $db->payload('items');
 $unrelatedCharge = mixtureSeedPending($db,'vital-concentrate');
-$prepare = mixtureCommand($db,['action'=>'prepare','polarity'=>'negative','potionItemId'=>'potion-one']);
+$negativeRecipe=['action'=>'prepare','polarity'=>'negative','potionItemId'=>'potion-one','requestId'=>'mixture-negative-effect-recipe'];
+$prepare = mixtureCommand($db,$negativeRecipe);
 requireTactical($prepare->status===200,'The negative mixture can be prepared: '.json_encode($prepare->body));
 $mix = $prepare->body['mixture'];
+$negativeCues = $db->payload('activity')['abilityCueEvents'];
+requireTactical(count($negativeCues)===($mix['outcomeId']==='mixture-irradiation'?2:1)
+    && ($mix['outcomeId']!=='mixture-irradiation' || ($negativeCues[1]['id']==='mixture-impact-'.$mix['id']
+        && ($negativeCues[1]['completionCue']['spell']['presetId'] ?? '')==='mania-irradiation-exposure'))
+    && (mixtureCommand($db,$negativeRecipe)->body['deduplicated'] ?? false)
+    && $db->payload('activity')['abilityCueEvents']===$negativeCues,
+    'Only irradiation adds exposure to the preparation and the same request never re-emits it');
 $laterCharge = mixtureSeedPending($db,'caustic-reaction');
 if ($mix['outcomeId']!=='mixture-irradiation') {
     $resolve = mixtureCommand($db,['action'=>'resolve','mixtureId'=>$mix['id'],...($mix['outcomeId']==='corrosive-catalyst'
@@ -700,6 +1265,17 @@ foreach ([[40,7,4],[300,7,30],[300,42,126],[101,50,51]] as [$maximum,$face,$dama
         'Irradiation applies the journaled percentage to linked max HP with a 10 percent floor');
 }
 requireTactical($irradiation['pulseFormula']==='1d10', 'Pulses roll an independent d10 percentage of each target maximum');
+$exposureVisual=[];
+$visualSource=['id'=>'token-player','layerId'=>'ground','x'=>18,'y'=>50,'size'=>45];
+appendApplicationMixturePreparationCues($exposureVisual,['id'=>'mixture-exposure-recette','outcomeId'=>'mixture-irradiation'],
+    $visualSource,['tokens'=>[$visualSource]],'scene-one','ground','public',false);
+$exposureCue=$exposureVisual['abilityCueEvents'][1];
+$exposureSpell=$exposureCue['completionCue']['spell'];
+requireTactical($exposureSpell['presetId']==='mania-irradiation-exposure' && $exposureSpell['placement']==='source'
+    && $exposureSpell['radiusCells']===1 && $exposureSpell['followSource']===true && $exposureSpell['sourceTokenId']==='token-player'
+    && $exposureCue['expiresAt']-$exposureCue['createdAt']===4800
+    && applicationSpellVisual([...$exposureSpell,'followSource'=>false])===null,
+    'The exposure cue follows the actual caster with the shared 4.8-second delivery window');
 foreach ([[40,1,0],[300,1,3],[305,10,31]] as [$maximum,$face,$damage]) {
     $example = mixtureFixture();
     $sheetKey = 'character:character-gohachu';
@@ -757,6 +1333,14 @@ requireTactical($movedIrradiation['sceneId'] === 'scene-empty' && $movedIrradiat
     && $movedIrradiation['remainingTurns'] === 5,
     'The actual exposed pawn carries the remaining pulses through a passage');
 $state = domainsToApplicationState(applicationDomainRecords($db), $db->revision);
+foreach ([false,true] as $streamPov) {
+    $view = array_column(publicPlayerState($state,['id'=>'account-ally'],[],$streamPov)['map']['tokens'],null,'id');
+    requireTactical(in_array('mixture-irradiation',array_column($view['token-player']['buffVisuals'] ?? [],'skin'),true)
+        && !in_array('mixture-irradiation',array_column($view['token-mania-copy']['buffVisuals'] ?? [],'skin'),true),
+        'The real pawn retains the visible irradiation in player and stream projections, never its linked copy');
+}
+requireTactical(applicationEnhancementVisualSkin([...$stored,'abilityId'=>'my-other-mixture'])===[]
+    && applicationEnhancementVisualSkin([...$stored,'mode'=>'stats'])===[], 'The persistent irradiation skin requires the exact mode and ability ID');
 $events = [];
 $own = ['active'=>true,'turnsStarted'=>true,'order'=>['token-player','token-monster'],'currentIndex'=>0,'round'=>1,'combatId'=>'combat-mixture','turnSerial'=>1];
 $other = [...$own,'currentIndex'=>1,'turnSerial'=>2];
@@ -790,6 +1374,15 @@ requireTactical($noPulse===[] && $missingAnchor['attackEnhancements']===[],
     'Removing the exact aura anchor retires it without transferring it to another depiction');
 $combatDb = new MemoryConnection(array_column($db->domains,'payload','domain_key'));
 $combatDb->put('initiative:scene-one',$own);
+$pulseIndex = $combatDb->payload('token-index:scene-one');
+$pulseTarget = $combatDb->payload('token:scene-one:token-monster');
+foreach (['token-irradiation-ko'=>null,'token-irradiation-dead'=>'dead'] as $id=>$healthOverride) {
+    $combatDb->put('token:scene-one:'.$id,[...$pulseTarget,'id'=>$id,'name'=>$id,'hp'=>0,'maxHp'=>400,
+        'hidden'=>true,'healthOverride'=>$healthOverride]);
+    $pulseIndex['order'][] = $id;
+}
+$combatDb->put('token-index:scene-one',$pulseIndex);
+$historyBeforePulse = array_column($combatDb->payload('activity')['rolls'],'id');
 $reply = mixtureNativePatch($combatDb,['initiative:scene-one'=>$other]);
 $enemyAfterFirstEnd = $combatDb->payload('token:scene-one:token-monster')['hp'];
 $enemyLoss = $enemyMaximum-$enemyAfterFirstEnd;
@@ -798,6 +1391,61 @@ requireTactical($reply->status===200 && $enemyLoss>=10 && $enemyLoss<=100 && $en
     && $allyLoss>=4 && $allyLoss<=40 && $allyLoss%4===0
     && $combatDb->payload('activity')['attackEnhancements'][0]['remainingTurns']===4,
     'The normal initiative endpoint commits one irradiation pulse on Mania’s turn end: '.json_encode($reply->body));
+$historyAfterPulse = $combatDb->payload('activity')['rolls'];
+$pulseRolls = [];
+foreach ($historyAfterPulse as $roll) {
+    if ($roll['label']==='Irradiation de la mixture' && !in_array($roll['id'],$historyBeforePulse,true)) {
+        $pulseRolls[$roll['mapEvent']['targetTokenId']] = $roll;
+    }
+}
+$pulseLosses = ['token-monster'=>[$enemyMaximum,$enemyLoss],'token-gohachu'=>[$allyMaximum,$allyLoss],
+    'token-monster-two'=>[500,500-$combatDb->payload('token:scene-one:token-monster-two')['hp']],
+    'token-irradiation-ko'=>[400,-(int) $combatDb->payload('token:scene-one:token-irradiation-ko')['hp']]];
+requireTactical(count($pulseRolls)===count($pulseLosses) && $pulseLosses['token-irradiation-ko'][1]>=4
+    && (int) $combatDb->payload('token:scene-one:token-irradiation-dead')['hp']===0,
+    'Irradiation logs a hidden living KO and does not touch a corpse with the same HP: '.json_encode(array_keys($pulseRolls)));
+foreach ($pulseLosses as $id=>[$maxHp,$loss]) {
+    $roll = $pulseRolls[$id];
+    requireTactical($roll['formula']==='1d10' && $roll['total']>=1 && $roll['total']<=10
+        && $roll['mapEvent']['sourceTokenId']==='token-player' && $roll['mapEvent']['value']===$loss
+        && $roll['damageMitigation']['finalDamage']===$loss && $loss===(int) round($maxHp*$roll['total']/100),
+        'The irradiation pulse journal gives the separate percentage, anchor and actual damage for '.$id);
+}
+requireTactical($pulseRolls['token-irradiation-ko']['visibility']==='gm', 'The hidden irradiation victim cannot leak to players');
+$replayPulse = mixtureNativePatch($combatDb,['initiative:scene-one'=>$other]);
+requireTactical($replayPulse->status===200 && $combatDb->payload('activity')['rolls']===$historyAfterPulse,
+    'Replaying the initiative transition produces no duplicate irradiation rolls');
+$firstPulse = $combatDb->payload('activity')['abilityCueEvents'][0];
+$firstSpell = $firstPulse['completionCue']['spell'];
+$firstPawn = $combatDb->payload('token:scene-one:token-player');
+requireTactical(count($combatDb->payload('activity')['abilityCueEvents'])===1 && $firstSpell['presetId']==='mania-irradiation-pulse'
+    && $firstSpell['placement']==='area' && $firstSpell['radiusCells']===4 && !isset($firstSpell['followSource'])
+    && $firstSpell['source']===['x'=>$firstPawn['x'],'y'=>$firstPawn['y'],'size'=>$firstPawn['size'] ?? 40]
+    && $firstSpell['targetPoint']===['x'=>$firstPawn['x'],'y'=>$firstPawn['y']]
+    && $firstPulse['expiresAt']-$firstPulse['createdAt']===5100
+    && applicationSpellVisual([...$firstSpell,'targetPoint'=>['x'=>73,'y'=>50]])===null,
+    'The authoritative turn-end cue has a fixed center on the pawn, an eight-cell diameter and shared duration');
+$pulseSnapshot = domainsToApplicationState(applicationDomainRecords($combatDb),$combatDb->revision);
+foreach ([false,true] as $streamPov) {
+    $view = publicPlayerState($pulseSnapshot,['id'=>'account-ally'],[],$streamPov);
+    $cues = array_column($view['abilityCueEvents'],null,'id');
+    requireTactical(($cues[$firstPulse['id']]['completionCue']['spell'] ?? null)===$firstSpell,
+        'The real pulse is projected at the original point in both public views');
+    $rollIds = array_column($view['rolls'],'id');
+    foreach ($pulseRolls as $roll) {
+        requireTactical(in_array($roll['id'],$rollIds,true)===($roll['visibility']==='public'),
+            'Player and Stream receive only the public irradiation rolls');
+    }
+}
+$hiddenPulseDb = new MemoryConnection(array_column($db->domains,'payload','domain_key'));
+$hiddenPulseDb->put('initiative:scene-one',$own);
+$anchorKey = 'token:scene-one:token-player';
+$hiddenPulseDb->put($anchorKey,[...$hiddenPulseDb->payload($anchorKey),'hidden'=>true]);
+$privatePulse = mixtureNativePatch($hiddenPulseDb,['initiative:scene-one'=>$other]);
+$privateHistory = array_values(array_filter($hiddenPulseDb->payload('activity')['rolls'],static fn(array $roll): bool=>$roll['formula']==='1d10'));
+requireTactical($privatePulse->status===200 && count($privateHistory)>0
+    && array_unique(array_column($privateHistory,'visibility'))===['gm'],
+    'Every irradiation roll is private when the emitting pawn is hidden');
 $reply = mixtureNativePatch($combatDb, [
     'token:scene-one:token-player'=>['x'=>72,'y'=>50], 'token:scene-one:token-monster-two'=>['x'=>74,'y'=>50],
 ]);
@@ -809,6 +1457,10 @@ $reply = mixtureNativePatch($combatDb,['initiative:scene-one'=>[...$other,'round
 requireTactical($reply->status===200 && $combatDb->payload('activity')['attackEnhancements'][0]['remainingTurns']===3
     && $combatDb->payload('token:scene-one:token-monster')['hp']===$enemyAfterFirstEnd
     && $combatDb->payload('token:scene-one:token-monster-two')['hp']<500, 'The next end pulse follows Mania’s new position: '.json_encode($reply->body));
+$newPulses = $combatDb->payload('activity')['abilityCueEvents'];
+requireTactical(count($newPulses)===2 && $newPulses[0]===$firstPulse
+    && $newPulses[1]['completionCue']['spell']['targetPoint']===['x'=>72,'y'=>50],
+    'Moving Mania does not drag the first pulse, and the next pulse uses the new position');
 $orderedDb = new MemoryConnection(array_column($db->domains,'payload','domain_key'));
 $orderedDb->put('initiative:scene-one',$own);
 $reply = runCommand($orderedDb,'combat.effect.periodic-hp',['requestId'=>'irradiation-order-heal-proof','sceneId'=>'scene-one','layerId'=>'ground',
@@ -828,5 +1480,19 @@ $enemyHp = $db->payload('token:scene-one:token-monster')['hp'];
 requireTactical($remaining===[] && $allyHp>=200&&$allyHp<=380 && $enemyHp>=500&&$enemyHp<=950
     && $db->payload('character:'.MIXTURE_TEST_MANIA)['resources']['hp']===100-$exposure['damage'],
     'Five manual ticks consume the aura, bypass armor and never hit Mania again');
+requireTactical(count($db->payload('activity')['abilityCueEvents'])===5, 'Five free-play manual ticks publish five visual pulses');
+$solo = new MemoryConnection(array_column($db->domains,'payload','domain_key'));
+$solo->put('token-index:scene-one',['order'=>['token-player']]);
+$solo->put('activity',[...$solo->payload('activity'),'abilityCueEvents'=>[],'attackEnhancements'=>[$stored]]);
+$soloRequest=['sceneId'=>'scene-one','command'=>'scene.advance','arguments'=>['requestId'=>'irradiation-no-victim-visual-proof']];
+$soloHp = $solo->payload('character:'.MIXTURE_TEST_MANIA)['resources']['hp'];
+$soloReply = runCommand($solo,'mechanics.command',$soloRequest,true);
+$soloPulses = $solo->payload('activity')['abilityCueEvents'];
+requireTactical($soloReply->status===200 && count($soloPulses)===1
+    && $soloPulses[0]['completionCue']['spell']['presetId']==='mania-irradiation-pulse'
+    && $solo->payload('character:'.MIXTURE_TEST_MANIA)['resources']['hp']===$soloHp
+    && (runCommand($solo,'mechanics.command',$soloRequest,true)->body['deduplicated'] ?? false)
+    && $solo->payload('activity')['abilityCueEvents']===$soloPulses,
+    'A true pulse still publishes once if no other unit is present, and replay produces no damage or cue');
 
 echo json_encode(['ok'=>true,'checks'=>$checks,'productionAccess'=>false],JSON_THROW_ON_ERROR).PHP_EOL;

@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__.'/combat-range-policy.php';
 require_once __DIR__.'/combat-animation-timing.php';
 require_once __DIR__ . '/character-statistics.php';
+require_once __DIR__ . '/timed-attack-penalty.php';
 
 require_once __DIR__ . '/complex-movement.php';
 require_once __DIR__ . '/charge-path.php';
@@ -729,7 +730,7 @@ function applicationComplexAbilityGateRoll(array $gate, array $rolls = []): arra
         foreach ($rolls as $roll) if (($roll['id'] ?? '') === $gate['rollId']) { $recorded = $roll; break; }
     }
     $recorded ??= $gate;
-    $raw = $gate['total'];
+    $raw = $gate['outcomeDetails']['raw'] ?? $gate['total'];
     return [
         'formula' => $recorded['formula'] ?? $gate['formula'] ?? '1d100',
         'total' => $recorded['total'] ?? $raw, 'rawD100' => ($gate['outcomeDetails']['joker'] ?? $gate['joker'] ?? false) ? null : $raw,
@@ -822,13 +823,16 @@ function applicationComplexAbilityPrepareChainBatch(array &$execution, array $st
 {
     $baseThreshold = applicationComplexAbilityTokenThreshold($source, ['thresholdMode' => 'stat', 'targetStatId' => $step['statId']]);
     $successes = count(array_filter($state['rolls'], static fn(array $entry): bool => ($entry['success'] ?? false) === true));
+    $blindAttackPenalty = applicationBlindAttackPenalty($source);
+    $formula = $blindAttackPenalty ? '1d100+'.$blindAttackPenalty : '1d100';
     while (count($state['rolls']) < $step['count'] && count(array_filter($state['rolls'], static fn(array $entry): bool => ($entry['success'] ?? true) === false)) === 0 && applicationChainCritical($step, $state) === null) {
-        $modifier = -min(100, $successes * $step['penaltyPerSuccess']);
-        $rolled = $roll('1d100', normalizeOnlineRollMode($rollMode), true,['statId'=>$step['statId'],'tokenId'=>$source['id']]);
+        $modifier = -min(100, $successes * $step['penaltyPerSuccess']) - $blindAttackPenalty;
+        $rolled = $roll($formula, normalizeOnlineRollMode($rollMode), true,['statId'=>$step['statId'],'tokenId'=>$source['id']]);
         $raw = $rolled['rawD100'] ?? $rolled['total'] ?? null;
-        $outcome = ($rolled['joker'] ?? false) === true ? applicationSpecialSuccessOutcome($baseThreshold) : classifyOnlineD100Outcome($raw, $baseThreshold, $modifier, 0, true, true, !empty($rolled['criticalFailureAsFailure']));
+        $outcome = ($rolled['joker'] ?? false) === true ? applicationSpecialSuccessOutcome($baseThreshold) : classifyOnlineD100Outcome($raw, $baseThreshold, $modifier, $blindAttackPenalty, true, true, !empty($rolled['criticalFailureAsFailure']));
         if ($outcome === null) applicationComplexAbilityFail('Le résultat du d100 est invalide.', 'complex_ability_roll_invalid', 500);
-        $state['rolls'][] = [...$rolled, 'formula' => ($rolled['joker'] ?? false) ? '1' : '1d100', 'total' => (int) $raw, 'rawD100' => ($rolled['joker'] ?? false) ? null : (int) $raw,
+        applyOnlineD100ResultToRoll($rolled, $outcome);
+        $state['rolls'][] = [...$rolled, 'formula' => ($rolled['joker'] ?? false) ? '1' : ($rolled['formula'] ?? $formula), 'total' => (int) ($outcome['result'] ?? $raw), 'rawD100' => ($rolled['joker'] ?? false) ? null : (int) $raw,
             'threshold' => $outcome['threshold'], 'success' => $outcome['success'], 'outcome' => $outcome['code'],
             'outcomeDetails' => $outcome, 'breakdown' => applicationComplexAbilityText($rolled['breakdown'] ?? '', 500, (string) $raw)];
         applicationComplexAbilityAppendEvent($execution, ['type' => 'roll', 'actorId' => $actorId, 'actorName' => $actorName,
@@ -1711,15 +1715,25 @@ function applyApplicationComplexAbilityCommand(
             $source = applicationComplexAbilityTokenById($tokens, $execution['sourceTokenId']);
             if (!is_array($source) || (float) ($source['hp'] ?? 0) <= 0) applicationComplexAbilityFail('Le lanceur n’est plus en état d’attaquer.', 'complex_ability_source_defeated');
             $baseThreshold = applicationComplexAbilityTokenThreshold($source, ['thresholdMode' => 'stat', 'targetStatId' => $step['statId']]);
-            $modifier = -min(100, count($state['attacks'] ?? []) * $step['penaltyPerSuccess']);
+            $blindAttackPenalty = applicationBlindAttackPenalty($source);
+            $modifier = -min(100, count($state['attacks'] ?? []) * $step['penaltyPerSuccess']) - $blindAttackPenalty;
             $threshold = max(1, $baseThreshold + $modifier);
             if (!is_callable($roll)) applicationComplexAbilityFail('Le service de dés est indisponible.', 'complex_ability_roll_unavailable', 503);
-            $rolled = $roll('1d100','normal',true,['statId'=>$step['statId'],'tokenId'=>$source['id']]);
+            $formula = $blindAttackPenalty ? '1d100+'.$blindAttackPenalty : '1d100';
+            $rolled = $roll($formula,'normal',true,['statId'=>$step['statId'],'tokenId'=>$source['id']]);
             $raw = is_array($rolled) && is_numeric($rolled['rawD100'] ?? $rolled['total'] ?? null) ? (int) ($rolled['rawD100'] ?? $rolled['total']) : 0;
             if ($raw < 1 || $raw > 100) applicationComplexAbilityFail('Le résultat du d100 est invalide.', 'complex_ability_roll_invalid', 500);
-            $success = ($rolled['joker'] ?? false) === true || in_array($raw, [1, 11, 22, 33, 44, 55], true) || (!in_array($raw, [66, 77, 88, 99, 100], true) && $raw <= $threshold);
-            $state['rolls'][] = [...$rolled, 'formula' => ($rolled['joker'] ?? false) ? '1' : '1d100', 'total' => $raw, 'threshold' => $threshold,
-                'outcomeDetails' => ($rolled['joker'] ?? false) ? applicationSpecialSuccessOutcome($threshold) : (!empty($rolled['criticalFailureAsFailure'])?classifyOnlineD100Outcome($raw,$threshold,0,0,true,true,true):null),
+            $criticalFailureAsFailure = !empty($rolled['criticalFailureAsFailure']);
+            $outcome = match (true) {
+                ($rolled['joker'] ?? false) === true => applicationSpecialSuccessOutcome($threshold),
+                $blindAttackPenalty > 0 => classifyOnlineD100Outcome($raw, $baseThreshold, $modifier, $blindAttackPenalty, true, true, $criticalFailureAsFailure),
+                $criticalFailureAsFailure => classifyOnlineD100Outcome($raw, $threshold, 0, 0, true, true, true),
+                default => null,
+            };
+            $success = $outcome['success'] ?? (in_array($raw, [1, 11, 22, 33, 44, 55], true) || (!in_array($raw, [66, 77, 88, 99, 100], true) && $raw <= $threshold));
+            applyOnlineD100ResultToRoll($rolled, $outcome);
+            $state['rolls'][] = [...$rolled, 'formula' => ($rolled['joker'] ?? false) ? '1' : ($rolled['formula'] ?? $formula),
+                'total' => $outcome['result'] ?? $raw, 'threshold' => $threshold, 'outcomeDetails' => $outcome,
                 'success' => $success, 'breakdown' => applicationComplexAbilityText($rolled['breakdown'] ?? '', 500, (string) $raw)];
             $state['awaitingAttack'] = $success;
             if ($success) $state['gateAt'] = $now;

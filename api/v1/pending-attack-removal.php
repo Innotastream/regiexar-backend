@@ -40,6 +40,173 @@ function applicationCancelAttacksForDeletedTokens(PDO $connection, array $change
     return $changes;
 }
 
+function applicationPrunePreparedAreaTargets(array $attack, array $removed): ?array
+{
+    $gate = $attack['areaGate'] ?? null;
+    if (($attack['status'] ?? '') !== 'pending' || ($gate['version'] ?? null) !== 1
+        || !in_array($gate['kind'] ?? '', ['defense-selection','chance','device-damage','complex-start'], true)
+        || !is_array($gate['targetTokenIds'] ?? null) || isset($gate['resolutionSignature'])
+        || !empty($gate['resolving']) || isset($removed[$attack['sourceTokenId'] ?? ''])) {
+        return null;
+    }
+
+    $request = $gate['requestBody'] ?? [];
+    $definition = $gate['definition'] ?? [];
+    $targeting = $definition['damageTargeting'] ?? [];
+    $requestTarget = $request['targetTokenId'] ?? '';
+    $area = ($targeting['mode'] ?? '') === 'area' && ($request['targetingMode'] ?? '') !== 'single';
+    $anchor = $area && ($targeting['origin'] ?? 'target') === 'target' ? $requestTarget : '';
+    $finalChargeTarget = $gate['kind'] === 'complex-start' && applicationIsBodyCharge($definition)
+        ? ($request['initialSelection']['allocations'][0]['tokenId'] ?? $request['chargeSelection']['allocations'][0]['tokenId'] ?? '')
+        : '';
+    if (isset($removed[$anchor]) || isset($removed[$finalChargeTarget])) return null;
+
+    $missingIds = array_values(array_intersect($gate['targetTokenIds'], array_keys($removed)));
+    if ($missingIds === [] && !isset($removed[$requestTarget]) && !isset($removed[$attack['targetTokenId'] ?? ''])) {
+        return $attack;
+    }
+    $survivingIds = array_values(array_diff($gate['targetTokenIds'], $missingIds));
+    $keepEmpty = ($definition['terrainBarrier']['shape'] ?? '') === 'thorn-wall'
+        || ($gate['kind'] === 'device-damage' && ($gate['deviceDamage']['effectType'] ?? '') === 'beam'
+            && function_exists('applicationIsTrassBeam') && applicationIsTrassBeam($gate['deviceDamage']['device'] ?? []));
+    if ($survivingIds === [] && !$keepEmpty) return null;
+    if (isset($removed[$requestTarget])) {
+        if (is_array($request['targetTokenIds'] ?? null)) {
+            $request['targetTokenId'] = $survivingIds[0];
+        } elseif ($area && in_array($targeting['origin'] ?? '', ['point','caster'], true)) {
+            $request['targetTokenId'] = $attack['sourceTokenId'];
+        } else return null;
+    }
+    if (isset($removed[$attack['targetTokenId'] ?? ''])) {
+        // An older record may name the placeholder at its top level as well.
+        if (!$area && !is_array($request['targetTokenIds'] ?? null)) return null;
+        $attack['targetTokenId'] = $request['targetTokenId'];
+    }
+    $ids = array_fill_keys($survivingIds, true);
+    $keepIds = static fn(array $values): array => array_values(array_filter($values, static fn($id): bool => isset($ids[$id])));
+    $keepRows = static fn(array $values): array => array_values(array_filter($values,
+        static fn(mixed $row): bool => is_array($row) && isset($ids[$row['tokenId'] ?? ''])));
+    $gate['targetTokenIds'] = $survivingIds;
+    $gate['removedTargetTokenIds'] = array_values(array_unique([...($gate['removedTargetTokenIds'] ?? []), ...$missingIds]));
+    foreach (['defenseEligibleTokenIds', 'defenseTokenIds'] as $field) {
+        if (is_array($gate[$field] ?? null)) $gate[$field] = $keepIds($gate[$field]);
+    }
+    foreach (['targetParties', 'targetUnitIds', 'targetNames'] as $field) {
+        if (is_array($gate[$field] ?? null)) $gate[$field] = array_intersect_key($gate[$field], $ids);
+    }
+    if (is_array($gate['preparedHit']['outcomes'] ?? null)) {
+        $gate['preparedHit']['outcomes'] = array_intersect_key($gate['preparedHit']['outcomes'], $ids);
+    }
+    if (is_array($gate['deviceDamage']['targets'] ?? null)) {
+        $gate['deviceDamage']['targets'] = $keepRows($gate['deviceDamage']['targets']);
+    }
+    if (is_array($request['targetTokenIds'] ?? null)) $request['targetTokenIds'] = $keepIds($request['targetTokenIds']);
+    foreach (['initialSelection', 'chargeSelection'] as $selection) {
+        foreach (['allocations', 'attackPlan'] as $field) {
+            if (is_array($request[$selection][$field] ?? null)) {
+                $request[$selection][$field] = $keepRows($request[$selection][$field]);
+            }
+        }
+        if (is_array($request[$selection]['pathTargetTokenIds'] ?? null)) {
+            $request[$selection]['pathTargetTokenIds'] = $keepIds($request[$selection]['pathTargetTokenIds']);
+        }
+    }
+    if (is_array($gate['requestBody'] ?? null)) $gate['requestBody'] = $request;
+    $attack['areaGate'] = $gate;
+    return $attack;
+}
+
+function applicationPruneActiveAllocatedStrikes(array $activity, array $removed, array $arrivals, int $now): array
+{
+    if (empty($activity['abilityExecutions'])) return $activity;
+    $receiptsByRequest = array_column($activity['attackReceipts'] ?? [], 'attack', 'requestId');
+    foreach ($activity['abilityExecutions'] as &$execution) {
+        $deleted = array_diff_key($removed[$execution['sceneId'] ?? ''] ?? [], $arrivals);
+        if ($deleted === [] || ($execution['status'] ?? '') !== 'active'
+            || ($execution['defenseGate']['status'] ?? '') === 'pending') continue;
+
+        $steps = $execution['workflow']['steps'] ?? [];
+        $step = $steps[$execution['currentStepIndex'] ?? -1] ?? [];
+        if (($step['type'] ?? '') !== 'allocated-attacks') continue;
+        $sourceStep = array_column($steps, null, 'id')[$step['sourceStepId']] ?? [];
+        if (($sourceStep['type'] ?? '') !== 'targets' || !empty($sourceStep['sourceMovementStepId'])) continue;
+
+        $selection = $execution['stepStates'][$sourceStep['id']] ?? [];
+        $state = $execution['stepStates'][$step['id']] ?? applicationComplexAbilityInitialStepState($step);
+        $previousSelection = $selection;
+        $previousState = $state;
+        $targetIds = [...array_column($selection['allocations'] ?? [], 'tokenId'),
+            ...array_column($state['targets'] ?? [], 'tokenId'), $state['pendingTargetTokenId'] ?? ''];
+        if (array_intersect($targetIds, array_keys($deleted)) === []) continue;
+
+        applicationComplexAbilityInitializeAllocatedTargets($execution, $step, $state, []);
+        $pendingId = $state['pendingTargetTokenId'] ?? '';
+        $requestId = $state['attackRequestId'] ?? '';
+        if (isset($deleted[$pendingId])) {
+            $attack = $receiptsByRequest[$requestId] ?? [];
+            if ($requestId !== '' && ($attack['complexExecutionId'] ?? '') === $execution['id']
+                && ($attack['sourceTokenId'] ?? '') === $execution['sourceTokenId']
+                && ($attack['sceneId'] ?? '') === $execution['sceneId'] && ($attack['targetTokenId'] ?? '') === $pendingId
+                && !in_array($attack['status'] ?? '', ['', 'pending', 'awaiting-opposition'], true)) {
+                foreach ($state['targets'] as &$target) {
+                    if ($target['tokenId'] !== $pendingId || in_array($requestId, array_column($target['attacks'], 'requestId'), true)) continue;
+                    $target['attacks'][] = applicationComplexAbilityAttackResult($attack);
+                    break;
+                }
+                unset($target);
+            }
+            $state['pendingTargetTokenId'] = '';
+            $state['awaitingAttack'] = false;
+            $state['awaitingAwareness'] = false;
+            $state['attackRequestId'] = '';
+        }
+
+        $remainingTargets = [];
+        $historicalCounts = [];
+        $done = 0;
+        foreach ($state['targets'] as $target) {
+            $count = count($target['attacks'] ?? []);
+            $done += $count;
+            if (isset($deleted[$target['tokenId']])) {
+                if ($count === 0) continue;
+                $historicalCounts[$target['tokenId']] = $count;
+                $target['attackCount'] = $count;
+            }
+            $remainingTargets[] = $target;
+        }
+        $state['targets'] = $remainingTargets;
+
+        $allocations = [];
+        foreach ($selection['allocations'] ?? [] as $entry) {
+            $id = $entry['tokenId'];
+            if (isset($deleted[$id])) {
+                if (!isset($historicalCounts[$id])) continue;
+                $entry['count'] = $historicalCounts[$id];
+            }
+            $allocations[] = $entry;
+        }
+        $selection['allocations'] = $allocations;
+        if (is_array($selection['defenseTokenIds'] ?? null)) {
+            $selection['defenseTokenIds'] = array_values(array_diff($selection['defenseTokenIds'], array_keys($deleted)));
+        }
+        if (is_array($selection['attackPlan'] ?? null)) {
+            $plan = $selection['attackPlan'];
+            $selection['attackPlan'] = [...array_slice($plan, 0, $done),
+                ...array_values(array_filter(array_slice($plan, $done), static fn(array $strike): bool => !isset($deleted[$strike['tokenId']])))];
+        }
+        if ($selection === $previousSelection && $state === $previousState) continue;
+        $execution['stepStates'][$sourceStep['id']] = $selection;
+        $execution['stepStates'][$step['id']] = $state;
+        if (!array_filter($state['targets'], static fn(array $target): bool => count($target['attacks']) < $target['attackCount'])) {
+            applicationComplexAbilityFinishStep($execution, $execution['stepStates'][$step['id']], $now);
+        }
+        $execution['revision']++;
+        $execution['updatedAt'] = $now;
+    }
+    unset($execution);
+    return $activity;
+}
+
 function applicationCancelPendingAttacksForRemovedTokens(
     array $activity, array $removed, int $now, ?array $stored = null, array $removedScenes = [], array $arrivals = []
 ): array
@@ -58,21 +225,20 @@ function applicationCancelPendingAttacksForRemovedTokens(
     }
     $removedIds = [];
     foreach ($removed as $tokens) $removedIds += $tokens;
-    $wasOmittedByClient = static function (mixed $attack) use ($removedIds): bool {
+    $attackParties = static fn(array $attack): array => [$attack['sourceTokenId'] ?? '', $attack['targetTokenId'] ?? '',
+        $attack['areaGate']['requestBody']['targetTokenId'] ?? '',
+        ...(is_array($attack['areaGate']['targetTokenIds'] ?? null) ? $attack['areaGate']['targetTokenIds'] : [])];
+    $wasOmittedByClient = static function (mixed $attack) use ($removedIds, $attackParties): bool {
         if (!is_array($attack)) return false;
-        foreach ([$attack['sourceTokenId'] ?? '', $attack['targetTokenId'] ?? ''] as $id) {
-            if (is_string($id) && isset($removedIds[$id])) return true;
-        }
+        foreach ($attackParties($attack) as $id) if (is_string($id) && isset($removedIds[$id])) return true;
         return false;
     };
-    $involvesRemovedParty = static function (mixed $attack) use ($removed, $removedScenes): bool {
+    $involvesRemovedParty = static function (mixed $attack) use ($removed, $removedScenes, $attackParties): bool {
         if (!is_array($attack) || !is_string($attack['sceneId'] ?? null)) return false;
         if (isset($removedScenes[$attack['sceneId']])) return true;
         $removedOnScene = $removed[$attack['sceneId']] ?? [];
         if ($removedOnScene === []) return false;
-        $parties = [$attack['sourceTokenId'] ?? '', $attack['targetTokenId'] ?? '',
-            ...(is_array($attack['areaGate']['targetTokenIds'] ?? null) ? $attack['areaGate']['targetTokenIds'] : [])];
-        foreach ($parties as $id) if (is_string($id) && isset($removedOnScene[$id])) return true;
+        foreach ($attackParties($attack) as $id) if (is_string($id) && isset($removedOnScene[$id])) return true;
         return false;
     };
 
@@ -97,8 +263,17 @@ function applicationCancelPendingAttacksForRemovedTokens(
     $keepPrecisionAnchor = static fn(mixed $attack): bool => $precisionOutcome($attack)
         && !empty($attack['deferredAbilityCast']) && isset($survivingChildren[$attack['id']])
         && !isset($removedScenes[$attack['sceneId']]) && !isset($removed[$attack['sceneId']][$attack['sourceTokenId']]);
+    $prunedAreas = [];
+    foreach ([$activity, $stored] as $state) {
+        foreach ($state['pendingAttacks'] ?? [] as $attack) {
+            if (!$active($attack) || !$involvesRemovedParty($attack) || isset($removedScenes[$attack['sceneId']])) continue;
+            $deleted = array_diff_key($removed[$attack['sceneId']] ?? [], $arrivals);
+            $pruned = applicationPrunePreparedAreaTargets($attack, $deleted);
+            if ($pruned !== null && $pruned !== $attack) $prunedAreas[$attack['id']] = $pruned;
+        }
+    }
     $shouldRetire = static fn(array $attack): bool => ($involvesRemovedParty($attack) || !empty($attack['precisionPrimaryRemoved']))
-        && !$keepPrecisionAnchor($attack);
+        && !isset($prunedAreas[$attack['id']]) && !$keepPrecisionAnchor($attack);
     $retired = array_filter($previousAndCurrent, $shouldRetire);
     $pending = $activity['pendingAttacks'] ?? [];
     $pendingIds = array_fill_keys(array_column($pending, 'id'), true);
@@ -110,7 +285,9 @@ function applicationCancelPendingAttacksForRemovedTokens(
         $pendingIds[$attack['id']] = true;
     }
     foreach ($pending as $index => $attack) {
-        if ($keepPrecisionAnchor($attack) && $involvesRemovedParty($attack)) {
+        if (isset($prunedAreas[$attack['id']]) && $active($attack)) {
+            $pending[$index] = $prunedAreas[$attack['id']];
+        } elseif ($keepPrecisionAnchor($attack) && $involvesRemovedParty($attack)) {
             $pending[$index]['precisionPrimaryRemoved'] = true;
         }
     }
@@ -129,18 +306,28 @@ function applicationCancelPendingAttacksForRemovedTokens(
             $receipts[$receipt['requestId']] = $receipt;
         }
     }
-    if ($retired === [] && array_values($receipts) === ($activity['attackReceipts'] ?? [])
-        && $pending === ($activity['pendingAttacks'] ?? [])) return $activity;
+    if ($retired === [] && $prunedAreas === [] && array_values($receipts) === ($activity['attackReceipts'] ?? [])
+        && $pending === ($activity['pendingAttacks'] ?? [])) {
+        return applicationPruneActiveAllocatedStrikes($activity, $removed, $arrivals, $now);
+    }
 
     foreach ($receipts as &$receipt) {
         $attack = $receipt['attack'] ?? null;
-        if (!$active($attack) || !isset($retired[$attack['id']])) continue;
+        if (!$active($attack)) continue;
+        if (isset($prunedAreas[$attack['id']])) {
+            $receipt['attack'] = $prunedAreas[$attack['id']];
+            continue;
+        }
+        if (!isset($retired[$attack['id']])) continue;
         $attack['status'] = 'cancelled';
+        $deleted = array_diff_key($removed[$attack['sceneId']] ?? [], $arrivals);
+        if (isset($removedScenes[$attack['sceneId']]) || array_intersect($attackParties($attack), array_keys($deleted)) !== []) {
+            $attack['removedParty'] = true;
+        }
         $attack['resolvedAt'] = $now;
         unset($attack['deferredAbilityCast'], $attack['oppositionAbility'], $attack['cast']['pendingValidation']);
         if (is_array($attack['areaGate'] ?? null)) {
-            // Freeze the prepared set of targets. A delayed approval cannot
-            // release a different attack after one of its parties is removed.
+            // This attack cannot be released after an essential participant disappears.
             $attack['areaGate']['resolutionSignature'] = json_encode(['reject', []], JSON_THROW_ON_ERROR);
             $attack['areaGate']['defenseTokenIds'] = [];
             unset($attack['areaGate']['resolving']);
@@ -153,5 +340,5 @@ function applicationCancelPendingAttacksForRemovedTokens(
     $activity['attackReceipts'] = array_values($receipts);
     $activity['pendingAttacks'] = array_values(array_filter($pending,
         static fn(mixed $attack): bool => !$active($attack) || !isset($retired[$attack['id']])));
-    return $activity;
+    return applicationPruneActiveAllocatedStrikes($activity, $removed, $arrivals, $now);
 }

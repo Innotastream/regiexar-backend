@@ -226,6 +226,11 @@ function applicationTacticalRollSpecification(array $source, array $arguments): 
         $customResult = ($arguments['modifierMode'] ?? '') === 'result';
         $modifier = $customResult ? 0 : $value;
         $resultModifier = $customResult ? $value : 0;
+        if ($kind === 'hit') {
+            $blindAttackPenalty = applicationBlindAttackPenalty($source);
+            $modifier -= $blindAttackPenalty;
+            $resultModifier = normalizeOnlineD100Modifier($resultModifier + $blindAttackPenalty);
+        }
         $formula .= $resultModifier !== 0 ? ($resultModifier > 0 ? '+' : '') . $resultModifier : '';
     } elseif ($kind === 'damage') {
         $value = normalizeOnlineD100Modifier($arguments['modifier'] ?? 0);

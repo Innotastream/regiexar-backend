@@ -165,6 +165,7 @@ function combatUndoFinishRecord(array &$afterDomains, array $activity, array $hi
 }
 
 function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $command,array $args,array $result,?string $id=null):?array{
+ if($command==='token.attack.area.resolve'&&($args['decision']??'')==='restore-position')return null;
  if($command==='token.move'){$execution=null;foreach($beforeDomains['activity']['abilityExecutions']??[]as$e)if(($e['status']??'')==='active'&&($e['sourceTokenId']??'')===($args['tokenId']??'')&&($e['workflow']['steps'][$e['currentStepIndex']]['type']??'')==='movement'){$execution=$e;break;}if($execution===null){$oldContacts=array_keys(combatUndoAttacks($beforeDomains['activity']??[]));$contact=false;foreach(combatUndoAttacks($afterDomains['activity']??[])as$a)if(!empty($a['originExecutionId'])&&!in_array($a['id'],$oldContacts,true)){$contact=true;break;}if(!$contact)return null;}else $args['complexExecutionId']=$execution['id'];}
  if(!empty($result['deduplicated'])||!preg_match('/^(ability\.|token\.attack|token\.move|token\.roll|item\.(consume|activate|defenses|trap\.resolve|use\.cancel|opposition)|mechanics\.command|combat\.dot)/',$command)||$command==='token.roll'&&($args['kind']??'')!=='ability'&&($result['roll']['specialSuccessAwarded']??false)!==true)return null;
  $beforeActivity=$beforeDomains['activity']??[];$activity=$afterDomains['activity']??[];$list=$activity['combatActions']??[];$aliases=combatUndoAliases($command,$args,$result);$old=combatUndoAttacks($beforeActivity);$new=combatUndoAttacks($activity);$changed=[];
@@ -204,7 +205,17 @@ function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $comm
  }
  foreach($newPatches as$p){$ancestor=-1;foreach($action['patches']as$i=>$old)if(!$old['hasBefore']&&$old['hasAfter']&&$old['domain']===$p['domain']&&count($old['path'])<=count($p['path'])&&combatUndoSame($old['path'],array_slice($p['path'],0,count($old['path'])))){$ancestor=$i;break;}if($ancestor>=0){$field=end($p['path']);if(count($p['path'])===count($action['patches'][$ancestor]['path'])+1&&in_array($field,['restUseCount','combatUseCount','percent','quantity','stackCount'],true)&&isset($p['before'],$p['after'])&&is_numeric($p['before'])&&is_numeric($p['after']))$action['patches'][$ancestor]['after'][$field]=($action['patches'][$ancestor]['after'][$field]??0)+$p['after']-$p['before'];}else $action['patches'][]=$p;}
  $damageEvents=[];foreach($changed as$attack)$damageEvents[]=['tokenId'=>$attack['targetTokenId'],'sceneId'=>$attack['sceneId'],'name'=>$attack['targetName']??'Cible','amount'=>combatUndoDamageAmount($attack)-combatUndoDamageAmount($old[$attack['id']]??null)];
- if(preg_match('/^(item\.|combat\.dot|mechanics\.)/',$command))foreach($activity['rolls']??[]as$roll){$event=$roll['mapEvent']??[];if(in_array($roll['id'],array_column($beforeActivity['rolls']??[],'id'),true)||($event['kind']??'')!=='damage'||($event['applied']??false)!==true||in_array($event['attackId']??'',array_column($changed,'id'),true))continue;$damageEvents[]=['tokenId'=>$event['targetTokenId']??'','sceneId'=>$event['sceneId']??'','name'=>$event['targetName']??'Cible','amount'=>(float)($event['value']??0)];}
+ if ($command === 'ability.mixture' || preg_match('/^(item\.|combat\.dot|mechanics\.)/', $command)) {
+     $priorRollIds = array_column($beforeActivity['rolls'] ?? [], 'id');
+     $changedAttackIds = array_column($changed, 'id');
+     foreach ($activity['rolls'] ?? [] as $roll) {
+         $event = $roll['mapEvent'] ?? [];
+         if (in_array($roll['id'], $priorRollIds, true) || ($event['kind'] ?? '') !== 'damage'
+             || ($event['applied'] ?? false) !== true || in_array($event['attackId'] ?? '', $changedAttackIds, true)) continue;
+         $damageEvents[] = ['tokenId'=>$event['targetTokenId'] ?? '', 'sceneId'=>$event['sceneId'] ?? '',
+             'name'=>$event['targetName'] ?? 'Cible', 'amount'=>(float) ($event['value'] ?? 0)];
+     }
+ }
  foreach($damageEvents as$event){if($event['amount']<=0||$event['tokenId']==='')continue;$d=-1;foreach($action['damage']as$i=>$v)if($v['tokenId']===$event['tokenId']&&$v['sceneId']===$event['sceneId'])$d=$i;if($d<0){$d=count($action['damage']);$action['damage'][]=['tokenId'=>$event['tokenId'],'sceneId'=>$event['sceneId'],'entityKey'=>combatUndoEntityKey($afterDomains,$event['sceneId'],$event['tokenId']),'name'=>$event['name'],'amount'=>0,'refunded'=>0];}$action['damage'][$d]['amount']+=$event['amount'];}
 
  return combatUndoFinishRecord($afterDomains, $activity, $list, $index, $action);

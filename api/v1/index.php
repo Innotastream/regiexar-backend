@@ -3,11 +3,11 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.30';
-const XAR_BACKEND_BUILD = 'client-4-4-6-pluie-priere-inventaire-20261126-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.4.6';
-// La 4.4.5 reste autorisée pendant la distribution de la 4.4.6 sur le Store.
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6'];
+const XAR_BACKEND_VERSION = '0.19.31';
+const XAR_BACKEND_BUILD = 'client-4-4-7-mixture-combat-stream-20261128-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.4.7';
+// Les versions déjà autorisées restent accessibles pendant la distribution sur le Store.
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6', '4.4.7'];
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 29;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
@@ -55,12 +55,13 @@ function sendJson(int $status, array $payload, bool $headOnly = false, array $ex
     exit;
 }
 
-function sendError(int $status, string $message, string $code = ''): never
+function sendError(int $status, string $message, string $code = '', array $details = []): never
 {
     sendJson($status, [
         'ok' => false,
         'error' => $message,
         ...($code !== '' ? ['code' => $code] : []),
+        ...($details !== [] ? ['details' => $details] : []),
     ]);
 }
 

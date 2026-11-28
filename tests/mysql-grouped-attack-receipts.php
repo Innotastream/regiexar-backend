@@ -10,6 +10,11 @@ function groupedSqlDb(?string $schema=null):PDO {
 function groupedSqlCommand(PDO $db,string $command,array $args,bool $gm=false,string $actor='account-player'):TestResponse {
     $GLOBALS['testIdentity']=['id'=>$actor,'display_name'=>'Recette groupes SQL','effective_mode'=>$gm?'gm':'player','permanent_role'=>$gm?'gm':'player'];$GLOBALS['testBody']=['command'=>$command,'payload'=>$args];try{commandOnlineState($db,[]);}catch(TestResponse $response){return $response;}
 }
+function requireGmIdentity(PDO $connection): array
+{
+    return ['id'=>'account-gm','display_name'=>'Recette SQL','effective_mode'=>'gm','permanent_role'=>'gm'];
+}
+
 function groupedSqlCheck(bool $ok,string $label,array $details=[]):void {if(!$ok)throw new RuntimeException($label.' '.json_encode($details));echo 'PASS '.$label.PHP_EOL;}
 function groupedSqlPayload(PDO $db,string $key):array {return applicationDomainPayload(applicationDomainRecords($db,[$key]),$key);}
 function groupedSqlSnapshot(PDO $db):string {return hash('sha256',json_encode([$db->query('SELECT * FROM application_domain_clock')->fetchAll(),$db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),$db->query('SELECT * FROM application_direct_attack_receipts ORDER BY request_id')->fetchAll()],JSON_THROW_ON_ERROR));}
@@ -42,6 +47,30 @@ try {
     groupedSqlCheck(count($pending['pendingAttacks'])===1&&applicationReadDirectAttackReceipt($observer,$newArgs['requestId'],$now)===null,'An undecided area gate remains in the synchronized active domain');
     $resolveArgs=['requestId'=>'group-ledger-area-approval','attackId'=>$opened->body['attack']['id'],'confirmed'=>true,'decision'=>'approve','defenseTokenIds'=>[]];
     $beforeResources=groupedSqlPayload($observer,'character:character-player');$beforeTarget=groupedSqlPayload($observer,'token:scene-one:token-monster');
+    $sourceKey = 'token:scene-one:token-player';
+    $sourceBefore = groupedSqlPayload($observer, $sourceKey);
+    $movement = groupedSqlCommand($db, 'token.move', [
+        'sceneId'=>'scene-one', 'layerId'=>'ground', 'tokenId'=>'token-player', 'x'=>23.125, 'y'=>50,
+    ], true, 'account-gm');
+    $blockedByMove = groupedSqlCommand($observer, 'token.attack.area.resolve', $resolveArgs, true, 'account-gm-two');
+    $movementRows = $blockedByMove->body['details']['areaGateMovement'] ?? [];
+    groupedSqlCheck($movement->status === 200 && $blockedByMove->status === 409
+        && ($movementRows[0]['tokenId'] ?? '') === 'token-player' && ($movementRows[0]['canRestore'] ?? false),
+        'Another GM gets the current source position after an actual concurrent move.');
+    $restoreArgs = ['attackId'=>$resolveArgs['attackId'], 'confirmed'=>true, 'decision'=>'restore-position',
+        'tokenId'=>'token-player', 'expectedPosition'=>$movementRows[0]['position']];
+    $restored = groupedSqlCommand($db, 'token.attack.area.resolve', $restoreArgs, true, 'account-gm');
+    $sourceAfter = groupedSqlPayload($observer, $sourceKey);
+    $snapshot = groupedSqlSnapshot($observer);
+    $restoreRetry = groupedSqlCommand($observer, 'token.attack.area.resolve', $restoreArgs, true, 'account-gm-two');
+    groupedSqlCheck($restored->status === 200 && !($restored->body['deduplicated'] ?? true)
+        && $restoreRetry->status === 200 && ($restoreRetry->body['deduplicated'] ?? false)
+        && ($restoreRetry->body['revision'] ?? -1) === ($restored->body['revision'] ?? -2)
+        && [(float) $sourceAfter['x'], (float) $sourceAfter['y']] === [(float) $sourceBefore['x'], (float) $sourceBefore['y']]
+        && groupedSqlSnapshot($observer) === $snapshot
+        && groupedSqlPayload($observer, 'character:character-player') === $beforeResources
+        && groupedSqlPayload($observer, 'activity') === $pending,
+        'Restoration persists the prepared point exactly and a different connection retries without touching resources, combat log or revision.');
     // An orphan document from a previous scene edit is not an area target.
     $orphanKey = 'token:scene-one:token-removed-from-index';
     $orphan = [...$beforeTarget, 'id'=>'token-removed-from-index', 'unitId'=>'unit-removed-from-index'];
@@ -115,6 +144,33 @@ try {
     groupedSqlCheck($expiredState['attackReceipts']===[]&&applicationReadDirectAttackReceipt($observer,$expiry[0]['requestId'],$now+1)!==null,'The parent remains replayable until the last member of its family expires');
     applicationPruneDirectAttackLedger($db,$now+120001);
     groupedSqlCheck(applicationReadDirectAttackReceipt($observer,$expiry[0]['requestId'],$now+120001)===null,'Terminal family expires as a unit after its last member');
+    $deleteLaunchArgs = groupedReceiptArguments('group-ledger-delete-target');
+    $deleteLaunch = groupedSqlCommand($db, 'token.attack', $deleteLaunchArgs);
+    $prepared = groupedSqlPayload($observer, 'activity')['pendingAttacks'][0] ?? [];
+    groupedSqlCheck($deleteLaunch->status === 200 && $prepared['areaGate']['targetTokenIds'] === ['token-monster','token-monster-two'],
+        'A real grouped action opens before a canonical token deletion.');
+    $deletedKey = 'token:scene-one:token-monster';
+    $deletedRecord = applicationDomainRecords($db, [$deletedKey])[$deletedKey];
+    $GLOBALS['testBody'] = ['stateSchemaVersion'=>XAR_SESSION_SCHEMA_VERSION, 'domainSchemaVersion'=>XAR_DOMAIN_SCHEMA_VERSION,
+        'changes'=>[['key'=>$deletedKey,'operation'=>'delete','expectedRevision'=>(int) $deletedRecord['revision']]]];
+    try { patchApplicationDomains($db); }
+    catch (TestResponse $response) { $deleted = $response; }
+    $current = groupedSqlPayload($observer, 'activity');
+    $surviving = $current['pendingAttacks'][0] ?? [];
+    groupedSqlCheck($deleted->status === 200 && groupedSqlPayload($observer, $deletedKey) === []
+        && ($surviving['id'] ?? null) === $prepared['id'] && $surviving['areaGate']['targetTokenIds'] === ['token-monster-two']
+        && $surviving['areaGate']['preparedHit']['rolled'] === $prepared['areaGate']['preparedHit']['rolled'],
+        'Another connection sees the same pending action and roll with only the surviving target.');
+    $beforeRemainingHp = (float) groupedSqlPayload($observer, 'token:scene-one:token-monster-two')['hp'];
+    $approval = ['attackId'=>$prepared['id'],'confirmed'=>true,'decision'=>'approve','defenseTokenIds'=>['token-monster']];
+    $resolved = groupedSqlCommand($observer, 'token.attack.area.resolve', $approval, true, 'account-gm-two');
+    $remainingHp = (float) groupedSqlPayload($db, 'token:scene-one:token-monster-two')['hp'];
+    $snapshot = groupedSqlSnapshot($db);
+    $retry = groupedSqlCommand($db, 'token.attack.area.resolve', [...$approval, 'defenseTokenIds'=>[]], true, 'account-gm');
+    groupedSqlCheck($resolved->status === 200 && $remainingHp === $beforeRemainingHp - 7.0
+        && !in_array('token-monster', array_column($resolved->body['areaAttacks'], 'targetTokenId'), true)
+        && ($retry->body['deduplicated'] ?? false) && groupedSqlSnapshot($db) === $snapshot,
+        'Approval ignores only the deleted target, applies the original action once and is replay-safe across connections.');
     echo "Local MySQL grouped attack receipt integration passed.\n";
 } finally {
     if($db?->inTransaction())$db->rollBack();

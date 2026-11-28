@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/character-statistics.php';
 require_once __DIR__ . '/area-cast-gate.php';
 require_once __DIR__.'/ability-costs.php';
+require_once __DIR__.'/timed-attack-penalty.php';
 
 require_once __DIR__ . '/ability-validation.php';
 require_once __DIR__ . '/combat-round-lifecycle.php';
@@ -187,7 +188,12 @@ function applicationAbilityCastingPlan(array $ability, array $source, string $sc
         if (!is_array($stat) || !is_numeric($stat['value'] ?? null)) throw new RuntimeException('ability_cast_stat_missing');
         $statId = (string) $stat['id'];
     }
+    $effect = $ability['effect'] ?? 'damage';
+    $firstStep = $ability['workflow']['steps'][0] ?? [];
+    $castsAttack = $effect === 'damage' || ($effect === 'complex'
+        && ($firstStep['type'] ?? '') === 'attack-chain' && !empty($firstStep['firstGateAtCast']));
     return [...$owner, 'sceneId' => $sceneId, 'abilityId' => (string) ($ability['id'] ?? ''), 'label' => (string) ($ability['name'] ?? 'Capacité'),
+        ...($castsAttack && $statId !== '' ? ['blindAttackPenalty'=>applicationBlindAttackPenalty($source)] : []),
         'fixedResultModifier'=>($ability['effect']??'')==='check'?(applicationStatCheckDefinition($ability['statCheck']??null)['resultModifier']??0):0,
         'manualD100'=>!empty($ability['manualD100']),'visualD75'=>$visualD75,'outcomeMessages'=>applicationOutcomeMessages($ability['outcomeMessages']??null),
         'attackEnhancement' => applicationAttackEnhancement($ability['attackEnhancement'] ?? null),
@@ -258,8 +264,9 @@ function onlineAbilityCastingRoll(array $plan, array $source, array $identity, a
     if ($plan['statId'] === ''&&empty($plan['manualD100'])) return ['success' => true, 'statId' => '', 'statLabel' => '', 'outcome' => null, 'roll' => null];
     $modifierValue = normalizeOnlineD100Modifier($arguments['hitModifier'] ?? $arguments['castingModifier'] ?? $arguments['modifier'] ?? 0);
     $modifierMode = ($arguments['hitModifierMode'] ?? $arguments['castingModifierMode'] ?? $arguments['modifierMode'] ?? '') === 'result' ? 'result' : 'threshold';
-    $thresholdModifier = ($modifierMode === 'threshold' ? $modifierValue : 0) - ($plan['difficultyPenalty'] ?? 0);
-    $resultModifier = ($modifierMode === 'result' ? $modifierValue : 0) + ($plan['fixedResultModifier'] ?? 0);
+    $blindAttackPenalty = $plan['blindAttackPenalty'] ?? 0;
+    $thresholdModifier = ($modifierMode === 'threshold' ? $modifierValue : 0) - ($plan['difficultyPenalty'] ?? 0) - $blindAttackPenalty;
+    $resultModifier = normalizeOnlineD100Modifier(($modifierMode === 'result' ? $modifierValue : 0) + ($plan['fixedResultModifier'] ?? 0) + $blindAttackPenalty);
     $formula = '1d100' . ($resultModifier !== 0 ? ($resultModifier > 0 ? '+' : '') . $resultModifier : '');
     if(!empty($plan['manualD100'])){$formula='1d100';$thresholdModifier=0;$resultModifier=0;}
     $rolled = $joker?applicationSpecialSuccessRoll():onlineRollFormulaWithMode($formula, !empty($plan['manualD100'])?'normal':(!empty($plan['overdriveAdvantage'])?'advantage':normalizeOnlineRollMode($arguments['rollMode'] ?? 'normal')), $plan['threshold'], $thresholdModifier, true);

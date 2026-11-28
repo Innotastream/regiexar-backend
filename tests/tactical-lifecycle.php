@@ -13,7 +13,10 @@ final class TestResponse extends RuntimeException
     public function __construct(public int $status, public array $body) { parent::__construct(json_encode($body, JSON_UNESCAPED_UNICODE)); }
 }
 function sendJson(int $status, array $body, bool $headOnly = false): never { throw new TestResponse($status, $body); }
-function sendError(int $status, string $message, string $code = ''): never { sendJson($status, ['error' => $message, 'code' => $code]); }
+function sendError(int $status, string $message, string $code = '', array $details = []): never
+{
+    sendJson($status, ['error'=>$message, 'code'=>$code, ...($details !== [] ? ['details'=>$details] : [])]);
+}
 function randomToken(int $bytes = 32): string { static $index = 0; return str_pad((string) ++$index, max(16, $bytes), 'x', STR_PAD_LEFT); }
 function resolveSession(PDO $connection, string $token): array { return $GLOBALS['testIdentity']; }
 function requestSessionToken(): string { return 'test-session'; }
