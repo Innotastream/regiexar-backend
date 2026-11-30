@@ -66,7 +66,7 @@ function applicationFinishCombatRounds(array $state,string $sceneId,array $previ
         foreach ($state[$key] as $effect) {
             if (($effect['sceneId'] ?? '') !== $sceneId || ($effect['expiry'] ?? '') === 'rests') $kept[] = $effect;
             elseif ($key === 'damageOverTime' && ($parked = applicationDamageOverTimeAfterCombat($effect)) !== null) $kept[] = $parked;
-            elseif ($key === 'attackEnhancements' && ($parked = applicationPausePoisonEnhancement($effect)) !== null) $kept[] = $parked;
+            elseif ($key === 'attackEnhancements' && ($parked = applicationPausePoisonEnhancement($effect) ?? applicationPauseMixtureProtection($effect)) !== null) $kept[] = $parked;
         }
         $state[$key] = $kept;
     }

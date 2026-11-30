@@ -3,11 +3,11 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.31';
-const XAR_BACKEND_BUILD = 'client-4-4-7-mixture-combat-stream-20261128-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.4.7';
+const XAR_BACKEND_VERSION = '0.19.32';
+const XAR_BACKEND_BUILD = 'client-4-4-8-mixture-roulette-combat-20261130-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.4.8';
 // Les versions déjà autorisées restent accessibles pendant la distribution sur le Store.
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6', '4.4.7'];
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6', '4.4.7', '4.4.8'];
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 29;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
@@ -44,6 +44,9 @@ function sendJson(int $status, array $payload, bool $headOnly = false, array $ex
         header((string) $name . ': ' . (string) $value, true);
     }
     if (!$headOnly) {
+        if (function_exists('applicationLegacyMagicHealingClient') && applicationLegacyMagicHealingClient()) {
+            $payload = applicationProjectLegacyMagicHealing($payload);
+        }
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if (networkResponseTimingMode() === 'ready') {
             $now = microtime(true);

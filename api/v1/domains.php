@@ -2615,7 +2615,7 @@ function applicationDomainEntityTimestamp(array $payload, string $field): int
 
 function preserveApplicationTokenPrivateState(array $payload, array $current): array
 {
-    unset($payload['concealed'], $payload['_allHarmImmunity'], $payload['mixturePetrified'], $payload['mixtureLightning'], $payload['mixtureAcid']);
+    unset($payload['concealed'], $payload['_allHarmImmunity'], $payload['_mixtureDamageImmunity'], $payload['mixturePetrified'], $payload['mixtureLightning'], $payload['mixtureAcid']);
     unset($payload['concealment'], $payload['experimentalMixture'], $payload['experimentalMixtureCharges']);
     if (isset($current['concealment'])) $payload['concealment'] = $current['concealment'];
     $charges = applicationExperimentalMixtureCharges($current);
@@ -2679,6 +2679,17 @@ function prepareApplicationDomainUpsert(
     bool $allowSilkWebPlacement = false
 ): ?array
 {
+    if ($protectAgainstStaleEntityWrite && is_array($payload) && applicationLegacyMagicHealingClient()) {
+        $previous = $current['payload'] ?? [];
+        if (str_starts_with($key, 'token:') || str_starts_with($key, 'character:')) {
+            $payload = applicationPreserveLegacyMagicHealingPassives($payload, $previous);
+            $payload = applicationPreserveLegacyMagicHealingTokens($payload, $previous, 'linkedTokens');
+        } elseif ($key === 'library') {
+            $payload = applicationPreserveLegacyMagicHealingTokens($payload, $previous, 'tokenLibrary');
+        } elseif ($key === 'detached-combat' && is_array($payload['map'] ?? null)) {
+            $payload['map'] = applicationPreserveLegacyMagicHealingTokens($payload['map'], $previous['map'] ?? [], 'tokens');
+        }
+    }
     if($key==='devices'&&$protectAgainstStaleEntityWrite&&is_array($payload)){
         if(array_key_exists('contactZones',$current['payload']??[]))$payload['contactZones']=$current['payload']['contactZones'];else unset($payload['contactZones']);
     }

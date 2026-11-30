@@ -300,10 +300,11 @@ function onlineDeviceEffects(PDO $db,array &$records,array &$pending,array $iden
             $key = onlineTokenDomainKey($sceneId, $effect['targetTokenId']);
             $target = $pending[$key]['payload'] ?? applicationDomainPayload($records, $key);
             if ($target !== []) {
+                $mixtureOutcomes ??= applicationExperimentalMixtureOutcomes();
                 if ($effect['type'] === 'restoration.heal') {
-                    onlineExperimentalMixtureHeal($db, $records, $pending, $sceneId, $target, random_int(1, 20), $identity['id']);
+                    onlineExperimentalMixtureHeal($db, $records, $pending, $sceneId, $target, $identity,
+                        onlineRollFormulaWithMode('1d20', 'normal'), $mixtureOutcomes['restoration-field']['label']);
                 } else {
-                    $mixtureOutcomes ??= applicationExperimentalMixtureOutcomes();
                     $table = $pending['table']['payload'] ?? applicationDomainPayload($records, 'table');
                     $mixtureVisibilityRecords ??= onlineDeviceOverlayRecords($records, $pending);
                     $visible = $mixtureVisibility[$sceneId] ??= onlineGmTokenVisibility($db, $mixtureVisibilityRecords, $table, $sceneId);

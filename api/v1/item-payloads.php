@@ -14,8 +14,9 @@ function applicationItemPayload(array &$state,array $template,array &$unit,array
   }
   else applicationActivateAttackEnhancement($state,['id'=>'item-'.$template['id'].'-'.$index,'name'=>$template['name'],'image'=>$template['image']??'','attackEnhancement'=>['mode'=>'on-hit-effects','turns'=>$a['buffTurns'],'trigger'=>$a['trigger'],'payload'=>$a]],$token,$scene,$clock,$id('item-buff'),$token);return;
  }
- if(applicationHasAllHarmImmunity($token,$state,$scene)
-     &&($a['kind']!=='condition'||applicationIsHarmfulCondition($a['rider']['label']??null)))return;
+ if ($a['kind']==='damage' ? applicationHasMixtureDamageImmunity($token,$state,$scene)
+     : applicationHasAllHarmImmunity($token,$state,$scene)
+       && ($a['kind']==='dot' || applicationIsHarmfulCondition($a['rider']['label']??null))) return;
  if($a['kind']!=='damage'&&($effectFamily=applicationEffectFamily($a))!==''&&applicationHasEffectImmunity($token,$state,$scene,$effectFamily))return;
  if($a['kind']==='damage'){
   $components=$a['components'];

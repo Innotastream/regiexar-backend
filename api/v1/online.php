@@ -2724,6 +2724,10 @@ function playerCharacterPatch(array $current, array $patch): array
 {
     // A player may edit ordinary effects, but cannot create or remove the MJ's health override.
     $current = applicationPublicCharacterResources($current);
+    if (applicationLegacyMagicHealingClient()) {
+        if (array_key_exists('passiveAbilities', $patch)) $patch = applicationPreserveLegacyMagicHealingPassives($patch, $current);
+        $patch = applicationPreserveLegacyMagicHealingTokens($patch, $current, 'linkedTokens');
+    }
     $manualDeath = onlineManualDeath($current);
     $allowed = [
         'name', 'sheetKind', 'surname', 'givenName', 'race', 'age', 'className', 'advancedClass', 'profession',
@@ -4109,7 +4113,7 @@ function onlineAttackDamageSummary(int $rawDamage, int $armorPercent): array
 
 function onlineTypedDamageSummary(int $rawDamage, array $target, string $damageType, mixed $damageElement = null, bool $ignoreArmor = false): array
 {
-    if (!empty($target['_allHarmImmunity'])) {
+    if (!empty($target['_mixtureDamageImmunity'])) {
         return ['rawDamage'=>$rawDamage,'armorPercent'=>0,'preventedDamage'=>$rawDamage,'finalDamage'=>0,'invulnerable'=>true];
     }
     $summary = onlineAttackDamageSummary($rawDamage, $ignoreArmor ? 0 : onlineAttackArmorPercent($target, $damageType));
@@ -4951,7 +4955,7 @@ function applyOnlineTokenResourceAdjustment(
     $previous = max($minimum, min($maximum, $storedResource));
     if ($resource === 'hp' && $requestedDelta < 0 && $impactDamage) {
         $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
-        if (applicationHasAllHarmImmunity($character ?? $token, $activity, $sceneId)) {
+        if (applicationHasMixtureDamageImmunity($character ?? $token, $activity, $sceneId)) {
             $requestedDelta = 0;
             $allowNoopAtLimit = true;
         }
@@ -5371,6 +5375,49 @@ function onlineRecordAttackGuard(array $attack, array $health): array
     return $attack;
 }
 
+function onlineApplyMagicalHealing(PDO $connection, array &$records, array &$pending, string $sceneId, array $target,
+    int $amount, string $accountId, bool $environmental = false): array
+{
+    $target = $pending[onlineTokenDomainKey($sceneId, $target['id'])]['payload'] ?? $target;
+    $owner = applicationAbilityCastingOwner($target);
+    $characterId = $owner['characterId'];
+    $key = 'character:' . $characterId;
+    $sheet = $characterId !== '' ? ($pending[$key]['payload'] ?? applicationDomainPayload($records, $key)) : [];
+    if (!applicationMagicHealingDamages($sheet ?: $target)) {
+        return applyOnlineTokenResourceAdjustment($connection, $records, $pending, $sceneId, $target['id'], 'hp', $amount, $accountId, true, null, true);
+    }
+    $rules = $sheet !== [] ? synchronizeOnlineCharacterToken($target, $sheet) : $target;
+    $state = onlineAttackEnhancementState($connection, $records, $pending, $sceneId);
+    $damage = onlineApplyMixtureDamage($connection, $records, $pending, $sceneId, $target, 'magical', $amount, $state, $environmental);
+    return [
+        'appliedDelta'=>-($damage['appliedDamage'] ?? 0),
+        'previous'=>$damage['previousHp'] ?? $rules['hp'] ?? 0,
+        'current'=>$damage['currentHp'] ?? $rules['hp'] ?? 0,
+        'maximum'=>$damage['maximumHp'] ?? $rules['maxHp'] ?? 0,
+        'characterId'=>$characterId,
+        'healingInverted'=>true,
+        'damageMitigation'=>$damage['damageMitigation'] ?? null,
+    ];
+}
+
+function onlineInvertedHealingRoll(array $roll, array $adjustment, array $target, string $sceneId, ?array $source, bool $public): array
+{
+    $damage = -$adjustment['appliedDelta'];
+    if (!$public) {
+        $roll['visibility'] = 'gm';
+        $roll['revealed'] = false;
+    }
+    $roll['label'] .= ' · Soin inversé';
+    if ($adjustment['damageMitigation'] !== null) $roll['damageMitigation'] = $adjustment['damageMitigation'];
+    $roll['mapEvent'] = [
+        'kind'=>$damage > 0 ? 'damage' : 'roll', 'applied'=>$damage > 0, 'value'=>$damage,
+        'label'=>'Soin magique inversé','sceneId'=>$sceneId,'layerId'=>onlineTokenLayerId($target),
+        'targetTokenId'=>$target['id'],'anchorTokenId'=>$target['id'],'targetName'=>$target['name'] ?? 'Cible',
+        ...($source !== null ? ['sourceTokenId'=>$source['id']] : []),
+    ];
+    return $roll;
+}
+
 function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pending, string $tokenKey, array $token, int $damage, bool $consumeAttackGuard = true, ?array $damageBasis = null, bool $impactDamage = true): array
 {
     $token = $pending[$tokenKey]['payload'] ?? $token;
@@ -5402,7 +5449,7 @@ function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pendi
     if ($requestedDamage <= 0) rejectOnlineCommand($connection, 409, 'Aucun dégât effectif ne peut être appliqué.', 'attack_damage_not_effective');
     $damageSceneId = $tokenSegments[1] ?? '';
     $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
-    if (applicationHasAllHarmImmunity($character ?? $token, $activity, $damageSceneId)) {
+    if (applicationHasMixtureDamageImmunity($character ?? $token, $activity, $damageSceneId)) {
         return ['previousHp'=>$previous,'currentHp'=>$previous,'maximumHp'=>$maximum,'appliedDamage'=>0,
             'guardPercent'=>0,'guardPreventedDamage'=>0,'invulnerable'=>true];
     }
@@ -8462,24 +8509,26 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        applicationDeferNewFatigue($connection,$pending,$records);
-        applicationSettleOverdriveDebts($connection,$pending,$records);
-        $targetScenes = [];
-        foreach ($pending as $key => $_entry) {
-            if (!str_starts_with((string) $key, 'token:')) continue;
-            $segments = explode(':', (string) $key, 3);
-            if (count($segments) === 3) $targetScenes[$segments[1]] = true;
-        }
-        foreach (array_keys($targetScenes) as $targetSceneId) {
-            onlineReconcileTokenTargetsForScene($connection, $records, $pending, (string) $targetSceneId);
-        }
-        reconcileApplicationMountedTokenDomains($connection, $records, $pending, array_keys($targetScenes));
-        $endedByDeath = onlinePruneDeadInitiative($connection, $records, $pending);
-        onlineFinishPrunedCombat($connection, $records, $pending, $identity, $endedByDeath);
+        if ($command !== 'ability.mixture' || ($arguments['action'] ?? null) !== 'discard') {
+            applicationDeferNewFatigue($connection,$pending,$records);
+            applicationSettleOverdriveDebts($connection,$pending,$records);
+            $targetScenes = [];
+            foreach ($pending as $key => $_entry) {
+                if (!str_starts_with((string) $key, 'token:')) continue;
+                $segments = explode(':', (string) $key, 3);
+                if (count($segments) === 3) $targetScenes[$segments[1]] = true;
+            }
+            foreach (array_keys($targetScenes) as $targetSceneId) {
+                onlineReconcileTokenTargetsForScene($connection, $records, $pending, (string) $targetSceneId);
+            }
+            reconcileApplicationMountedTokenDomains($connection, $records, $pending, array_keys($targetScenes));
+            $endedByDeath = onlinePruneDeadInitiative($connection, $records, $pending);
+            onlineFinishPrunedCombat($connection, $records, $pending, $identity, $endedByDeath);
 
-        $undoBefore=[];foreach($records as$key=>$record)$undoBefore[$key]=applicationDomainPayload($records,$key);$undoAfter=$undoBefore;foreach($pending as$key=>$change)if(($change['operation']??'upsert')==='delete')unset($undoAfter[$key]);else $undoAfter[$key]=$change['payload'];
-        $contactExclusions=$GLOBALS['onlineContactUndoExclusions'][spl_object_id($connection)]??['patches'=>[],'attackIds'=>[]];$actualUndoActivity=$undoAfter['activity']??[];if($contactExclusions['patches']!==[])$undoAfter=applicationExcludeContactUndoEffects($undoAfter,$contactExclusions['patches'],$contactExclusions['attackIds'],$contactExclusions['playerActionIds']??[]);
-        if(combatUndoRecord($undoBefore,$undoAfter,$command,$arguments,$result)!==null){$actualUndoActivity['combatActions']=$undoAfter['activity']['combatActions'];$marked=array_column($undoAfter['activity']['playerActions']??[],null,'id');foreach($actualUndoActivity['playerActions']??[]as$i=>$entry)if(isset($marked[$entry['id']]['combatActionId']))$actualUndoActivity['playerActions'][$i]['combatActionId']=$marked[$entry['id']]['combatActionId'];queueOnlineDomainUpsert($pending,$records,'activity',$actualUndoActivity);}
+            $undoBefore=[];foreach($records as$key=>$record)$undoBefore[$key]=applicationDomainPayload($records,$key);$undoAfter=$undoBefore;foreach($pending as$key=>$change)if(($change['operation']??'upsert')==='delete')unset($undoAfter[$key]);else $undoAfter[$key]=$change['payload'];
+            $contactExclusions=$GLOBALS['onlineContactUndoExclusions'][spl_object_id($connection)]??['patches'=>[],'attackIds'=>[]];$actualUndoActivity=$undoAfter['activity']??[];if($contactExclusions['patches']!==[])$undoAfter=applicationExcludeContactUndoEffects($undoAfter,$contactExclusions['patches'],$contactExclusions['attackIds'],$contactExclusions['playerActionIds']??[]);
+            if(combatUndoRecord($undoBefore,$undoAfter,$command,$arguments,$result)!==null){$actualUndoActivity['combatActions']=$undoAfter['activity']['combatActions'];$marked=array_column($undoAfter['activity']['playerActions']??[],null,'id');foreach($actualUndoActivity['playerActions']??[]as$i=>$entry)if(isset($marked[$entry['id']]['combatActionId']))$actualUndoActivity['playerActions'][$i]['combatActionId']=$marked[$entry['id']]['combatActionId'];queueOnlineDomainUpsert($pending,$records,'activity',$actualUndoActivity);}
+        }
 
         $revision = $pending === []
             ? (int) $clock['globalRevision']

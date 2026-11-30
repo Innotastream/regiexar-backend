@@ -11,6 +11,13 @@ require_once __DIR__ . '/unit-authority.php';
 require_once __DIR__.'/active-items.php';
 require_once __DIR__.'/ability-rule-presets.php';
 require_once __DIR__.'/elemental-resistances.php';
+
+const XAR_MIXTURE_INVINCIBILITY_DAMAGE_ID = 'ability-mania-experimental-mixture-invincibility-damage';
+
+function applicationIsMixtureDamageProtection(array $effect): bool {
+    return ($effect['abilityId'] ?? '') === XAR_MIXTURE_INVINCIBILITY_DAMAGE_ID
+        && ($effect['mode'] ?? '') === 'immunity' && ($effect['family'] ?? '') === 'mixture-damage';
+}
 function applicationAttackEnhancementDefinition(mixed $value): ?array {
     if (is_array($value) && ($value['mode'] ?? '') === 'mixture-irradiation') {
         return ($value['turns'] ?? null) === 5 ? ['mode'=>'mixture-irradiation','turns'=>5] : null;
@@ -88,6 +95,7 @@ function applicationEnhancementVisualSkin(array $effect): array {
     if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-lightning' && ($effect['mode'] ?? '') === 'stats') {
         return ['skin'=>'mixture-lightning'];
     }
+    if (applicationIsMixtureDamageProtection($effect)) return ['skin'=>'mixture-invincibility-damage'];
     if (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-invincibility'
         && ($effect['mode'] ?? '') === 'immunity' && ($effect['family'] ?? '') === 'all-harm') {
         return ['skin'=>'mixture-invincibility'];
@@ -148,7 +156,13 @@ function applicationTokenBuffVisuals(array $token, array $state, string $sceneId
 
 function applicationTransferAttackEnhancements(array $effects, array $source, string $fromSceneId, string $toSceneId, array $initiative): array {
     $holder = applicationEnhancementHolder($source);
+    // The brief damage immunity is tied to its caster's scene clock.
+    $effects = array_values(array_filter($effects, static fn(array $effect): bool =>
+        !applicationIsMixtureDamageProtection($effect)
+        || ($effect['holder'] ?? '') !== $holder || ($effect['sceneId'] ?? '') !== $fromSceneId
+        || ($effect['targetTokenId'] ?? '') !== ($source['id'] ?? '')));
     return array_map(static fn(array $effect): array => empty($effect['fixedArea']) && $effect['sceneId'] === $fromSceneId && $effect['holder'] === $holder
+        && !applicationIsMixtureDamageProtection($effect)
         && (($effect['mode'] ?? '') !== 'mixture-irradiation' || ($effect['targetTokenId'] ?? '') === $source['id'])
         ? [...$effect, 'sceneId' => $toSceneId, 'targetTokenId' => $source['id'],
             'combatId' => ($initiative['active'] ?? false) === true ? ($initiative['combatId'] ?? '') : '', 'lastTurnSerial' => (int) ($initiative['turnSerial'] ?? 0),
@@ -187,6 +201,7 @@ function applicationActiveAttackEnhancements(array $source,array $state,string $
         &&(!isset($effect['aura'])||applicationEnhancementAuraAffects($effect,$source,$state,$sceneId))
         &&(!isset($effect['fixedArea'])||applicationFixedAreaAffects($effect,$source,$state,$sceneId))));
 }
+// The persisted all-harm family also exists in older saves and now protects only against harmful effects.
 function applicationHasAllHarmImmunity(array $source, array $state, string $sceneId): bool {
     $holder = ($source['unitKind'] ?? '') === 'token' ? 'token:'.$source['unitTokenId'] : applicationEnhancementHolder($source);
     foreach ($state['attackEnhancements'] ?? [] as $effect) {
@@ -194,6 +209,14 @@ function applicationHasAllHarmImmunity(array $source, array $state, string $scen
             && ($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-invincibility'
             && ($effect['family'] ?? '') === 'all-harm' && ($effect['sceneId'] ?? '') === $sceneId
             && ($effect['remainingTurns'] ?? 0) > 0) return true;
+    }
+    return false;
+}
+function applicationHasMixtureDamageImmunity(array $source, array $state, string $sceneId): bool {
+    $holder = ($source['unitKind'] ?? '') === 'token' ? 'token:'.$source['unitTokenId'] : applicationEnhancementHolder($source);
+    foreach ($state['attackEnhancements'] ?? [] as $effect) {
+        if (applicationIsMixtureDamageProtection($effect) && ($effect['holder'] ?? '') === $holder
+            && ($effect['sceneId'] ?? '') === $sceneId && ($effect['remainingTurns'] ?? 0) > 0) return true;
     }
     return false;
 }
@@ -267,8 +290,9 @@ function applicationMixturePetrifications(array $devices, string $sceneId): arra
     return $holders;
 }
 function applicationEnhancedResistanceTarget(array $source,array $state,string $sceneId):array {
-    unset($source['_allHarmImmunity'], $source['mixturePetrified'], $source['mixtureLightning'], $source['mixtureAcid']);
+    unset($source['_mixtureDamageImmunity'], $source['_allHarmImmunity'], $source['mixturePetrified'], $source['mixtureLightning'], $source['mixtureAcid']);
     if (applicationHasAllHarmImmunity($source, $state, $sceneId)) $source['_allHarmImmunity'] = true;
+    if (applicationHasMixtureDamageImmunity($source, $state, $sceneId)) $source['_mixtureDamageImmunity'] = true;
     if (applicationHasMixtureLightning($source, $state, $sceneId)) $source['mixtureLightning'] = true;
     if (applicationHasMolecularAcid($source, $state, $sceneId)) $source['mixtureAcid'] = true;
     if (in_array('Pétrifié', $source['conditions'] ?? [], true)) {
@@ -331,8 +355,9 @@ function applicationEffectiveElementalResistances(array $source, array $state, s
 }
 
 function applicationElementalResistanceTarget(array $source,array $state,string $sceneId,?array $sheet=null):array {
-    unset($source['_allHarmImmunity'], $source['mixtureLightning'], $source['mixtureAcid']);
+    unset($source['_mixtureDamageImmunity'], $source['_allHarmImmunity'], $source['mixtureLightning'], $source['mixtureAcid']);
     if (applicationHasAllHarmImmunity($source, $state, $sceneId)) $source['_allHarmImmunity'] = true;
+    if (applicationHasMixtureDamageImmunity($source, $state, $sceneId)) $source['_mixtureDamageImmunity'] = true;
     if (applicationHasMixtureLightning($source, $state, $sceneId)) $source['mixtureLightning'] = true;
     if (applicationHasMolecularAcid($source, $state, $sceneId)) $source['mixtureAcid'] = true;
     if($sheet===null&&unitUsesCharacterSheet($source))foreach($state['characters']??[] as $candidate){
@@ -373,7 +398,7 @@ function applicationActivateAttackEnhancement(array &$activity, array $ability, 
         ...(($definition['trigger']??'')==='main-weapon'?['weaponId'=>$recipient['weaponAttacks'][0]['id']??'']:[]),...(($definition['expiry']??'')==='after-next-turn'?['hasStarted'=>false]:[]),
         'targetTokenId' => $recipient['id'], 'casterTokenId' => $source['id'], 'remainingTurns' => $definition['turns'],
         'combatId' => ($initiative['active'] ?? false) === true ? ($initiative['combatId'] ?? '') : '', 'lastTurnSerial' => (int) ($initiative['turnSerial'] ?? 0),
-        ...applicationDotPlacementRound($initiative, $recipient['id']),
+        ...($ability['id'] === XAR_MIXTURE_INVINCIBILITY_DAMAGE_ID ? ['lastTargetRound'=>0] : applicationDotPlacementRound($initiative, $recipient['id'])),
         ...($previousOverdrive?array_intersect_key($previousOverdrive,array_flip(['id','remainingTurns','combatId','lastTurnSerial','lastTargetRound','deferredFatigue'])):[])];
     $activity['attackEnhancements'] = $effects;
     if($definition['mode']==='overdrive')applicationRechargeOverdriveTimers($activity,$source,$definition);
@@ -382,6 +407,32 @@ function applicationActivateAttackEnhancement(array &$activity, array $ability, 
 function applicationPausePoisonEnhancement(array $effect): ?array {
     return ($effect['mode'] ?? '') === 'on-attack-dot' && ($effect['remainingTurns'] ?? 0) > 0
         ? [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0] : null;
+}
+
+function applicationPauseMixtureProtection(array $effect): ?array {
+    if (($effect['remainingTurns'] ?? 0) <= 0) return null;
+    if (applicationIsMixtureDamageProtection($effect)
+        || (($effect['abilityId'] ?? '') === 'ability-mania-experimental-mixture-invincibility'
+            && ($effect['mode'] ?? '') === 'immunity' && ($effect['family'] ?? '') === 'all-harm')) {
+        return [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0];
+    }
+    return null;
+}
+
+function applicationAdvanceMixtureDamageProtection(array $effect, array $previous, array $current): array {
+    $combatId = $current['combatId'] ?? '';
+    $casterId = $effect['casterTokenId'] ?? '';
+    if (($previous['active'] ?? false) !== true || ($previous['turnsStarted'] ?? true) !== true
+        || ($previous['combatId'] ?? '') !== $combatId) return $effect;
+    $round = max(1, (int) ($previous['round'] ?? 1));
+    $leaving = $previous['order'][$previous['currentIndex'] ?? 0] ?? '';
+    $sameCombat = ($effect['combatId'] ?? '') === $combatId;
+    if ($sameCombat && (int) ($effect['lastTargetRound'] ?? 0) >= $round) return $effect;
+    // A missing initiative slot cannot make damage immunity permanent.
+    $roundEndedWithoutCaster = !in_array($casterId, $current['order'] ?? [], true) && (int) ($current['round'] ?? 1) > $round;
+    if ($leaving !== $casterId && !$roundEndedWithoutCaster) return $effect;
+    return [...$effect, 'remainingTurns'=>$effect['remainingTurns']-1, 'combatId'=>$combatId,
+        'lastTargetRound'=>$round, 'lastTurnSerial'=>(int) ($current['turnSerial'] ?? 0)];
 }
 
 function applicationAdvanceAttackEnhancements(array $effects, string $sceneId, array $previous, array $initiative, bool $manual = false, array $tokens = []): array {
@@ -396,6 +447,7 @@ function applicationAdvanceAttackEnhancements(array $effects, string $sceneId, a
         foreach($effects as $effect) {
             if(in_array($effect['expiry']??'',['rests','long-rest'],true)||$effect['sceneId']!==$sceneId&&!(($effect['expiry']??'')==='combat-or-rest'&&array_filter($tokens,static fn($token)=>applicationEnhancementHolder($token)===($effect['holder']??''))))$remaining[]=$effect;
             elseif (($poison = applicationPausePoisonEnhancement($effect)) !== null) $remaining[] = $poison;
+            elseif (($protection = applicationPauseMixtureProtection($effect)) !== null) $remaining[] = $protection;
             elseif (($effect['mode'] ?? '') === 'immunity' && (in_array($effect['family'] ?? '', ['poison','all-harm'], true)) && $effect['remainingTurns'] > 0)
                 $remaining[] = [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0];
             elseif (($effect['mode'] ?? '') === 'stats' && in_array($effect['abilityId'] ?? '',
@@ -425,6 +477,11 @@ function applicationAdvanceAttackEnhancements(array $effects, string $sceneId, a
     $remaining = [];
     foreach ($effects as $effect) {
         if ($effect['sceneId'] !== $sceneId || in_array($effect['expiry']??'',['rests','long-rest','combat-or-rest'],true)) { $remaining[] = $effect; continue; }
+        if (applicationIsMixtureDamageProtection($effect)) {
+            $advanced = applicationAdvanceMixtureDamageProtection($effect, $previous, $initiative);
+            if ($advanced['remainingTurns'] > 0) $remaining[] = $advanced;
+            continue;
+        }
         if (in_array($effect['mode'] ?? '', ['molecular-acid','mixture-irradiation'], true)) { $remaining[] = $effect; continue; }
         if(isset($effect['fixedArea'])){
             if(($previous['active']??false)!==true||($effect['combatId']??'')!==($initiative['combatId']??'')) {

@@ -8,6 +8,15 @@
       "description": "Transforme tous les dégâts de poison reçus en soins, quelle que soit leur source. Sa résistance au poison reste à 0 %.",
       "polarity": "positive",
       "existingCloneDefault": true
+    },
+    {
+      "version": 1,
+      "id": "varska-magic-healing-damage",
+      "kind": "magic-healing-damage",
+      "name": "Soins magiques inversés",
+      "description": "Les soins magiques reçus lui font perdre des PV. Corps toxique continue de transformer les dégâts de poison en soins.",
+      "polarity": "negative",
+      "existingCloneDefault": true
     }
   ],
   "character-gohachu": [

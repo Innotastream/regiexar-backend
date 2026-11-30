@@ -61,7 +61,8 @@ function applicationImpactBleedingOperationChange(array $operation): ?array
 function applicationApplyImpactBleeding(
     array &$activity, array $token, string $sceneId, array $clock, int $manualTurn, string $impactPulseId
 ): ?array {
-    if (applicationHasEffectImmunity($token, $activity, $sceneId, 'bleeding')) return null;
+    if (applicationHasAllHarmImmunity($token, $activity, $sceneId)
+        || applicationHasEffectImmunity($token, $activity, $sceneId, 'bleeding')) return null;
 
     $targetIdentity = applicationImpactBleedingTargetIdentity($token);
     $id = 'impact-bleed-' . substr(hash('sha256', $sceneId . '|' . $targetIdentity), 0, 32);

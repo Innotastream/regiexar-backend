@@ -91,14 +91,19 @@ function mixtureSeedPending(MemoryConnection $db, string $outcome, string $accou
 
 $mixtureDefaults = json_decode(file_get_contents(__DIR__.'/../api/v1/active-ability-defaults.json'),true,512,JSON_THROW_ON_ERROR)[MIXTURE_TEST_MANIA];
 $mixtureDefinition = $mixtureDefaults['abilities'][0];
-$formerMixtureDescription = $mixtureDefaults['previousDescriptions'][array_key_last($mixtureDefaults['previousDescriptions'])];
-$previousSheet = ['id'=>MIXTURE_TEST_MANIA,'activeAbilityDefaults'=>[$mixtureDefaults['revision']],
-    'abilities'=>[[...$mixtureDefinition,'description'=>$formerMixtureDescription]]];
-requireTactical(str_contains($formerMixtureDescription,'Aveugle les ennemis')
+requireTactical(count($mixtureDefaults['previousDescriptions'])===6
     && str_contains($mixtureDefinition['description'],'Aveugle tous les camps')
     && str_contains($mixtureDefinition['description'],'Purge poisons et saignements dans la zone, tous camps')
-    && applicationActiveAbilityDefaults($previousSheet)['abilities'][0]['description'] === $mixtureDefinition['description'],
-    'Existing official ability text migrates to the all-camp area rules');
+    && str_contains($mixtureDefinition['description'],'fin du prochain tour de Mania')
+    && str_contains($mixtureDefinition['description'],'effets négatifs et les bloque 5 tours')
+    && str_contains($mixtureDefinition['description'],'Son aura la suit (rayon 3 cases)'),
+    'The official description lists both serum durations and the three-cell irradiation radius');
+foreach ($mixtureDefaults['previousDescriptions'] as $formerMixtureDescription) {
+    $previousSheet = ['id'=>MIXTURE_TEST_MANIA,'activeAbilityDefaults'=>[$mixtureDefaults['revision']],
+        'abilities'=>[[...$mixtureDefinition,'description'=>$formerMixtureDescription]]];
+    requireTactical(applicationActiveAbilityDefaults($previousSheet)['abilities'][0]['description'] === $mixtureDefinition['description'],
+        'Each previous official text migrates to the current serum durations and irradiation radius');
+}
 $previousSheet['abilities'][0]['description'] = 'Note de campagne personnalisée';
 requireTactical(applicationActiveAbilityDefaults($previousSheet)['abilities'][0]['description'] === 'Note de campagne personnalisée',
     'The area update preserves campaign descriptions');
@@ -398,7 +403,7 @@ $oddPending = [];
 $oddHeal = onlineExperimentalInvincibility($oddMax, $oddRecords, $oddPending, $oddMax->payload('table'),
     ['id'=>'account-player','display_name'=>'Mania'], $oddTarget, $oddTarget, 'scene-one', 'ground',
     [...applicationExperimentalMixtureOutcomes()['regenerative-serum'],'formula'=>'50']);
-requireTactical($oddHeal === 151 && $oddPending[$maniaKey]['payload']['resources']['hp'] === 161,
+requireTactical($oddHeal === ['appliedDelta'=>151,'shieldApplied'=>true] && $oddPending[$maniaKey]['payload']['resources']['hp'] === 161,
     'Invincibility rounds the 50% heal once before adding 50 points at an odd max HP');
 
 foreach (['vital-concentrate','regenerative-serum'] as $purgingOutcome) {
@@ -517,6 +522,63 @@ requireTactical($result->status===200 && array_column($db->payload('token:scene-
 $gmResult = mixtureCommand($db,[...$aim,'mixtureId'=>$foreign],true,'account-gm');
 requireTactical($gmResult->status===200 && array_column($db->payload('token:scene-one:token-player')['experimentalMixtureCharges'],'id')===[$second,$legacy],
     'A GM may manage a charge from a prior controller without using the others');
+
+$discardDb = mixtureFixture(0);
+$discardKey = 'token:scene-one:token-player';
+$discardLegacy = mixtureSeedPending($discardDb, 'restoration-field', 'account-previous-owner', true);
+$discardChosen = mixtureSeedPending($discardDb, 'vital-concentrate');
+$discardRetained = mixtureSeedPending($discardDb, 'vital-concentrate');
+$discardArgs = ['action'=>'discard','mixtureId'=>$discardChosen,'requestId'=>'mixture-discard-receipt'];
+$discardBefore = [$discardDb->domains, $discardDb->revision];
+$discardForbidden = mixtureCommand($discardDb, $discardArgs);
+requireTactical($discardForbidden->status === 403 && $discardForbidden->body['code'] === 'experimental_mixture_discard_forbidden'
+    && [$discardDb->domains, $discardDb->revision] === $discardBefore, 'A player cannot discard even their own charge');
+$discardWrongLayer = mixtureCommand($discardDb, [...$discardArgs, 'layerId'=>'upper'], true, 'account-gm');
+requireTactical($discardWrongLayer->status === 403 && [$discardDb->domains, $discardDb->revision] === $discardBefore,
+    'A stale layer cannot discard the preparation');
+$discardJournal = $discardDb->payload('activity');
+$discarded = mixtureCommand($discardDb, $discardArgs, true, 'account-gm');
+$discardToken = $discardDb->payload($discardKey);
+requireTactical($discarded->status === 200 && $discarded->body['discarded'] === true
+    && $discarded->body['mixture'] === ['id'=>$discardChosen,'outcomeId'=>'vital-concentrate','potionLabel'=>'Potion de test']
+    && array_column($discardToken['experimentalMixtureCharges'], 'id') === [$discardRetained, $discardLegacy]
+    && !isset($discardToken['experimentalMixture']), 'Discard selects one exact charge, preserving same-outcome and legacy preparations');
+$discardJournalAfter = $discardDb->payload('activity');
+requireTactical($discardDb->payload('character:'.MIXTURE_TEST_MANIA) === $discardBefore[0]['character:'.MIXTURE_TEST_MANIA]['payload']
+    && $discardDb->payload('items') === $discardBefore[0]['items']['payload']
+    && ($discardJournalAfter['abilityCueEvents'] ?? []) === ($discardJournal['abilityCueEvents'] ?? [])
+    && ($discardJournalAfter['combatActions'] ?? []) === ($discardJournal['combatActions'] ?? [])
+    && str_contains($discardJournalAfter['playerActions'][0]['summary'], 'préparation retirée par le MJ'),
+    'Discard has no costs, refunds, cues or combat undo and leaves a clear journal entry');
+$discardAfter = [$discardDb->domains, $discardDb->revision];
+$discardReplay = mixtureCommand($discardDb, $discardArgs, true, 'account-gm');
+requireTactical($discardReplay->status === 200 && $discardReplay->body['deduplicated'] === true
+    && $discardReplay->body['mixture'] === $discarded->body['mixture'] && [$discardDb->domains, $discardDb->revision] === $discardAfter,
+    'Retrying the same discard returns the original receipt without a new action');
+$discardReplayPlayer = mixtureCommand($discardDb, $discardArgs, false, 'account-gm');
+requireTactical($discardReplayPlayer->status === 403 && $discardReplayPlayer->body['code'] === 'experimental_mixture_discard_forbidden',
+    'The issuing account entering in player mode cannot replay its GM receipt');
+$discardReuse = mixtureCommand($discardDb, [...$discardArgs, 'mixtureId'=>$discardRetained], true, 'account-gm');
+requireTactical($discardReuse->status === 409 && $discardReuse->body['code'] === 'experimental_mixture_request_mismatch'
+    && [$discardDb->domains, $discardDb->revision] === $discardAfter, 'A receipt cannot be reused for a different charge');
+$discardLateUse = mixtureCommand($discardDb, ['action'=>'resolve','mixtureId'=>$discardChosen,'targetPoint'=>['x'=>26,'y'=>50]]);
+requireTactical($discardLateUse->status === 409 && $discardLateUse->body['code'] === 'experimental_mixture_not_pending'
+    && [$discardDb->domains, $discardDb->revision] === $discardAfter, 'A player aiming a discarded charge cannot resolve it');
+$discardLateRemoval = mixtureCommand($discardDb, [...$discardArgs, 'requestId'=>'mixture-discard-another-request'], true, 'account-gm');
+requireTactical($discardLateRemoval->status === 409 && $discardLateRemoval->body['code'] === 'experimental_mixture_not_pending'
+    && [$discardDb->domains, $discardDb->revision] === $discardAfter, 'A fresh request cannot delete an already-removed charge');
+$discardSheet = $discardDb->payload('character:'.MIXTURE_TEST_MANIA);
+$discardSheet['abilities'] = [];
+$discardSheet['resources']['hp'] = 0;
+$discardDb->put('character:'.MIXTURE_TEST_MANIA, $discardSheet);
+$discardDb->put($discardKey, synchronizeOnlineCharacterToken($discardToken, $discardSheet));
+$discardInitiative = ['active'=>true,'round'=>1,'turnSerial'=>1,'order'=>['token-monster','token-player'],'currentIndex'=>0];
+$discardDb->put('initiative:scene-one', $discardInitiative);
+$discardOld = mixtureCommand($discardDb, ['action'=>'discard','mixtureId'=>$discardLegacy], true, 'account-gm');
+requireTactical($discardOld->status === 200 && $discardOld->body['discarded'] === true
+    && $discardDb->payload('initiative:scene-one') === $discardInitiative
+    && array_column($discardDb->payload($discardKey)['experimentalMixtureCharges'], 'id') === [$discardRetained],
+    'A GM can clear a former controller charge on a defeated source with no ability, without advancing combat');
 
 foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixture-explosion','mixture-irradiation']) as $outcomeId) {
     $db = mixtureFixture();
@@ -1042,6 +1104,107 @@ $correction = runCommand($db,'token.resource.adjust',['requestId'=>'mixture-manu
     'resource'=>'hp','delta'=>-1],true);
 requireTactical($correction->status===200&&$db->payload('character:character-gohachu')['resources']['hp']===9, 'Explicit GM correction is available during invincibility');
 
+$protected = static function (MemoryConnection $db): array {
+    $target = $db->payload('token:scene-one:token-gohachu');
+    $activity = $db->payload('activity');
+    $rules = applicationElementalResistanceTarget($target, $activity, 'scene-one');
+    return [applicationHasMixtureDamageImmunity($target, $activity, 'scene-one'),
+        applicationElementalConditionSuppressed($rules, 'Paralysé'),
+        onlineRollAttackDamage(['damageFormula'=>'4','damageType'=>'ignore','sceneId'=>'scene-one'], $target, null, $activity)['damage']['finalDamage']];
+};
+for ($turn = 1; $turn <= 5; $turn++) {
+    $free = runCommand($db,'mechanics.command',['sceneId'=>'scene-one','command'=>'scene.advance',
+        'arguments'=>['requestId'=>'mixture-serum-free-'.$turn]],true);
+    requireTactical($free->status===200&&$protected($db)===[$turn<2,$turn<5,$turn<2?0:4],
+        'Free turns expire the damage and condition immunities independently: '.json_encode($free->body));
+}
+
+$combatDb = mixtureFixture();
+$serumClock = ['active'=>true,'turnsStarted'=>true,'combatId'=>'combat-serum','round'=>1,'turnSerial'=>1,
+    'order'=>['token-player','token-gohachu','token-monster'],'currentIndex'=>0];
+$combatDb->put('initiative:scene-one', $serumClock);
+$serum = mixtureSeedPending($combatDb, 'regenerative-serum');
+$given = mixtureCommand($combatDb, ['action'=>'resolve','mixtureId'=>$serum,'targetTokenId'=>'token-gohachu']);
+requireTactical($given->status===200&&$protected($combatDb)===[true,true,0],
+    'The caster can protect a different initiative participant: '.json_encode($given->body));
+foreach ([[1,1,2],[1,2,3],[2,0,4],[2,1,5]] as [$round,$index,$serial]) {
+    $next = [...$serumClock,'currentIndex'=>$index,'round'=>$round,'turnSerial'=>$serial];
+    $advanced = mixtureNativePatch($combatDb, ['initiative:scene-one'=>$next]);
+    requireTactical($advanced->status===200&&$protected($combatDb)===[$serial<5,true,$serial<5?0:4],
+        'Damage reopens exactly after the caster’s next turn, not after the target’s: '.json_encode($advanced->body));
+}
+$afterDamage = runCommand($combatDb,'token.resource.adjust',['requestId'=>'mixture-serum-damage-after-window','sceneId'=>'scene-one',
+    'tokenId'=>'token-gohachu','resource'=>'hp','delta'=>-2,'impactDamage'=>true],true);
+requireTactical($afterDamage->status===200&&$combatDb->payload('character:character-gohachu')['resources']['hp']===8,
+    'A real damage adjustment applies after the damage guard, with the status guard still active');
+$item = ['id'=>'mixture-serum-test-adverse-item','name'=>'Fiole de contrôle','kind'=>'object',
+    'active'=>['version'=>1,'targeting'=>['mode'=>'single','rangeCells'=>8],'effects'=>[
+        ['kind'=>'damage','components'=>[['type'=>'ignore','formula'=>'3']]],
+        ['kind'=>'dot','label'=>'Poison lent','formula'=>'2','family'=>'poison','damageType'=>'ignore','turns'=>3],
+        ['kind'=>'condition','rider'=>['label'=>'Paralysé','turns'=>2,'blocksActions'=>true]],
+    ]]];
+$createdItem = runCommand($combatDb,'item.template.create',['requestId'=>'mixture-serum-test-model','template'=>$item],true);
+requireTactical($createdItem->status===200, 'Native mixed item model: '.json_encode($createdItem->body));
+$spawnedItem = runCommand($combatDb,'item.spawn',['requestId'=>'mixture-serum-test-spawn','templateId'=>$item['id'],'itemId'=>'mixture-serum-item-copy',
+    'location'=>['kind'=>'inventory','characterId'=>MIXTURE_TEST_MANIA]],true);
+requireTactical($spawnedItem->status===200, 'Native mixed item spawn: '.json_encode($spawnedItem->body));
+$itemHit = runCommand($combatDb,'item.activate',['sceneId'=>'scene-one','itemId'=>'mixture-serum-item-copy','expectedItemRevision'=>1,
+    'tokenId'=>'token-player','characterId'=>MIXTURE_TEST_MANIA,'targetTokenId'=>'token-gohachu','opposed'=>false,'requestId'=>'mixture-serum-item-test-hit'],true);
+requireTactical($createdItem->status===200 && $spawnedItem->status===200 && $itemHit->status===200
+    && $combatDb->payload('character:character-gohachu')['resources']['hp']===5
+    && ($combatDb->payload('activity')['damageOverTime'] ?? [])===[] && ($combatDb->payload('devices')['timedConditions'] ?? [])===[],
+    'A mixed item applies its direct damage but cannot apply poison or paralysis: '.json_encode($itemHit->body));
+$largeImpact = runCommand($combatDb,'token.resource.adjust',['requestId'=>'mixture-serum-large-impact','sceneId'=>'scene-one',
+    'tokenId'=>'token-gohachu','resource'=>'hp','delta'=>-50,'impactDamage'=>true],true);
+requireTactical($largeImpact->status===200 && $combatDb->payload('character:character-gohachu')['resources']['hp']===-45
+    && array_filter($combatDb->payload('activity')['damageOverTime'] ?? [], 'applicationIsImpactBleeding')===[],
+    'A large hit can do damage without applying the protected target’s impact bleeding');
+
+$offTurnDb = mixtureFixture();
+$offTurnClock = [...$serumClock,'currentIndex'=>2];
+$offTurnDb->put('initiative:scene-one', $offTurnClock);
+$offTurnCharge = mixtureSeedPending($offTurnDb, 'regenerative-serum');
+$offTurnDose = mixtureCommand($offTurnDb, ['action'=>'resolve','mixtureId'=>$offTurnCharge,'targetTokenId'=>'token-gohachu'],true,'account-gm');
+requireTactical($offTurnDose->status===200&&$protected($offTurnDb)===[true,true,0],
+    'An off-turn administration begins shielding immediately: '.json_encode($offTurnDose->body));
+$plans = $offTurnDb->payload('activity')['attackEnhancements'];
+$short = array_values(array_filter($plans, 'applicationIsMixtureDamageProtection'))[0];
+requireTactical($short['remainingTurns']===1&&$short['lastTargetRound']===0
+    && $short['casterTokenId']==='token-player'&&$short['targetTokenId']==='token-gohachu',
+    'The short protection persists one upcoming caster turn and keeps the recipient separate');
+requireTactical($protected($offTurnDb)===[true,true,0], 'Re-reading the stored guard does not advance it');
+$nextOwn = [...$serumClock,'round'=>2,'turnSerial'=>2];
+$nextTarget = [...$nextOwn,'currentIndex'=>1,'turnSerial'=>3];
+$entered = applicationAdvanceAttackEnhancements($plans,'scene-one',$offTurnClock,$nextOwn);
+requireTactical($entered===$plans, 'The guard remains active across the entire next turn');
+$rewound = applicationAdvanceAttackEnhancements($entered,'scene-one',$nextOwn,[...$nextTarget,'rewoundTurnSerial'=>3]);
+requireTactical($rewound===$entered, 'Rewound clocks cannot consume the caster’s shield');
+$delay = applicationAdvanceAttackEnhancements($entered,'scene-one',[...$nextOwn,'currentIndex'=>-1],$nextTarget);
+requireTactical(applicationHasMixtureDamageImmunity($offTurnDb->payload('token:scene-one:token-gohachu'),
+    ['attackEnhancements'=>$delay],'scene-one'), 'Delaying does not complete the shielded caster’s turn');
+$lostCaster = applicationAdvanceAttackEnhancements([$short],'scene-one',
+    [...$serumClock,'order'=>['token-monster'],'currentIndex'=>0],
+    [...$serumClock,'order'=>['token-monster'],'currentIndex'=>0,'round'=>2,'turnSerial'=>2]);
+requireTactical($lostCaster===[], 'A caster missing from initiative cannot leave a permanent shield');
+$shared = [...$short,'holder'=>'character:shared','targetTokenId'=>'recipient'];
+$sameSheetAlias = ['id'=>'other-copy','characterId'=>'shared'];
+requireTactical(applicationTransferAttackEnhancements([$shared],$sameSheetAlias,'scene-one','scene-two',[])===[$shared],
+    'A different copy of the recipient sheet cannot remove the linked shield');
+requireTactical(applicationTransferAttackEnhancements([$shared],[...$sameSheetAlias,'id'=>'recipient'],'scene-one','scene-two',[])===[],
+    'Moving the protected token to another scene ends its caster-bound shield');
+$paused = applicationAdvanceAttackEnhancements($plans,'scene-one',$offTurnClock,['active'=>false]);
+requireTactical(count($paused)===2 && array_column($paused,'combatId')===['',''],
+    'The remaining protections can continue on the free turn clock after combat');
+$longOnly = array_values(array_filter($plans, static fn($effect): bool => !applicationIsMixtureDamageProtection($effect)));
+$oldActivity = [...$offTurnDb->payload('activity'),'attackEnhancements'=>$longOnly];
+$offTurnDb->put('activity', $oldActivity);
+requireTactical($protected($offTurnDb)===[false,true,4], 'A legacy protection keeps status immunity without reviving a damage duration');
+$poisonProbe = onlineRollAttackDamage(['damageFormula'=>'4','damageType'=>'poison','sceneId'=>'scene-one'],
+    $offTurnDb->payload('token:scene-one:token-gohachu'), null, $oldActivity);
+requireTactical($poisonProbe['damage']['finalDamage']===4
+    && $poisonProbe['damage']['elementalResistancePercent']===0,
+    'Negative effect immunity does not invent damage resistance to direct poison');
+
 $knockoutAcid = mixtureFixture();
 $targetKey = 'character:character-gohachu';
 $targetSheet = $knockoutAcid->payload($targetKey);
@@ -1090,7 +1253,8 @@ unset($pawn);
 $getSerumSkins = static function (array $view): array {
     $skins = [];
     foreach ($view['map']['tokens'] as $token) foreach ($token['buffVisuals'] ?? [] as $buff) {
-        if (($buff['skin'] ?? '') === 'mixture-invincibility') $skins[$token['id']][] = $buff['remainingTurns'];
+        if (in_array($buff['skin'] ?? '', ['mixture-invincibility','mixture-invincibility-damage'],true))
+            $skins[$token['id']][$buff['skin']] = $buff['remainingTurns'];
     }
     return $skins;
 };
@@ -1098,7 +1262,8 @@ foreach ([false, true] as $stream) {
     $viewer = ['id'=>'account-ally','display_name'=>'Observateur'];
     $view = publicPlayerState($serumViewState, $viewer, [], $stream);
     requireTactical(array_column($view['abilityCueEvents'], null, 'id') === $serumCues && isset($serumCues[$id])
-        && $getSerumSkins($view) === [$targetNormal['id']=>[5]], 'Player and Stream expose only the correct invincible target and its impact');
+        && $getSerumSkins($view) === [$targetNormal['id']=>['mixture-invincibility'=>5,'mixture-invincibility-damage'=>2]],
+        'Player and Stream expose both serum buffs on the correct target and its impact');
     $hiddenView = publicPlayerState($hiddenSerumView, $viewer, [], $stream);
     requireTactical($hiddenView['abilityCueEvents'] === [] && $getSerumSkins($hiddenView) === [],
         'Hiding the anchor removes its impact and status visual for Player and Stream');
@@ -1376,6 +1541,14 @@ $combatDb = new MemoryConnection(array_column($db->domains,'payload','domain_key
 $combatDb->put('initiative:scene-one',$own);
 $pulseIndex = $combatDb->payload('token-index:scene-one');
 $pulseTarget = $combatDb->payload('token:scene-one:token-monster');
+$pulseCaster = $combatDb->payload('token:scene-one:token-player');
+$pulseMap = $combatDb->payload('map:scene-one');
+$boundaryX = $pulseCaster['x'] + 3 * $pulseMap['gridSize'] * 100 / $pulseMap['naturalWidth'];
+$boundaryKey = 'token:scene-one:token-monster-two';
+$combatDb->put($boundaryKey,[...$combatDb->payload($boundaryKey),'x'=>$boundaryX,'y'=>$pulseCaster['y']]);
+$outsideId = 'token-irradiation-outside';
+$combatDb->put('token:scene-one:'.$outsideId,[...$pulseTarget,'id'=>$outsideId,'x'=>$boundaryX+0.01,'y'=>$pulseCaster['y']]);
+$pulseIndex['order'][] = $outsideId;
 foreach (['token-irradiation-ko'=>null,'token-irradiation-dead'=>'dead'] as $id=>$healthOverride) {
     $combatDb->put('token:scene-one:'.$id,[...$pulseTarget,'id'=>$id,'name'=>$id,'hp'=>0,'maxHp'=>400,
         'hidden'=>true,'healthOverride'=>$healthOverride]);
@@ -1411,6 +1584,9 @@ foreach ($pulseLosses as $id=>[$maxHp,$loss]) {
         && $roll['damageMitigation']['finalDamage']===$loss && $loss===(int) round($maxHp*$roll['total']/100),
         'The irradiation pulse journal gives the separate percentage, anchor and actual damage for '.$id);
 }
+requireTactical($pulseLosses['token-monster-two'][1]>0 && !isset($pulseRolls[$outsideId])
+    && $combatDb->payload('token:scene-one:'.$outsideId)['hp']===$enemyMaximum,
+    'A pawn exactly three cells away takes damage while the next pawn just outside the radius is spared');
 requireTactical($pulseRolls['token-irradiation-ko']['visibility']==='gm', 'The hidden irradiation victim cannot leak to players');
 $replayPulse = mixtureNativePatch($combatDb,['initiative:scene-one'=>$other]);
 requireTactical($replayPulse->status===200 && $combatDb->payload('activity')['rolls']===$historyAfterPulse,
@@ -1419,12 +1595,13 @@ $firstPulse = $combatDb->payload('activity')['abilityCueEvents'][0];
 $firstSpell = $firstPulse['completionCue']['spell'];
 $firstPawn = $combatDb->payload('token:scene-one:token-player');
 requireTactical(count($combatDb->payload('activity')['abilityCueEvents'])===1 && $firstSpell['presetId']==='mania-irradiation-pulse'
-    && $firstSpell['placement']==='area' && $firstSpell['radiusCells']===4 && !isset($firstSpell['followSource'])
+    && $firstSpell['placement']==='area' && $firstSpell['radiusCells']===3 && !isset($firstSpell['followSource'])
     && $firstSpell['source']===['x'=>$firstPawn['x'],'y'=>$firstPawn['y'],'size'=>$firstPawn['size'] ?? 40]
     && $firstSpell['targetPoint']===['x'=>$firstPawn['x'],'y'=>$firstPawn['y']]
     && $firstPulse['expiresAt']-$firstPulse['createdAt']===5100
-    && applicationSpellVisual([...$firstSpell,'targetPoint'=>['x'=>73,'y'=>50]])===null,
-    'The authoritative turn-end cue has a fixed center on the pawn, an eight-cell diameter and shared duration');
+    && applicationSpellVisual([...$firstSpell,'targetPoint'=>['x'=>73,'y'=>50]])===null
+    && applicationSpellVisual([...$firstSpell,'radiusCells'=>4])===null,
+    'The authoritative turn-end cue has a fixed center on the pawn, a six-cell diameter and shared duration');
 $pulseSnapshot = domainsToApplicationState(applicationDomainRecords($combatDb),$combatDb->revision);
 foreach ([false,true] as $streamPov) {
     $view = publicPlayerState($pulseSnapshot,['id'=>'account-ally'],[],$streamPov);
@@ -1494,5 +1671,158 @@ requireTactical($soloReply->status===200 && count($soloPulses)===1
     && (runCommand($solo,'mechanics.command',$soloRequest,true)->body['deduplicated'] ?? false)
     && $solo->payload('activity')['abilityCueEvents']===$soloPulses,
     'A true pulse still publishes once if no other unit is present, and replay produces no damage or cue');
+
+$varskaFixture = static function (int $hp = 160, int $magicArmor = 25): MemoryConnection {
+    $db = mixtureFixture();
+    $varskaId = 'character-X4kmpvnbF9rQgNGc';
+    $varska = [...$db->payload('character:character-gohachu'),'id'=>$varskaId,'name'=>'Varska','magicArmor'=>$magicArmor];
+    $varska['resources'] = [...$varska['resources'],'hp'=>$hp,'maxHp'=>160];
+    $db->put('character:'.$varskaId, $varska);
+    $db->put('roster', ['characterOrder'=>[MIXTURE_TEST_MANIA,'character-gohachu',$varskaId],'players'=>[]]);
+    $target = ['id'=>'token-varska','characterId'=>$varskaId,'layerId'=>'ground','x'=>25,'y'=>50];
+    $db->put('token:scene-one:token-varska', synchronizeOnlineCharacterToken($target, $varska));
+    $index = $db->payload('token-index:scene-one');
+    $db->put('token-index:scene-one', ['order'=>[...$index['order'],'token-varska']]);
+    return $db;
+};
+$varskaKey = 'character:character-X4kmpvnbF9rQgNGc';
+$varskaTokenKey = 'token:scene-one:token-varska';
+$healArgs = ['sceneId'=>'scene-one','layerId'=>'ground','sourceTokenId'=>'token-player',
+    'targetTokenId'=>'token-varska','abilityId'=>'mixture-test-healing'];
+$db = $varskaFixture();
+$reply = runCommand($db,'ability.use',['requestId'=>'varska-inverted-direct',...$healArgs]);
+$roll = $reply->body['effectRoll'] ?? [];
+requireTactical($reply->status===200 && ($reply->body['healingInverted']??false) && ($reply->body['appliedDelta']??0)===-9
+    && $db->payload($varskaKey)['resources']['hp']===151 && $db->payload($varskaTokenKey)['resourcePulse']['delta']===-9,
+    'Magical healing hurts full-health Varska through ordinary magical resistance and updates the linked token: '.json_encode($reply->body));
+requireTactical(($roll['damageMitigation']['rawDamage']??null)===12 && $roll['damageMitigation']['armorPercent']===25
+    && $roll['damageMitigation']['finalDamage']===9 && $roll['mapEvent']['kind']==='damage' && $roll['mapEvent']['value']===9,
+    'The direct heal receipt and roll label describe damage and itemize resistance: '.json_encode($roll));
+$revision = $db->revision;
+$replayed = runCommand($db,'ability.use',['requestId'=>'varska-inverted-direct',...$healArgs]);
+requireTactical($replayed->status===200 && ($replayed->body['healingInverted']??false) && $db->revision===$revision,
+    'Retry returns the original inverted adjustment without damaging Varska twice');
+$manual = runCommand($db,'token.resource.adjust',['requestId'=>'varska-normal-medical-care','sceneId'=>'scene-one',
+    'tokenId'=>'token-varska','resource'=>'hp','delta'=>4],true);
+requireTactical($manual->status===200 && $db->payload($varskaKey)['resources']['hp']===155,
+    'Direct healing by the GM still restores Varska’s HP');
+
+$db = $varskaFixture(160,0);
+$casterKey = 'character:'.MIXTURE_TEST_MANIA;
+$caster = $db->payload($casterKey);
+$caster['abilities'][1]['formula'] = $caster['abilities'][1]['healingFormula'] = '60';
+$db->put($casterKey, $caster);
+$heavyHeal = runCommand($db,'ability.use',['requestId'=>'varska-inverted-heavy-hit',...$healArgs]);
+$action = $db->payload('activity')['combatActions'][0] ?? [];
+requireTactical($heavyHeal->status===200 && $db->payload($varskaKey)['resources']['hp']===100
+    && $db->payload($varskaTokenKey)['resourcePulse']['impactBleed']===true
+    && (float) ($action['damage'][0]['amount']??0)===60.0,
+    'A heavy inverted spell deals ordinary impact damage and can be reimbursed independently: '.json_encode([$heavyHeal->body,$action['damage']??[]]));
+$refund = runCommand($db,'action.undo',['requestId'=>'varska-inverted-damage-refund','actionId'=>$action['actionIds'][0],
+    'scope'=>'target-damage','tokenId'=>'token-varska'],true,'account-gm');
+requireTactical($refund->status===200 && $db->payload($varskaKey)['resources']['hp']===160
+    && $db->payload($casterKey)['resources']['mana']===57
+    && count(array_filter($db->payload('activity')['damageOverTime'] ?? [],'applicationIsImpactBleeding'))===0,
+    'Refunding just the inverted spell damage removes its bleeding and leaves the casting cost: '.json_encode($refund->body));
+
+$db = $varskaFixture(160,100);
+$reply = runCommand($db,'ability.use',['requestId'=>'varska-inverted-fully-resisted',...$healArgs],true);
+requireTactical($reply->status===200 && ($reply->body['healingInverted']??false) && ($reply->body['appliedDelta']??null)===0
+    && ($reply->body['effectRoll']['damageMitigation']['finalDamage']??null)===0
+    && $db->payload($varskaKey)['resources']['hp']===160, 'Magical immunity absorbs the entire inverted heal without reporting a positive heal');
+
+$db = $varskaFixture();
+$charge = mixtureSeedPending($db, 'restoration-field');
+$field = mixtureCommand($db, ['action'=>'resolve','mixtureId'=>$charge,'targetPoint'=>['x'=>25,'y'=>50]]);
+requireTactical($field->status===200 && $db->payload($varskaKey)['resources']['hp']===160, 'The field waits until a turn starts');
+$advance = runCommand($db,'mechanics.command',['sceneId'=>'scene-one','command'=>'scene.advance',
+    'arguments'=>['requestId'=>'varska-inverted-field']],true);
+$damage = 160 - $db->payload($varskaKey)['resources']['hp'];
+$roll = $db->payload('activity')['rolls'][0] ?? [];
+requireTactical($advance->status===200 && $damage>=1 && $damage<=15
+    && $db->payload($varskaTokenKey)['resourcePulse']['delta']===-$damage && ($roll['mapEvent']['value']??null)===$damage
+    && ($roll['label']??null)==='Brume réparatrice · Soin inversé'
+    && ($roll['damageMitigation']['armorPercent']??null)===25 && $db->payload('character:'.MIXTURE_TEST_MANIA)['resources']['hp']>10,
+    'The same field damages full-health Varska and heals wounded allies on a manual turn: '.json_encode($advance->body));
+
+$db = $varskaFixture();
+$charge = mixtureSeedPending($db,'regenerative-serum');
+$serumArgs = ['action'=>'resolve','targetTokenId'=>'token-varska'];
+$serum = mixtureCommand($db, [...$serumArgs,'mixtureId'=>$charge]);
+$damage = 160 - $db->payload($varskaKey)['resources']['hp'];
+$target = $db->payload($varskaTokenKey);
+$activity = $db->payload('activity');
+requireTactical($serum->status===200 && $damage>=38 && $damage<=98
+    && ($serum->body['healing']??null)===0 && ($serum->body['damage']??null)===$damage
+    && applicationHasAllHarmImmunity($target,$activity,'scene-one') && applicationHasMixtureDamageImmunity($target,$activity,'scene-one'),
+    'Varska takes the inverted dose before her new protections start: '.json_encode($serum->body));
+$reply = runCommand($db,'ability.use',['requestId'=>'varska-inverted-shielded-direct',...$healArgs]);
+$resisted = mixtureCommand($db, [...$serumArgs,'mixtureId'=>mixtureSeedPending($db,'regenerative-serum')]);
+requireTactical($reply->status===200 && ($reply->body['healingInverted']??false) && ($reply->body['appliedDelta']??null)===0
+    && $resisted->status===200 && ($resisted->body['damage']??0)===0 && $db->payload($varskaKey)['resources']['hp']===160-$damage,
+    'A preexisting serum damage shield applies both to healing spells and the inverted heal of the next dose');
+
+$db = $varskaFixture(1,0);
+$varska = $db->payload($varskaKey);
+$varska['ownerPlayerId'] = null;
+$db->put($varskaKey, $varska);
+$target = synchronizeOnlineCharacterToken($db->payload($varskaTokenKey), $varska);
+$db->put($varskaTokenKey,[...$target,'allied'=>true]);
+$fatal = mixtureCommand($db,[...$serumArgs,'mixtureId'=>mixtureSeedPending($db,'regenerative-serum')]);
+$target = $db->payload($varskaTokenKey);
+$activity = $db->payload('activity');
+requireTactical($fatal->status===200 && onlineTokenIsDead($target,false) && !applicationHasAllHarmImmunity($target,$activity,'scene-one')
+    && !applicationHasMixtureDamageImmunity($target,$activity,'scene-one') && empty($activity['abilityCueEvents']),
+    'A lethal inverted serum applies no new protections and shows no shield: '.json_encode($fatal->body));
+
+$originalClientVersion = $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] ?? null;
+$_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.4.8';
+$db = $varskaFixture();
+$inversion = array_values(array_filter(applicationConfiguredPassiveAbilities($db->payload($varskaKey)),
+    static fn (array $passive): bool => $passive['kind'] === 'magic-healing-damage'))[0];
+$known = applicationPassiveAbilities([['version'=>1,'id'=>'legacy-note','kind'=>'manual','name'=>'Note de table','enabled'=>true]])[0];
+$custom = [...$inversion,'enabled'=>false];
+$saved = mixtureNativePatch($db, [$varskaKey=>['passiveAbilities'=>[$known,$custom]],
+    $varskaTokenKey=>['passiveAbilities'=>[$known,$custom]]]);
+requireTactical($saved->status===200 && !applicationLegacyMagicHealingClient()
+    && $db->payload($varskaKey)['passiveAbilities']===[$known,$custom]
+    && $db->payload($varskaTokenKey)['passiveAbilities']===[$known,$custom],
+    'The current client can explicitly configure the new passive on a sheet or pawn: '
+    .json_encode([$saved->body,$db->payload($varskaKey)['passiveAbilities']??[],$db->payload($varskaTokenKey)['passiveAbilities']??[]]));
+
+$sheet = $db->payload($varskaKey);
+$token = $db->payload($varskaTokenKey);
+$snapshot = ['state'=>['characters'=>[$sheet],'myCharacters'=>[$sheet],'map'=>['tokens'=>[$token]],
+    'scenes'=>[['combat'=>['map'=>['tokens'=>[$token]]]]],
+    'tokenLibrary'=>[$token]],'character'=>$sheet,'token'=>$token,'mapProjection'=>['tokens'=>[$token]],
+    'domains'=>[['key'=>$varskaKey,'payload'=>$sheet],['key'=>$varskaTokenKey,'payload'=>$token]],
+    'history'=>[['payload'=>$sheet]]];
+foreach (['4.4.5','4.4.6','4.4.7'] as $version) {
+    $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
+    $view = applicationProjectLegacyMagicHealing($snapshot);
+    requireTactical(applicationLegacyMagicHealingClient()
+        && !str_contains(json_encode($view, JSON_THROW_ON_ERROR),'magic-healing-damage')
+        && $view['state']['characters'][0]['passiveAbilities']===[$known]
+        && $view['domains'][1]['payload']['passiveAbilities']===[$known]
+        && $view['character']['name']===$snapshot['character']['name'],
+        'Legacy '.$version.' can hydrate all views and commands with known passives');
+    $resave = mixtureNativePatch($db, [
+        $varskaKey=>['publicNotes'=>'Fiche enregistrée depuis '.$version,'passiveAbilities'=>$view['domains'][0]['payload']['passiveAbilities']],
+        $varskaTokenKey=>['notes'=>'Pion enregistré depuis '.$version,'passiveAbilities'=>$view['domains'][1]['payload']['passiveAbilities']],
+    ]);
+    requireTactical($resave->status===200 && $db->payload($varskaKey)['publicNotes']==='Fiche enregistrée depuis '.$version
+        && $db->payload($varskaKey)['passiveAbilities']===[$known,$custom]
+        && $db->payload($varskaTokenKey)['passiveAbilities']===[$known,$custom],
+        'Legacy '.$version.' can save a projected sheet and pawn without turning the hidden passive back on or clearing it');
+}
+
+$_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.4.8';
+$enabled = mixtureNativePatch($db, [$varskaKey=>['passiveAbilities'=>[$known,$inversion]]]);
+$reply = runCommand($db, 'ability.use', ['requestId'=>'varska-passive-after-mixed-version-saves',...$healArgs]);
+requireTactical($enabled->status===200 && $reply->status===200 && ($reply->body['healingInverted']??false)
+    && $db->payload($varskaKey)['resources']['hp']===151,
+    'The current client can alter the mechanical passive after mixed-version saves and the server enforces it');
+if ($originalClientVersion !== null) $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $originalClientVersion;
+else unset($_SERVER['HTTP_X_XAR_CLIENT_VERSION']);
 
 echo json_encode(['ok'=>true,'checks'=>$checks,'productionAccess'=>false],JSON_THROW_ON_ERROR).PHP_EOL;

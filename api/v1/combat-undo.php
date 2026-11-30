@@ -205,7 +205,7 @@ function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $comm
  }
  foreach($newPatches as$p){$ancestor=-1;foreach($action['patches']as$i=>$old)if(!$old['hasBefore']&&$old['hasAfter']&&$old['domain']===$p['domain']&&count($old['path'])<=count($p['path'])&&combatUndoSame($old['path'],array_slice($p['path'],0,count($old['path'])))){$ancestor=$i;break;}if($ancestor>=0){$field=end($p['path']);if(count($p['path'])===count($action['patches'][$ancestor]['path'])+1&&in_array($field,['restUseCount','combatUseCount','percent','quantity','stackCount'],true)&&isset($p['before'],$p['after'])&&is_numeric($p['before'])&&is_numeric($p['after']))$action['patches'][$ancestor]['after'][$field]=($action['patches'][$ancestor]['after'][$field]??0)+$p['after']-$p['before'];}else $action['patches'][]=$p;}
  $damageEvents=[];foreach($changed as$attack)$damageEvents[]=['tokenId'=>$attack['targetTokenId'],'sceneId'=>$attack['sceneId'],'name'=>$attack['targetName']??'Cible','amount'=>combatUndoDamageAmount($attack)-combatUndoDamageAmount($old[$attack['id']]??null)];
- if ($command === 'ability.mixture' || preg_match('/^(item\.|combat\.dot|mechanics\.)/', $command)) {
+ if ($command === 'ability.mixture' || !empty($result['healingInverted']) || preg_match('/^(item\.|combat\.dot|mechanics\.)/', $command)) {
      $priorRollIds = array_column($beforeActivity['rolls'] ?? [], 'id');
      $changedAttackIds = array_column($changed, 'id');
      foreach ($activity['rolls'] ?? [] as $roll) {

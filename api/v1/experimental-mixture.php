@@ -9,6 +9,7 @@ const XAR_MIXTURE_PETRIFICATION_ID = 'ability-mania-experimental-mixture-petrifi
 const XAR_MIXTURE_LIGHTNING_ID = 'ability-mania-experimental-mixture-lightning';
 const XAR_MIXTURE_ACID_ID = 'ability-mania-experimental-mixture-acid';
 const XAR_MIXTURE_IRRADIATION_ID = 'ability-mania-experimental-mixture-irradiation';
+const XAR_MIXTURE_IRRADIATION_RADIUS = 3;
 
 function applicationExperimentalMixtureOutcomes(): array
 {
@@ -20,7 +21,7 @@ function applicationExperimentalMixtureOutcomes(): array
         'caustic-reaction' => ['polarity'=>'negative','label'=>'Foudre aveuglante','radius'=>2,'lightning'=>true],
         'corrosive-catalyst' => ['polarity'=>'negative','label'=>'Acide moléculaire','radius'=>0,'formula'=>'10d10+25','damageType'=>'physical','acid'=>true],
         'mixture-explosion' => ['polarity'=>'positive','label'=>'Explosion de la mixture','radius'=>0,'immediate'=>true],
-        'mixture-irradiation' => ['polarity'=>'negative','label'=>'Irradiation de la mixture','radius'=>4,'immediate'=>true,
+        'mixture-irradiation' => ['polarity'=>'negative','label'=>'Irradiation de la mixture','radius'=>XAR_MIXTURE_IRRADIATION_RADIUS,'immediate'=>true,
             'formula'=>'1d50','pulseFormula'=>'1d10','damageType'=>'ignore','exposureMinimumPercent'=>10],
     ];
 }
@@ -90,16 +91,29 @@ function applicationExperimentalMixturePotion(array $items, array $source, strin
 }
 
 function onlineExperimentalMixtureHeal(
-    PDO $db, array &$records, array &$pending, string $sceneId, array $target, int $amount, string $accountId
-): int|float {
+    PDO $db, array &$records, array &$pending, string $sceneId, array $target, array $identity,
+    array $rolled, string $label, ?array $source = null, ?int $amount = null, ?array $table = null
+): array {
+    $amount ??= (int) $rolled['total'];
+    $target = $pending[onlineTokenDomainKey($sceneId, $target['id'])]['payload'] ?? $target;
     $owner = applicationAbilityCastingOwner($target);
     $characterKey = 'character:' . $owner['characterId'];
     $character = $owner['characterId'] !== '' ? ($pending[$characterKey]['payload'] ?? applicationDomainPayload($records, $characterKey)) : [];
     $rules = $character !== [] ? synchronizeOnlineCharacterToken($target, $character) : $target;
     if (applicationTraditionalHealingOnly($character ?: $target) || $amount <= 0
-        || onlineTokenIsDead($rules, onlineTokenControllerIdFromRecords($db, $records, $target) !== '')) return 0;
-    $result = applyOnlineTokenResourceAdjustment($db, $records, $pending, $sceneId, $target['id'], 'hp', $amount, $accountId, true, null, true);
-    return $result['appliedDelta'];
+        || onlineTokenIsDead($rules, onlineTokenControllerIdFromRecords($db, $records, $target) !== '')) return [];
+    $result = onlineApplyMagicalHealing($db, $records, $pending, $sceneId, $target, $amount, $identity['id'], $source === null);
+    if ($source === null && empty($result['healingInverted'])) return $result;
+    $table ??= $pending['table']['payload'] ?? applicationDomainPayload($records, 'table');
+    $visible = onlineGmTokenVisibility($db, $records, $table, $sceneId);
+    $public = $visible($target) && ($source === null || $visible($source));
+    $roll = onlineRollEntry($identity, $rolled, $label, (string) (($source ?? $target)['name'] ?? 'Cible'));
+    $roll = onlineAbilityRollVisibility($roll, $source ?? [], $identity, $public, $sceneId, $source['id'] ?? '');
+    if (!empty($result['healingInverted'])) {
+        $roll = onlineInvertedHealingRoll($roll, $result, $target, $sceneId, $source, $public);
+    }
+    onlineAppendAbilityEffectRoll($records, $pending, $roll);
+    return $result;
 }
 
 function onlineExperimentalMixtureTarget(
@@ -372,22 +386,41 @@ function applicationPurgeHarmfulMixtureEffects(array &$state, array $target): vo
 
 function onlineExperimentalInvincibility(
     PDO $db, array &$records, array &$pending, array $table, array $identity, array $source, array $target, string $sceneId, string $layer, array $outcome
-): int|float {
+): array {
     $state = onlineMixtureDeviceState($db,$records,$pending,$sceneId,$layer,[$target]);
-    applicationPurgeHarmfulMixtureEffects($state, $target);
-    $definition = ['id'=>XAR_MIXTURE_INVINCIBILITY_ID,'name'=>$outcome['label'],
-        'attackEnhancement'=>['mode'=>'immunity','family'=>'all-harm','turns'=>5]];
-    applicationActivateAttackEnhancement($state, $definition, $source, $sceneId, $state['initiative'], 'mixture-invincibility-'.randomToken(16), $target);
-    onlineDeviceFlush($state, $records, $pending);
     $unit = unitById($state, unitIdForToken($target), false);
-    if ($unit === null || applicationTraditionalHealingOnly($unit, $state)) return 0;
-    $rolled = onlineRollFormulaWithMode($outcome['formula'], 'normal');
-    $maximum = (int) ($unit['resources']['maxHp'] ?? 0);
-    $amount = (int) round($maximum * (int) $rolled['total'] / 100) + 50;
-    $roll = onlineRollEntry($identity, $rolled, $outcome['label'], (string) ($source['name'] ?? 'Mania'));
-    $visible = onlineGmTokenVisibility($db, $records, $table, $sceneId);
-    onlineAppendAbilityEffectRoll($records, $pending, onlineAbilityRollVisibility($roll, $source, $identity, $visible($source) && $visible($target), $sceneId, $source['id']));
-    return onlineExperimentalMixtureHeal($db, $records, $pending, $sceneId, $target, $amount, $identity['id']);
+    $canHeal = $unit !== null && !applicationTraditionalHealingOnly($unit, $state);
+    $inverted = $canHeal && applicationMagicHealingDamages($unit, $state);
+    $adjustment = [];
+    if ($canHeal) {
+        $rolled = onlineRollFormulaWithMode($outcome['formula'], 'normal');
+        $maximum = (int) ($unit['resources']['maxHp'] ?? 0);
+        $amount = (int) round($maximum * (int) $rolled['total'] / 100) + 50;
+        if ($inverted) {
+            $adjustment = onlineExperimentalMixtureHeal($db, $records, $pending, $sceneId, $target, $identity, $rolled, $outcome['label'], $source, $amount, $table);
+            $target = $pending[onlineTokenDomainKey($sceneId, $target['id'])]['payload'] ?? $target;
+            if (onlineTokenIsDead($target, onlineTokenControllerIdFromRecords($db, $records, $target) !== '')) {
+                return ['appliedDelta'=>$adjustment['appliedDelta'] ?? 0,'shieldApplied'=>false];
+            }
+            $state = onlineMixtureDeviceState($db,$records,$pending,$sceneId,$layer,[$target]);
+        }
+    }
+    applicationPurgeHarmfulMixtureEffects($state, $target);
+    $clock = $state['initiative'];
+    $definition = ['id'=>XAR_MIXTURE_INVINCIBILITY_ID,'name'=>'Immunité aux effets négatifs',
+        'attackEnhancement'=>['mode'=>'immunity','family'=>'all-harm','turns'=>5]];
+    applicationActivateAttackEnhancement($state, $definition, $source, $sceneId, $clock, 'mixture-invincibility-'.randomToken(16), $target);
+    $current = $clock['order'][$clock['currentIndex'] ?? 0] ?? '';
+    $turns = empty($clock['active']) || (($clock['turnsStarted'] ?? true) && $current === $source['id']) ? 2 : 1;
+    $damage = ['id'=>XAR_MIXTURE_INVINCIBILITY_DAMAGE_ID,'name'=>'Protection contre les dégâts',
+        'attackEnhancement'=>['mode'=>'immunity','family'=>'mixture-damage','turns'=>$turns]];
+    applicationActivateAttackEnhancement($state, $damage, $source, $sceneId, $clock, 'mixture-invincibility-damage-'.randomToken(16),
+        $target);
+    onlineDeviceFlush($state, $records, $pending);
+    if ($canHeal && !$inverted) {
+        $adjustment = onlineExperimentalMixtureHeal($db, $records, $pending, $sceneId, $target, $identity, $rolled, $outcome['label'], $source, $amount, $table);
+    }
+    return ['appliedDelta'=>$adjustment['appliedDelta'] ?? 0,'shieldApplied'=>true];
 }
 
 function onlineExperimentalMixtureExplosion(
@@ -506,7 +539,7 @@ function applicationAdvanceMixtureIrradiation(array &$state, array $previous, ar
         }
         $layer = $caster['layerId'] ?? 'ground';
         $center = applicationTokenSpatialFootprint($caster, $state['map']);
-        $nearby = applicationMixtureFieldTargets($state, [...$center,'layerId'=>$layer,'radiusCells'=>4], $tokens);
+        $nearby = applicationMixtureFieldTargets($state, [...$center,'layerId'=>$layer,'radiusCells'=>XAR_MIXTURE_IRRADIATION_RADIUS], $tokens);
         unset($nearby[$unitId]);
         $events[] = [
             'type'=>'mixture-irradiation.damage','sceneId'=>$sceneId,
@@ -529,15 +562,20 @@ function onlineExperimentalMixture(
     PDO $db, array &$records, array &$pending, array $table, array $identity, array $args, bool $isGm
 ): array {
     $action = $args['action'] ?? null;
+    $discard = $action === 'discard';
     $request = $args['requestId'] ?? null;
     $sceneId = $args['sceneId'] ?? null;
     $sourceId = $args['sourceTokenId'] ?? null;
     $layer = $args['layerId'] ?? null;
     $accountId = $identity['id'];
-    if (($args['abilityId'] ?? null) !== XAR_EXPERIMENTAL_MIXTURE_ID || !in_array($action, ['prepare', 'resolve'], true)
+    if (($args['abilityId'] ?? null) !== XAR_EXPERIMENTAL_MIXTURE_ID || !in_array($action, ['prepare', 'resolve', 'discard'], true)
+        || ($discard && !applicationVisionZoneId($args['mixtureId'] ?? null))
         || !applicationResourceReceiptKey($request, 80) || strlen($request) < 16 || !applicationVisionZoneId($sceneId)
         || !applicationVisionZoneId($sourceId) || !is_string($layer)) {
         rejectOnlineCommand($db, 400, 'La référence de la mixture est invalide. Rouvrez la compétence.', 'experimental_mixture_invalid');
+    }
+    if ($discard && !$isGm) {
+        rejectOnlineCommand($db, 403, 'Seul le MJ peut retirer une préparation.', 'experimental_mixture_discard_forbidden');
     }
     $signature = onlineCommandRequestSignature('ability.mixture', array_intersect_key($args, array_flip(
         ['action','sceneId','layerId','sourceTokenId','abilityId','polarity','potionItemId','mixtureId','targetPoint','targetTokenId']
@@ -547,32 +585,55 @@ function onlineExperimentalMixture(
     if (!$isGm && $sceneId !== onlineActiveSceneId($table)) rejectOnlineCommand($db, 409, 'La scène a changé. Revenez au pion de Mania.', 'stale_scene');
     if (!$isGm && !empty($table['tacticalSync']['paused'])) rejectOnlineCommand($db, 423, 'La table est verrouillée.', 'table_locked');
     $sourceKey = onlineTokenDomainKey($sceneId, $sourceId);
-    $tokens = onlineMixtureSceneRecords($db,$records,$sceneId,[$sourceKey,'devices','items']);
-    onlineMixtureCharacterRecords($db,$records,$tokens);
-    $map = [...applicationDomainPayload($records,'map:'.$sceneId),'tokens'=>$tokens];
+    if ($discard) {
+        $records += applicationDomainRecords($db, ['scene:'.$sceneId, 'map:'.$sceneId, $sourceKey]);
+        $map = applicationDomainPayload($records, 'map:'.$sceneId);
+        if ($map === [] || !isset($records['scene:'.$sceneId])) {
+            rejectOnlineCommand($db, 409, 'La scène de cette préparation n’est plus disponible.', 'stale_scene');
+        }
+    } else {
+        $tokens = onlineMixtureSceneRecords($db,$records,$sceneId,[$sourceKey,'devices','items']);
+        onlineMixtureCharacterRecords($db,$records,$tokens);
+        $map = [...applicationDomainPayload($records,'map:'.$sceneId),'tokens'=>$tokens];
+    }
     $source = applicationDomainPayload($records, $sourceKey);
     if ($source === [] || !onlineTokenOnActiveLayer($source, $map) || onlineTokenLayerId($source, $map) !== $layer
         || !$isGm && (!empty($source['hidden']) || onlineTokenControllerIdFromRecords($db, $records, $source) !== $accountId)) {
         rejectOnlineCommand($db, 403, 'Le pion de lancement a changé de niveau ou de contrôleur.', 'ability_source_forbidden');
     }
-    $owner = applicationAbilityCastingOwner($source);
-    $sheet = $owner['characterId'] !== '' ? applicationDomainPayload($records, 'character:' . $owner['characterId']) : [];
-    $rules = $sheet !== [] ? synchronizeOnlineCharacterToken($source, $sheet) : $source;
-    $rules['controllerPlayerId'] = onlineTokenControllerIdFromRecords($db, $records, $source);
-    $abilities = normalizeOnlineAbilities($rules['abilities'] ?? []);
-    $ability = $abilities[findEntryIndex($abilities, XAR_EXPERIMENTAL_MIXTURE_ID)] ?? [];
-    if ($ability === []) rejectOnlineCommand($db, 404, 'Ce pion ne possède pas la Mixture expérimentale.', 'experimental_mixture_missing');
-    $charges = applicationExperimentalMixtureCharges($source);
-    if (applicationAbilitySourceDefeated($rules) || applicationIsNonCombatant($source)) {
-        rejectOnlineCommand($db, 409, 'Un pion KO ou mort ne peut pas utiliser cette compétence.', 'ability_source_defeated');
+    if (!$discard) {
+        $owner = applicationAbilityCastingOwner($source);
+        $sheet = $owner['characterId'] !== '' ? applicationDomainPayload($records, 'character:' . $owner['characterId']) : [];
+        $rules = $sheet !== [] ? synchronizeOnlineCharacterToken($source, $sheet) : $source;
+        $rules['controllerPlayerId'] = onlineTokenControllerIdFromRecords($db, $records, $source);
+        $abilities = normalizeOnlineAbilities($rules['abilities'] ?? []);
+        $ability = $abilities[findEntryIndex($abilities, XAR_EXPERIMENTAL_MIXTURE_ID)] ?? [];
+        if ($ability === []) rejectOnlineCommand($db, 404, 'Ce pion ne possède pas la Mixture expérimentale.', 'experimental_mixture_missing');
+        if (applicationAbilitySourceDefeated($rules) || applicationIsNonCombatant($source)) {
+            rejectOnlineCommand($db, 409, 'Un pion KO ou mort ne peut pas utiliser cette compétence.', 'ability_source_defeated');
+        }
+        $clock = applicationDomainPayload($records, 'initiative:' . $sceneId);
+        $devices = dsStore(applicationDomainPayload($records, 'devices', dsEmpty()));
+        $state = ['devices'=>$devices,'map'=>$map,'initiative'=>$clock];
+        dsTurn($state, ['role'=>$isGm ? 'gm' : 'player'], $source);
+        dsAssertActions($state, $source, $sceneId);
     }
-    $clock = applicationDomainPayload($records, 'initiative:' . $sceneId);
-    $devices = dsStore(applicationDomainPayload($records, 'devices', dsEmpty()));
-    $state = ['devices'=>$devices,'map'=>$map,'initiative'=>$clock];
-    dsTurn($state, ['role'=>$isGm ? 'gm' : 'player'], $source);
-    dsAssertActions($state, $source, $sceneId);
+    $charges = applicationExperimentalMixtureCharges($source);
     $outcomes = applicationExperimentalMixtureOutcomes();
-    if ($action === 'prepare') {
+    if ($action !== 'prepare') {
+        $chargeIndex = array_search($args['mixtureId'] ?? null, array_column($charges, 'id'), true);
+        if ($chargeIndex === false) {
+            rejectOnlineCommand($db, 409, 'Cette charge de mixture n’est plus disponible.', 'experimental_mixture_not_pending');
+        }
+        $mix = $charges[$chargeIndex];
+        $outcome = $outcomes[$mix['outcomeId']];
+    }
+    if ($discard) {
+        array_splice($charges, $chargeIndex, 1);
+        $result = ['discarded'=>true,'mixture'=>applicationPublicExperimentalMixture($mix)];
+        $summary = 'Mixture expérimentale · '.$outcome['label'].' · préparation retirée par le MJ';
+        $detail = 'Charge retirée sans remboursement.';
+    } elseif ($action === 'prepare') {
         if (!in_array($args['polarity'] ?? null, ['positive','negative'], true) || !applicationVisionZoneId($args['potionItemId'] ?? null)) {
             rejectOnlineCommand($db, 400, 'Choisissez l’effet recherché et une potion de votre inventaire.', 'experimental_mixture_recipe_required');
         }
@@ -612,15 +673,9 @@ function onlineExperimentalMixture(
         appendApplicationMixturePreparationCues($activity, $mix, $source, $map, $sceneId, $layer, $publicSource ? 'public' : 'gm', $petrified);
         queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
     } else {
-        $chargeIndex = array_search($args['mixtureId'] ?? null, array_column($charges, 'id'), true);
-        if ($chargeIndex === false) {
-            rejectOnlineCommand($db, 409, 'Cette charge de mixture n’est plus disponible.', 'experimental_mixture_not_pending');
-        }
-        $mix = $charges[$chargeIndex];
         if (!$isGm && $mix['accountId'] !== $accountId) {
             rejectOnlineCommand($db, 409, 'Le MJ doit gérer cette charge préparée par l’ancien contrôleur.', 'experimental_mixture_controller_changed');
         }
-        $outcome = $outcomes[$mix['outcomeId']];
         $radius = $outcome['radius'];
         $vision = onlineAbilitySourceVisibility($map,$source,$sheet ?: null,$sceneId);
         $targetKey = $radius > 0 ? '' : onlineTokenDomainKey($sceneId,$args['targetTokenId'] ?? '');
@@ -666,8 +721,11 @@ function onlineExperimentalMixture(
                 onlineExperimentalBlindingLightning($db, $records, $pending, $sceneId, $layer, $source, $targets, $outcome['label']);
                 $impactPreset = 'mania-blinding-lightning';
             } elseif (!empty($outcome['invincibility'])) {
-                $result['healing'] = onlineExperimentalInvincibility($db, $records, $pending, $table, $identity, $source, $target, $sceneId, $layer, $outcome);
-                $impactPreset = 'mania-invincibility-shell';
+                $dose = onlineExperimentalInvincibility($db, $records, $pending, $table, $identity, $source, $target, $sceneId, $layer, $outcome);
+                $delta = $dose['appliedDelta'];
+                $result['healing'] = max(0, $delta);
+                if ($delta < 0) $result['damage'] = -$delta;
+                if ($dose['shieldApplied']) $impactPreset = 'mania-invincibility-shell';
             } else {
                 $result += onlineExperimentalMixtureDamage($db, $records, $pending, $table, $identity, $source, $targets, $outcome, $sceneId);
                 if (!empty($outcome['acid'])) {

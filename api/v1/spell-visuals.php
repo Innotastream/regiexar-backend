@@ -71,7 +71,7 @@ function applicationSpellVisual(mixed $value): ?array {
     if((!is_int($size)&&!is_float($size))||!is_finite((float)$size)||$size<($cone?1:.5)||$size>20||($cone?floor($size)!=$size:floor($size*2)!=$size*2))return null;
     if($value['placement']!=='source'&&!$point($value['targetPoint']??null))return null;
     if ($value['presetId'] === 'mania-irradiation-pulse'
-        && ($value['placement'] !== 'area' || !in_array($size,[4,4.0],true)
+        && ($value['placement'] !== 'area' || !in_array($size,[3,3.0],true)
         || ($value['followSource'] ?? false) === true || ($value['followAnchor'] ?? false) === true
         || array_key_exists('areaShape',$value) || $source['x'] != $value['targetPoint']['x'] || $source['y'] != $value['targetPoint']['y'])) return null;
     $thorn=$value['presetId']==='thorn-wall-growth';

@@ -269,18 +269,24 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
         if (($isGm && $sceneId !== onlineActiveSceneId($table)) || ($continuation !== null && ($cast['roll']['visibility'] ?? '') === 'gm')) {
             $effectRoll['visibility'] = 'gm'; $effectRoll['revealed'] = false;
         }
-        onlineAppendAbilityEffectRoll($records, $pending, $effectRoll);
         $amount = max(0, min(1000000000, $rolled['total']));
         if ($amount > 0) {
-            // The owner and visible target were checked above. No armor is used.
-            $adjustment = applyOnlineTokenResourceAdjustment($connection, $records, $pending, $sceneId, $target['id'], 'hp', $amount, $accountId, true, null, true);
+            $adjustment = onlineApplyMagicalHealing($connection, $records, $pending, $sceneId, $target, $amount, $accountId);
             $operation = ['kind' => 'resource-adjust', 'requestId' => $requestId, 'sceneId' => $sceneId, 'tokenId' => $target['id'], 'characterId' => $adjustment['characterId'] ?? '', 'resource' => 'hp', 'appliedDelta' => $adjustment['appliedDelta'], 'previous' => $adjustment['previous'], 'current' => $adjustment['current'], 'maximum' => $adjustment['maximum'], 'formula' => $rolled['formula'], 'rollTotal' => $rolled['total'], 'rollBreakdown' => $rolled['breakdown']];
             $result['appliedDelta'] = $adjustment['appliedDelta'];
+            $inverted = !empty($adjustment['healingInverted']);
+            if ($inverted) {
+                $result['healingInverted'] = true;
+                $targetPublic = onlineGmTokenVisibleToPlayers($connection, $records, $table, $target, $sceneId);
+                $effectRoll = onlineInvertedHealingRoll($effectRoll, $adjustment, $target, $sceneId, $source, $targetPublic);
+            }
             applyOnlineAttackConditions($connection, $records, $pending, [
                 'status' => 'applied', 'sceneId' => $sceneId, 'targetTokenId' => $target['id'], 'onHitConditions' => $ability['onHitConditions'] ?? [],
             ]);
-            onlineAppendPlayerAction($connection, $records, $pending, $identity, $sceneId, ['kind' => 'resource', 'characterName' => $source['name'] ?? 'Personnage', 'targetName' => $target['name'] ?? 'Cible', 'summary' => $ability['name'] . ' : ' . $adjustment['appliedDelta'] . ' PV rendus', 'operation' => $operation]);
+            $change = $inverted ? (-$adjustment['appliedDelta']) . ' PV perdus · soin inversé' : $adjustment['appliedDelta'] . ' PV rendus';
+            onlineAppendPlayerAction($connection, $records, $pending, $identity, $sceneId, ['kind' => 'resource', 'characterName' => $source['name'] ?? 'Personnage', 'targetName' => $target['name'] ?? 'Cible', 'summary' => $ability['name'] . ' : ' . $change, 'operation' => $operation]);
         }
+        onlineAppendAbilityEffectRoll($records, $pending, $effectRoll);
     }
     if ($plan !== null && !$visualD75) {
         // Keep cast then effect in history even though costs preceded effects.

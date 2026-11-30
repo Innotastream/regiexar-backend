@@ -10,6 +10,9 @@ function applicationEnabledPassives(array $source,array $state,string $kind):arr
 function applicationTraditionalHealingOnly(array $source, array $state = []): bool {
  return applicationEnabledPassives($source,$state,'traditional-healing-only') !== [];
 }
+function applicationMagicHealingDamages(array $source, array $state = []): bool {
+ return applicationEnabledPassives($source,$state,'magic-healing-damage') !== [];
+}
 function applicationStatRollOptions(array $source,string $statId,array $state=[]):array{return array_values(array_filter(applicationEnabledPassives($source,$state,'stat-roll-option'),static fn($p)=>$p['statId']===$statId));}
 function applicationResolvePassiveStatRoll(array $source,string $kind,string $statId,mixed $optionId,array $state=[]):?array {
  if($optionId===null||$optionId==='')return null;

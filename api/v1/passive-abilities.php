@@ -12,6 +12,7 @@ function applicationPassiveKinds():array {return [
  'infusion-efficiency'=>['name'=>'Efficacité des infusions','description'=>'Améliore le ratio des infusions déjà autorisées par les attaques et compétences.'],
  'infusion-forbidden'=>['name'=>'Infusion interdite','description'=>'Cette unité ne peut pas infuser de mana dans ses compétences ou attaques.'],
  'traditional-healing-only'=>['name'=>'Circuit magique détruit','description'=>'Seuls les soins traditionnels, comme le repos et les soins médicaux, restaurent ses PV.'],
+ 'magic-healing-damage'=>['name'=>'Soins magiques inversés','description'=>'Les soins magiques reçus deviennent des dégâts magiques.'],
  'opportunity-attack'=>['name'=>'Attaque d’opportunité','description'=>'En combat, avertit après qu’un ennemi quitte la portée d’une arme de mêlée. Le MJ choisit de résoudre ou de refuser la réaction ; aucune attaque automatique.'],
  'mental-control-resistance'=>['name'=>'Boss : résistance au contrôle mental','description'=>'Un contrôle mental réussi devient une simple influence de même durée. Le contrôleur du pion ne change pas.'],
  'ability-fatigue-surcharge'=>['name'=>'Fatigue supplémentaire des compétences','description'=>'L’activation d’une compétence coûte une fatigue supplémentaire. Les coûts indiqués comme déjà majorés ne sont pas augmentés une seconde fois.']];}
@@ -53,5 +54,55 @@ function applicationConfiguredPassiveAbilities(array $source):array {
  return applicationPassiveAbilities($values);
 }
 function applicationHasPassive(array $source,string $kind):bool {foreach(applicationConfiguredPassiveAbilities($source) as $p)if($p['enabled']&&$p['kind']===$kind)return true;return false;}
+
+function applicationLegacyMagicHealingClient(): bool
+{
+    return in_array(trim((string) ($_SERVER['HTTP_X_XAR_CLIENT_VERSION'] ?? '')), ['4.4.5', '4.4.6', '4.4.7'], true);
+}
+
+function applicationProjectLegacyMagicHealing(array $payload): array
+{
+    if (is_array($payload['passiveAbilities'] ?? null)) {
+        $payload['passiveAbilities'] = array_values(array_filter($payload['passiveAbilities'],
+            static fn ($passive): bool => ($passive['kind'] ?? null) !== 'magic-healing-damage'));
+    }
+    foreach (['state', 'payload', 'character', 'token', 'scene', 'mapProjection', 'map', 'combat'] as $key) {
+        if (is_array($payload[$key] ?? null)) $payload[$key] = applicationProjectLegacyMagicHealing($payload[$key]);
+    }
+    foreach (['domains', 'history', 'characters', 'myCharacters', 'scenes', 'tokens', 'tokenLibrary', 'linkedTokens'] as $key) {
+        if (!is_array($payload[$key] ?? null)) continue;
+        foreach ($payload[$key] as $index => $entry) {
+            if (is_array($entry)) $payload[$key][$index] = applicationProjectLegacyMagicHealing($entry);
+        }
+    }
+    return $payload;
+}
+
+function applicationPreserveLegacyMagicHealingPassives(array $incoming, array $previous): array
+{
+    if (!is_array($previous['passiveAbilities'] ?? null)) return $incoming;
+    $preserved = array_filter($previous['passiveAbilities'] ?? [],
+        static fn ($passive): bool => ($passive['kind'] ?? null) === 'magic-healing-damage');
+    if ($preserved === []) return $incoming;
+    $sent = $incoming['passiveAbilities'] ?? [];
+    if (!is_array($sent) || !array_is_list($sent)) return $incoming;
+    $ids = array_fill_keys(array_column($preserved, 'id'), true);
+    $sent = array_values(array_filter($sent, static fn ($passive): bool => !is_string($passive['id'] ?? null) || !isset($ids[$passive['id']])));
+    $incoming['passiveAbilities'] = [...$sent, ...array_values($preserved)];
+    return $incoming;
+}
+
+function applicationPreserveLegacyMagicHealingTokens(array $incoming, array $previous, string $key): array
+{
+    if (!is_array($incoming[$key] ?? null) || !is_array($previous[$key] ?? null)) return $incoming;
+    $tokens = array_column($previous[$key], null, 'id');
+    foreach ($incoming[$key] as $index => $token) {
+        if (is_array($token) && is_string($token['id'] ?? null) && isset($tokens[$token['id']])) {
+            $incoming[$key][$index] = applicationPreserveLegacyMagicHealingPassives($token, $tokens[$token['id']]);
+        }
+    }
+    return $incoming;
+}
+
 function applicationMovementAvoidsOpportunity(array $executions,string $scene,string $token):bool {foreach($executions as $e){$step=$e['workflow']['steps'][$e['currentStepIndex']??-1]??[];if(($e['status']??'')==='active'&&($e['sceneId']??'')===$scene&&($e['sourceTokenId']??'')===$token&&($step['type']??'')==='movement'&&($step['avoidsOpportunity']??false)===true)return true;}return false;}
 require_once __DIR__.'/opportunity-attacks.php';

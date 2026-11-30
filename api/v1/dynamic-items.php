@@ -499,13 +499,18 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
             }
             if ($template['kind'] !== 'potion') itemFailure('Cet objet n’est pas une potion.');
             $resources = $recipient['resources'] ?? [];
+            $protectedRecipient = $recipientToken ?? $recipient;
+            $negativeImmune = applicationHasAllHarmImmunity($protectedRecipient, $state, $state['activeSceneId']);
             foreach (['hp', 'mana'] as $resource) {
                 if ($resource === 'hp' && $template['potion']['hp'] > 0 && applicationTraditionalHealingOnly($recipient, $state)) continue;
-                if ($resource === 'hp' && $template['potion']['hp'] < 0
-                    && applicationHasAllHarmImmunity($recipientToken ?? $recipient, $state, $state['activeSceneId'])) continue;
+                if ($template['potion'][$resource] < 0 && ($resource === 'mana' ? $negativeImmune
+                    : applicationHasMixtureDamageImmunity($protectedRecipient, $state, $state['activeSceneId']))) continue;
                 $resources[$resource] = max($resource === 'hp' ? -1000000000 : 0, min($resources[$resource === 'hp' ? 'maxHp' : 'maxMana'] ?? 0, ($resources[$resource] ?? 0) + $template['potion'][$resource]*($itemEnhancement['multipliers']['healing']??1)));
             }
-            $fatigue = $recipient['fatigue'] ?? []; $fatigue['current'] = max(0, min($fatigue['max'] ?? 150, ($fatigue['current'] ?? 0) + $template['potion']['fatigue']*($template['potion']['fatigue']<0?($itemEnhancement['multipliers']['healing']??1):1)));
+            $fatigue = $recipient['fatigue'] ?? [];
+            $fatigueDelta = $template['potion']['fatigue'];
+            if ($negativeImmune && $fatigueDelta > 0) $fatigueDelta = 0;
+            $fatigue['current'] = max(0, min($fatigue['max'] ?? 150, ($fatigue['current'] ?? 0) + $fatigueDelta*($fatigueDelta<0?($itemEnhancement['multipliers']['healing']??1):1)));
             $patch = ['id' => $recipient['id'], 'resources' => $resources, 'fatigue' => $fatigue];
             applicationConsumeItemUseEnhancement($state,$itemEnhancement);
             if(!emptyPotionVessel($item,$template))$item['location'] = ['kind' => 'consumed', 'characterId' => $source['id']];

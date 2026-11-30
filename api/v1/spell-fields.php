@@ -140,7 +140,7 @@ function applicationAdvanceMixtureField(array $field, array $state, array $previ
   if (isset($seen[$unitId])) continue;
   $unit = $entry['unit'];
   if ($heals && applicationTraditionalHealingOnly($unit, $state)) continue;
-  if (!$heals || $unit['resources']['hp'] < ($unit['resources']['maxHp'] ?? 0)) {
+  if (!$heals || $unit['resources']['hp'] < ($unit['resources']['maxHp'] ?? 0) || applicationMagicHealingDamages($unit, $state)) {
    $effects[] = ['type'=>$heals?'restoration.heal':'alchemical-fire.damage','sceneId'=>$sceneId,'targetTokenId'=>$entry['token']['id']];
   }
  }
