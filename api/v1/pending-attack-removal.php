@@ -24,7 +24,7 @@ function applicationCancelAttacksForDeletedTokens(PDO $connection, array $change
 
     $records = applicationDomainRecords($connection, ['activity']);
     $stored = applicationDomainPayload($records, 'activity');
-    $activity = $changes[$activityIndex]['payload'] ?? $stored;
+    $activity = $activityIndex === null ? $stored : ($changes[$activityIndex]['payload'] ?? $stored);
     $reconciled = applicationCancelPendingAttacksForRemovedTokens(
         $activity, $removed, (int) floor(microtime(true) * 1000), $stored, $removedScenes, $arrivals
     );
