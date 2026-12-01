@@ -1,12 +1,13 @@
 {
   "schemaVersion": 1,
-  "backendVersion": "0.19.32",
-  "announcedApplicationVersion": "4.4.8",
+  "backendVersion": "0.19.33",
+  "announcedApplicationVersion": "4.4.9",
   "allowedApplicationVersions": [
     "4.4.5",
     "4.4.6",
     "4.4.7",
-    "4.4.8"
+    "4.4.8",
+    "4.4.9"
   ],
   "apiVersion": "v1",
   "publicOrigin": "https://regie-xar-tsaroth.fr",

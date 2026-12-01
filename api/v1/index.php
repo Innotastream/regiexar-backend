@@ -3,11 +3,11 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.32';
-const XAR_BACKEND_BUILD = 'client-4-4-8-mixture-roulette-combat-20261130-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.4.8';
+const XAR_BACKEND_VERSION = '0.19.33';
+const XAR_BACKEND_BUILD = 'client-4-4-9-belier-defenses-20261201-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.4.9';
 // Les versions déjà autorisées restent accessibles pendant la distribution sur le Store.
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6', '4.4.7', '4.4.8'];
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9'];
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 29;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;

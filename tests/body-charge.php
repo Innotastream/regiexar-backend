@@ -82,4 +82,110 @@ foreach ([false,true] as $gm) foreach ([false,true] as $open) {
     specialCheck($r->status===200&&!empty($r->body['execution']['stepStates']['charge-movement']['attackPlan']),
         'MJ approval keeps the physically clear approach accepted: '.json_encode($r->body));
 }
+
+function requireGmIdentity(PDO $connection): array {
+    return ['id'=>'account-gm','display_name'=>'MJ test','effective_mode'=>'gm','permanent_role'=>'gm'];
+}
+
+function patchBodyChargeDomains(MemoryConnection $db, array $changes): TestResponse {
+    $GLOBALS['testBody'] = ['stateSchemaVersion'=>XAR_SESSION_SCHEMA_VERSION,
+        'domainSchemaVersion'=>XAR_DOMAIN_SCHEMA_VERSION,'changes'=>$changes];
+    try { patchApplicationDomains($db); }
+    catch (TestResponse $response) { return $response; }
+}
+
+$sourceKey = 'token:scene-one:token-player';
+$db = bodyChargeFixture();
+$characterKey = 'character:' . CONTACT_CHARACTER;
+$character = $db->payload($characterKey);
+$character['specialSuccessStock'] = 1;
+$db->put($characterKey, $character);
+$plan = bodyPlan($db);
+$first = $plan[0];
+$prepared = bodyCommand($db, 'prepare-target', ['targetTokenId'=>$first['tokenId']]);
+specialCheck($prepared->status===200, 'Prepare a charge strike before source deletion');
+$hitArgs = ['requestId'=>'body-removal-hit-'.randomToken(20),'sceneId'=>'scene-one',
+    'sourceTokenId'=>'token-player','targetTokenId'=>$first['tokenId'],'attackKind'=>'weapon',
+    'attackId'=>$first['attackId'],'statId'=>$first['statId'],'opposed'=>$first['opposed'],'useJoker'=>true,
+    'complexExecutionId'=>$prepared->body['execution']['id']];
+$hit = runCommand($db, 'token.attack', $hitArgs);
+specialCheck($hit->status===200, 'The first charge strike is recorded');
+if (($hit->body['attack']['status'] ?? '') === 'pending') {
+    $hit = runCommand($db, 'token.attack.resolve', ['attackId'=>$hit->body['attack']['id'],
+        'decision'=>'approve','confirmed'=>true], true, 'account-gm');
+    specialCheck($hit->status===200, 'MJ confirms the first charge strike');
+}
+$confirmed = bodyCommand($db, 'confirm-attack', ['attackRequestId'=>$hitArgs['requestId']]);
+specialCheck($confirmed->status===200, 'The first charge stride reaches its next step');
+$firstTargetKey = 'token:scene-one:' . $first['tokenId'];
+$targetHp = $db->payload($firstTargetKey)['hp'];
+specialCheck($targetHp<1000, 'Damage is paid before the charge source disappears');
+$prepared = bodyCommand($db, 'prepare-target', ['targetTokenId'=>$plan[1]['tokenId']]);
+specialCheck($prepared->status===200, 'The charge is still active with a second prepared strike');
+$execution = $prepared->body['execution'];
+$source = $db->payload($sourceKey);
+$initiative = $db->payload('initiative:scene-one');
+$activity = $db->payload('activity');
+$delete = ['key'=>$sourceKey,'operation'=>'delete','expectedRevision'=>$db->domains[$sourceKey]['revision']];
+$staleDeletion = patchBodyChargeDomains($db, [[...$delete,'expectedRevision'=>$delete['expectedRevision']+1]]);
+specialCheck($staleDeletion->status===409 && $db->payload('activity')===$activity,
+    'A stale source deletion leaves the active charge untouched');
+$result = patchBodyChargeDomains($db, [$delete]);
+$after = $db->payload('activity');
+$cancelled = $after['abilityExecutions'][0];
+specialCheck($result->status===200 && $db->payload($sourceKey)===[]
+    && in_array('activity', array_column($result->body['domains'], 'key'), true)
+    && $cancelled['status']==='cancelled' && $cancelled['revision']===$execution['revision']+1
+    && $cancelled['cancelledBy']==='system', 'Deleting the source cancels the exact charge in the same commit');
+specialCheck($db->payload($characterKey)['fatigue']['current']===10 && $db->payload($firstTargetKey)['hp']===$targetHp
+    && $after['attackReceipts']===$activity['attackReceipts'] && $after['rolls']===$activity['rolls'],
+    'Deletion preserves the charge cost, applied damage, rolls and settled receipts');
+$replayed = runCommand($db, 'token.attack', $hitArgs);
+specialCheck($replayed->status===200 && !empty($replayed->body['deduplicated'])
+    && $db->payload($firstTargetKey)['hp']===$targetHp, 'Replaying a settled strike after source deletion adds no damage');
+$result = patchBodyChargeDomains($db, [['key'=>$sourceKey,'operation'=>'upsert','expectedRevision'=>0,'payload'=>$source]]);
+specialCheck($result->status===200 && $db->payload($sourceKey)!==[], 'Restore a token with the same physical ID for the movement checks');
+$db->put('initiative:scene-one', $initiative);
+$move = ['sceneId'=>'scene-one','layerId'=>'ground','tokenId'=>'token-player','x'=>$source['x'],'y'=>62];
+$playerMove = runCommand($db, 'token.move', $move);
+$gmMove = runCommand($db, 'token.move', [...$move,'x'=>$source['x']+8], true, 'account-gm');
+specialCheck($playerMove->status===200 && !empty($playerMove->body['positionChanged'])
+    && $gmMove->status===200 && !empty($gmMove->body['positionChanged']), 'Player Y movement and MJ X movement are released for the restored ID');
+
+$db = bodyChargeFixture();
+bodyPlan($db);
+$execution = $db->payload('activity')['abilityExecutions'][0];
+$source = $db->payload($sourceKey);
+$lockedMove = runCommand($db, 'token.move', ['sceneId'=>'scene-one','layerId'=>'ground','tokenId'=>'token-player',
+    'x'=>$source['x'],'y'=>62]);
+specialCheck($lockedMove->status===409 && ($lockedMove->body['code'] ?? '')==='ability_movement_locked'
+    && $db->payload('activity')['abilityExecutions'][0]===$execution, 'An attempted ordinary move keeps the active charge and its lock');
+$changedSource = patchBodyChargeDomains($db, [['key'=>$sourceKey,'operation'=>'upsert',
+    'expectedRevision'=>$db->domains[$sourceKey]['revision'],'payload'=>[...$source,'name'=>'Même pion']]]);
+specialCheck($changedSource->status===200 && $db->payload('activity')['abilityExecutions'][0]===$execution,
+    'An ordinary update of the exact source does not cancel its charge');
+$arrival = patchBodyChargeDomains($db, [
+    ['key'=>$sourceKey,'operation'=>'delete','expectedRevision'=>$db->domains[$sourceKey]['revision']],
+    ['key'=>'token:scene-two:token-player','operation'=>'upsert','expectedRevision'=>0,'payload'=>$source],
+]);
+specialCheck($arrival->status===200 && $db->payload('token:scene-two:token-player')!==[]
+    && $db->payload('activity')['abilityExecutions'][0]===$execution,
+    'A same-ID arrival accompanying the deletion is treated as a transfer');
+$switchScene = patchBodyChargeDomains($db, [['key'=>'table','operation'=>'upsert',
+    'expectedRevision'=>$db->domains['table']['revision'],
+    'payload'=>[...$db->payload('table'),'activeSceneId'=>'scene-two']]]);
+specialCheck($switchScene->status===200 && $db->payload('activity')['abilityExecutions'][0]===$execution,
+    'Switching the active scene does not cancel the stored charge');
+$sceneKey = 'scene:scene-one';
+$indexKey = 'token-index:scene-one';
+$sceneDeletion = patchBodyChargeDomains($db, [
+    ['key'=>$sceneKey,'operation'=>'delete','expectedRevision'=>$db->domains[$sceneKey]['revision']],
+    ['key'=>$indexKey,'operation'=>'delete','expectedRevision'=>$db->domains[$indexKey]['revision']],
+    ['key'=>'scene-index','operation'=>'upsert','expectedRevision'=>$db->domains['scene-index']['revision'],
+        'payload'=>['order'=>['scene-two']]],
+]);
+$cancelled = $db->payload('activity')['abilityExecutions'][0];
+specialCheck($sceneDeletion->status===200 && $db->payload($sceneKey)===[] && $cancelled['status']==='cancelled'
+    && $cancelled['revision']===$execution['revision']+1, 'Deleting the original scene closes its charge even when the source has arrived elsewhere: '
+    . json_encode($sceneDeletion->body));
 echo json_encode(['ok'=>true,'checks'=>$specialChecks,'productionAccess'=>false],JSON_THROW_ON_ERROR).PHP_EOL;

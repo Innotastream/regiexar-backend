@@ -213,6 +213,18 @@ function applicationCancelPendingAttacksForRemovedTokens(
 {
     if ($removed === [] && $removedScenes === []) return $activity;
     $stored ??= $activity;
+    foreach ($activity['abilityExecutions'] ?? [] as $index => $execution) {
+        if (($execution['status'] ?? '') !== 'active' || !applicationIsBodyCharge($execution)) continue;
+        $sceneId = $execution['sceneId'];
+        $sourceId = $execution['sourceTokenId'];
+        $sourceDeleted = isset($removed[$sceneId][$sourceId]) && !isset($arrivals[$sourceId]);
+        if (!$sourceDeleted && !isset($removedScenes[$sceneId])) continue;
+        $activity['abilityExecutions'][$index] = applyApplicationComplexAbilityCommand(
+            $execution,
+            ['action' => 'cancel', 'expectedRevision' => $execution['revision']],
+            ['actor' => ['id' => 'system', 'role' => 'gm', 'name' => 'Système'], 'now' => $now]
+        );
+    }
     foreach (['damageOverTime', 'pendingDotResolutions'] as $field) {
         if (!is_array($activity[$field] ?? null)) continue;
         $activity[$field] = array_values(array_filter($activity[$field], static function (mixed $effect) use ($removed, $removedScenes, $arrivals): bool {
