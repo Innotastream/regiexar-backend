@@ -17,27 +17,42 @@ function onlineStatCheckScope(PDO $connection,array &$records,array &$pending,ar
     $sceneId=$check['sceneId'];$accountId=(string)$identity['id'];
     if(!$isGm&&$sceneId!==onlineActiveSceneId($table))rejectOnlineCommand($connection,409,'La scène du duel a changé.','stat_check_scene_changed');
     if(($table['tacticalSync']['paused']??false)&&!($isGm&&$action==='cancel'))rejectOnlineCommand($connection,423,'La table est verrouillée.','table_locked');
-    $map=applicationDomainPayload($records,'map:'.$sceneId);
-    $source=$pending[onlineTokenDomainKey($sceneId,$check['sourceTokenId'])]['payload']??applicationDomainPayload($records,onlineTokenDomainKey($sceneId,$check['sourceTokenId']));
-    $target=$pending[onlineTokenDomainKey($sceneId,$check['targetTokenId'])]['payload']??applicationDomainPayload($records,onlineTokenDomainKey($sceneId,$check['targetTokenId']));
+    $mapKey='map:'.$sceneId;
+    $indexKey='token-index:'.$sceneId;
+    $sourceKey=onlineTokenDomainKey($sceneId,$check['sourceTokenId']);
+    $targetKey=onlineTokenDomainKey($sceneId,$check['targetTokenId']);
+    $keys=[$mapKey,$indexKey,$sourceKey,$targetKey];
+    if($action==='defend')$keys[]='initiative:'.$sceneId;
+    $records=array_replace($records,applicationDomainRecords($connection,array_values(array_filter($keys))));
+    $map=onlineLightPendingDomainPayload($records,$pending,$mapKey);
+    $source=onlineLightPendingDomainPayload($records,$pending,$sourceKey);
+    $target=onlineLightPendingDomainPayload($records,$pending,$targetKey);
     $sourceOwned=$source!==[]&&onlineTokenControllerIdFromRecords($connection,$records,$source)===$accountId;
     $targetOwned=$target!==[]&&onlineTokenControllerIdFromRecords($connection,$records,$target)===$accountId;
     if($isGm&&$action==='cancel')return compact('source','target','map','sourceOwned','targetOwned');
-    foreach([[$source,$check['sourceUnitKey']],[$target,$check['targetUnitKey']]] as [$token,$key]){
-        if($token===[]||onlineStatCheckUnitKey($token)!==$key||applicationIsNonCombatant($token)
-            ||onlineTokenLayerId($token,$map)!==$check['layerId']||!onlineTokenOnActiveLayer($token,$map)
-            ||(!$isGm&&(($token['hidden']??false)||!onlineAttackTargetVisible($connection,$records,$map,$token,$accountId,$sceneId))))
-            rejectOnlineCommand($connection,409,'Une unité du duel a changé ou n’est plus visible.','stat_check_unit_changed');
-        $owner=applicationAbilityCastingOwner($token);
-        $sheet=$owner['characterId']!==''?applicationDomainPayload($records,'character:'.$owner['characterId']):[];
-        $rules=$sheet!==[]?synchronizeOnlineCharacterToken($token,$sheet):$token;
-        $rules['controllerPlayerId']=onlineTokenControllerIdFromRecords($connection,$records,$token);
-        if(applicationAbilitySourceDefeated($rules))rejectOnlineCommand($connection,409,'Une unité du duel est KO ou morte.','stat_check_unit_defeated');
-    }
     $allowed=match($action){
         'choose-opposition'=>$isGm||$sourceOwned,'defend'=>$isGm||$targetOwned,
         'validate','cancel'=>$isGm,default=>false};
     if(!$allowed)rejectOnlineCommand($connection,403,'Cette étape appartient à un autre participant.','stat_check_actor_forbidden');
+    $order=onlineLightPendingDomainPayload($records,$pending,$indexKey)['order']??null;
+    $visible=null;
+    foreach([[$source,$check['sourceTokenId'],$check['sourceUnitKey']],[$target,$check['targetTokenId'],$check['targetUnitKey']]] as [$token,$id,$key]){
+        $changed=$map===[]||($token['id']??null)!==$id||is_array($order)&&!in_array($id,$order,true)
+            ||onlineStatCheckUnitKey($token)!==$key||applicationIsNonCombatant($token)
+            ||onlineTokenLayerId($token,$map)!==$check['layerId']||!onlineTokenOnActiveLayer($token,$map);
+        if(!$changed&&!$isGm){
+            $visible??=onlineMapDirectAttackVisibility($connection,$records,$map,$accountId,$sceneId,
+                onlineSceneTokensForLights($connection,$records,$pending,$sceneId));
+            $changed=!$visible($token);
+        }
+        if($changed)
+            rejectOnlineCommand($connection,409,'Une unité du duel a changé ou n’est plus visible.','stat_check_unit_changed');
+        $owner=applicationAbilityCastingOwner($token);
+        $sheet=$owner['characterId']!==''?onlineLightPendingDomainPayload($records,$pending,'character:'.$owner['characterId']):[];
+        $rules=$sheet!==[]?synchronizeOnlineCharacterToken($token,$sheet):$token;
+        $rules['controllerPlayerId']=onlineTokenControllerIdFromRecords($connection,$records,$token);
+        if(applicationAbilitySourceDefeated($rules))rejectOnlineCommand($connection,409,'Une unité du duel est KO ou morte.','stat_check_unit_defeated');
+    }
     return compact('source','target','map','sourceOwned','targetOwned');
 }
 function onlineRespondStatCheck(PDO $connection,array &$records,array &$pending,array $table,array $identity,array $arguments,bool $isGm): array {
@@ -61,12 +76,12 @@ function onlineRespondStatCheck(PDO $connection,array &$records,array &$pending,
     if($action==='defend'){
         if($check['status']!=='awaiting-opposition')rejectOnlineCommand($connection,409,'Aucune opposition n’est attendue.','stat_check_stage_changed');
         $target=$scope['target'];$owner=applicationAbilityCastingOwner($target);
-        $character=$owner['characterId']!==''?applicationDomainPayload($records,'character:'.$owner['characterId']):[];
+        $character=$owner['characterId']!==''?onlineLightPendingDomainPayload($records,$pending,'character:'.$owner['characterId']):[];
         $rules=$character!==[]?synchronizeOnlineCharacterToken($target,$character):$target;
         $rules['controllerPlayerId']=onlineTokenControllerIdFromRecords($connection,$records,$target);
         $ability=['id'=>'duel-'.$check['id'],'name'=>$check['abilityName'],'effect'=>'movement',
             'castingStatId'=>$check['definition']['defenseStatId'],'manaCost'=>0,'fatigueCost'=>0,'hpCost'=>0,'cooldownRounds'=>0];
-        $plan=onlinePrepareAbilityCasting($connection,$ability,$rules,$check['sceneId'],applicationDomainPayload($records,'initiative:'.$check['sceneId']),$context['activity']);
+        $plan=onlinePrepareAbilityCasting($connection,$ability,$rules,$check['sceneId'],onlineLightPendingDomainPayload($records,$pending,'initiative:'.$check['sceneId']),$context['activity']);
         if(applicationRequestsSpecialSuccess($arguments))onlineConsumeSpecialSuccess($connection,$records,$pending,$target,$check['sceneId']);
         $cast=onlineAbilityCastingRoll($plan,$rules,$identity,$arguments,$check['layerId'],$character,
             $isGm&&onlineGmTokenVisibleToPlayers($connection,$records,$table,$target,$check['sceneId']),$target['id']);

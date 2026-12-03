@@ -59,4 +59,74 @@ $normal=normalizeApplicationAbilityCompletionCue(null);
 checkDuel(applicationAbilityCompletionCueFor(['name'=>'Sans image'])===$normal,'Aucun artwork générique fabriqué');
 $previous=['statChecks'=>[$chosen]];$incoming=preserveApplicationPendingAbilityValidation(['statChecks'=>[]],$previous);
 checkDuel($incoming['statChecks']===[$chosen],'Ancien instantané sans autorité de suppression');
-echo json_encode(['checks'=>$checks,'status'=>'ok','scope'=>'PHP stat-check primitives and icon contracts; no real data'])."\n";
+
+define('XAR_TACTICAL_FIXTURE_ONLY',true);
+require __DIR__.'/tactical-lifecycle.php';
+
+$db = fixture();
+$inho = $db->payload('character:character-player');
+$inho['name'] = 'Inho';
+$inho['resources'] = ['hp'=>70,'maxHp'=>70,'mana'=>10,'maxMana'=>10];
+$inho['stats']['spiritSocial'] = 80;
+$inho['specialSuccessStock'] = 1;
+$inho['abilities'] = [[...$ability,'id'=>'ability-6136fa6c-d93d-49ba-a396-2c374b535306','name'=>'Paroles Hypnotiques','image'=>null]];
+$db->put('character:character-player',$inho);
+$mania = ['id'=>'character-mania','ownerPlayerId'=>'account-mania','name'=>'Mania','resources'=>['hp'=>91,'maxHp'=>91,'mana'=>0,'maxMana'=>0],
+    'stats'=>['spiritSocial'=>70],'specialSuccessStock'=>1];
+$db->put('character:character-mania',$mania);
+$db->put('token:scene-one:token-player',[...$db->payload('token:scene-one:token-player'),'x'=>20,'y'=>50,'layerId'=>'ground']);
+$db->put('token:scene-one:token-monster',[...$db->payload('token:scene-one:token-monster'),'characterId'=>$mania['id'],
+    'name'=>'Mania','controllerPlayerId'=>'stale-controller','x'=>40,'y'=>50,'layerId'=>'ground']);
+$db->put('initiative:scene-one',['active'=>false,'round'=>1]);
+$map = ['activeLayerId'=>'ground','gridSize'=>50,'naturalWidth'=>1000,'naturalHeight'=>1000];
+$db->put('map:scene-one',$map);
+
+$castRequest = ['requestId'=>'hypnotic-choice-cast-001','sceneId'=>'scene-one','layerId'=>'ground',
+    'sourceTokenId'=>'token-player','targetTokenId'=>'token-monster','abilityId'=>$inho['abilities'][0]['id'],'useJoker'=>true];
+$launch = runCommand($db,'ability.use',$castRequest);
+checkDuel($launch->status===200&&($launch->body['check']['status']??'')==='choosing-opposition'
+    && ($launch->body['check']['targetName']??'')==='Mania','Le lancement réel de Paroles Hypnotiques ouvre le duel : '.json_encode($launch->body));
+$checkId = $launch->body['check']['id'];
+$beforeChoice = array_map(static fn(array $record): array=>$record['payload'],$db->domains);
+$choice = ['requestId'=>'hypnotic-choice-step-001','checkId'=>$checkId,'expectedRevision'=>1,'action'=>'choose-opposition','opposed'=>true];
+$chosen = runCommand($db,'ability.check.respond',$choice,true,'account-gm');
+checkDuel($chosen->status===200&&($chosen->body['check']['status']??'')==='awaiting-opposition',
+    'Le MJ peut ouvrir l’opposition avec les domaines de la requête réelle : '.json_encode($chosen->body));
+$repeat = runCommand($db,'ability.check.respond',$choice,true,'account-gm');
+checkDuel($repeat->status===200&&($repeat->body['deduplicated']??false)===true,
+    'Le reçu persiste et le MJ peut rejouer la même décision.');
+$defense = ['requestId'=>'hypnotic-defense-step-001','checkId'=>$checkId,'expectedRevision'=>2,'action'=>'defend','useJoker'=>true];
+$beforeDefense = $db->domains;
+$wrongPlayer = runCommand($db,'ability.check.respond',$defense,false,'account-player');
+$wrongRevision = runCommand($db,'ability.check.respond',[...$defense,'expectedRevision'=>1],false,'account-mania');
+checkDuel($wrongPlayer->status===403&&($wrongPlayer->body['code']??'')==='stat_check_actor_forbidden'
+    && $wrongRevision->status===409&&($wrongRevision->body['code']??'')==='stat_check_revision_changed'
+    && $db->domains===$beforeDefense,'Le défenseur courant et la révision sont vérifiés avant tout jet ou dépense.');
+$resolved = runCommand($db,'ability.check.respond',$defense,false,'account-mania');
+$duel = $resolved->body['check']??[];
+checkDuel($resolved->status===200&&($duel['status']??'')==='completed'&&count($resolved->body['rolls']??[])===1
+    && $db->payload('character:character-mania')['specialSuccessStock']===0
+    && $db->payload('character:character-mania')['resources']===$mania['resources'],
+    'Mania peut défendre depuis son compte courant, sans altération de ses ressources hors Joker.');
+checkDuel(!array_intersect_key($duel,array_fill_keys(['sourceUnitKey','targetUnitKey','definition','hp','maxHp'],true))
+    && !array_intersect_key($duel['sourceRoll']['outcome'],array_fill_keys(['baseThreshold','threshold'],true)),
+    'La réponse ne divulgue ni les clés internes, ni les PV, ni le seuil adverse.');
+
+$mist = new MemoryConnection($beforeChoice);
+$mist->put('map:scene-one',[...$map,'vision'=>['version'=>1,'enabled'=>true,'distance'=>8,'shared'=>false,'isolatedPlayerIds'=>[]],
+    'visionZones'=>[applicationCreateVisionZone(['id'=>'hypnotic-mist','sceneId'=>'scene-one','layerId'=>'ground',
+        'sourceTokenId'=>'token-player','targetPoint'=>['x'=>50,'y'=>50]])]]);
+$mistSnapshot = $mist->domains;
+$nowHidden = runCommand($mist,'ability.check.respond',$choice,false,'account-player');
+checkDuel($nowHidden->status===409&&($nowHidden->body['code']??'')==='stat_check_unit_changed'&&$mist->domains===$mistSnapshot,
+    'Un participant réduit à une silhouette refuse une décision Joueur sans muter le duel.');
+
+$replaced = new MemoryConnection($beforeChoice);
+$replaced->put('token:scene-one:token-monster',[...$replaced->payload('token:scene-one:token-monster'),'followCharacter'=>false]);
+$unitChanged = runCommand($replaced,'ability.check.respond',$choice,true,'account-gm');
+checkDuel($unitChanged->status===409&&($unitChanged->body['code']??'')==='stat_check_unit_changed',
+    'Une unité remplacée sous le même pion exige toujours une nouvelle tentative, y compris pour le MJ.');
+unset($replaced->domains['token:scene-one:token-monster']);
+$cancelled = runCommand($replaced,'ability.check.respond',[...$choice,'action'=>'cancel'],true,'account-gm');
+checkDuel($cancelled->status===200&&($cancelled->body['check']['status']??'')==='cancelled','Le MJ peut annuler le duel si la cible a disparu.');
+echo json_encode(['checks'=>$checks,'status'=>'ok','scope'=>'PHP stat-check primitives, command routing and icon contracts; no real data'])."\n";

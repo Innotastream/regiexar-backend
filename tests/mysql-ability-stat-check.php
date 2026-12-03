@@ -14,7 +14,7 @@ function duelDb(?string $schema=null):PDO{
 function duelAssert(bool $condition,string $label):void{if(!$condition)throw new RuntimeException($label);echo "PASS ".$label."\n";}
 function duelCommand(PDO $db,array $actor,array $args):array{
     $db->beginTransaction();
-    try{$clock=domainClockRecord($db,true);$records=applicationDomainRecords($db);$pending=[];$table=applicationDomainPayload($records,'table');
+    try{$clock=domainClockRecord($db,true);$records=applicationDomainRecords($db,['table']);$pending=[];$table=applicationDomainPayload($records,'table');
         $result=($args['action']??'')==='cast'?onlineUseAbility($db,$records,$pending,$table,$actor,$args,$actor['effective_mode']==='gm')
             :onlineRespondStatCheck($db,$records,$pending,$table,$actor,$args,$actor['effective_mode']==='gm');
         if($pending!==[])persistDomainChangesInTransaction($db,$actor,$clock,array_values($pending));$db->commit();return $result;
