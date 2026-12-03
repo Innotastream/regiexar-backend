@@ -278,7 +278,7 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
     if(($state['tacticalSync']['paused']??false) && $actor['role']!=='gm') dsError('La table est verrouillée.',423);
     if(!empty($args['sceneId']) && $args['sceneId']!==$state['activeSceneId']) dsError('La scène a changé.');
     $sceneId=$state['activeSceneId']; $id=$context['id']; $now=$context['now'];
-    $maintainsDeviceItems=!in_array($command,['device.mana.set','structure.web.place','varska.drow-coat'],true);
+    $maintainsDeviceItems=!in_array($command,['device.mana.set','device.move','structure.web.place','varska.drow-coat'],true);
     if($maintainsDeviceItems)ensureDeviceItems($state,$id);
     if($command==='structure.web.place'){
         if($actor['role']!=='gm')dsError('Seul le MJ peut poser une toile depuis les obstacles.',403);
@@ -432,6 +432,43 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         $device=&$store['devices'][dsDevice($store,$args['deviceId']??'',false)];
         if(!is_int($args['expectedRevision']??null)||$args['expectedRevision']!==$device['revision'])dsError('Ce dispositif a changé. Actualisez ses actions.');
         $device['size']=normalizeItemSize($args['size']??null);$device['revision']++;$result=['deviceId'=>$device['id'],'size'=>$device['size']];
+    } elseif($command==='device.move') {
+        if($actor['role']!=='gm')dsError('Seul le MJ peut déplacer un dispositif posé.',403);
+        $deviceId=$args['deviceId']??null;
+        if(!is_string($deviceId)||$deviceId==='')dsError('Référence de dispositif invalide.',400);
+        $device=&$store['devices'][dsDevice($store,$deviceId,false)];
+        $kind=$device['definition']['kind'];
+        $layer=$args['layerId']??null;
+        $placed=physicalDevice($device)||$kind==='explosive'||$kind==='dome'&&($device['mode']??'')==='placed';
+        if(!$placed||$device['status']!=='active'||!empty($device['controlOnly'])||($args['sceneId']??null)!==$device['sceneId']
+            ||$layer!==($device['layerId']??'ground')||$layer!==($state['map']['activeLayerId']??'ground')){
+            dsError('Ce dispositif n’est plus posé sur ce niveau.');
+        }
+        if(!is_int($args['expectedRevision']??null)||$args['expectedRevision']!==$device['revision'])dsError('Ce dispositif a changé. Actualisez ses actions.');
+        $x=$args['x']??null;$y=$args['y']??null;
+        if(!dsNumber($x)||!dsNumber($y)||$x<0||$x>100||$y<0||$y>100)dsError('Choisissez une position valide sur la carte.',400);
+        if($kind==='beam'&&isset($device['mark']['x'],$device['mark']['y'])&&$device['mark']['x']==$x&&$device['mark']['y']==$y){
+            dsError('Placez ce rayon à un point distinct de sa marque.',400);
+        }
+        $itemIndex=dsIndex($state['items']['instances']??[],$device['itemId']??'');
+        $location=$state['items']['instances'][$itemIndex]['location']??null;
+        $ground=($location['kind']??'')==='ground';
+        if($itemIndex>=0){
+            $sameGround=$ground&&($location['sceneId']??null)===$device['sceneId']&&($location['layerId']??null)===$layer;
+            $consumedBomb=$kind==='explosive'&&($location['kind']??'')==='consumed';
+            if(!$sameGround&&!$consumedBomb)dsError('L’exemplaire de ce dispositif a changé de place.');
+        }
+        $moved=$device['x']!=$x||$device['y']!=$y;
+        if($moved){
+            $device['x']=$x;$device['y']=$y;$device['revision']++;
+            if($ground){
+                $state['items']['instances'][$itemIndex]['location']['x']=$x;
+                $state['items']['instances'][$itemIndex]['location']['y']=$y;
+                $state['items']['instances'][$itemIndex]['revision']++;
+            }
+        }
+        $result=['deviceId'=>$deviceId,'moved'=>$moved];
+        unset($device);
     } elseif($command==='device.remove-token'||$command==='device.pack'&&($args['returnToCreator']??false)===true) {
         if($actor['role']!=='gm')dsError('Seul le MJ peut retirer un pion de dispositif ou le rendre à distance.',403);
         $device=&$store['devices'][dsDevice($store,$args['deviceId']??'',false)];

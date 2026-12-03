@@ -50,6 +50,13 @@ $launchReplay=deviceCommand($db,'bomb.launch',$launchArgs);
 requireDevice($launchReplay->status===200&&$launchReplay->body['deduplicated']&&count($db->payload('activity')['abilityCueEvents'])===1,'Reusing the launch receipt adds no sound cue');
 requireDevice($db->payload('character:character-player')['fatigue']['current']==5&&$db->payload('character:character-player')['resources']['mana']==80,'Launch charges fatigue without a second creation mana payment');
 requireDevice(($db->payload('activity')['actionTimers'][0]['readyRound']??0)===6,'Launch cooldown is five rounds');
+$bombBefore=$db->payload('devices')['devices'][0];
+$bombItem=$db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$bombBefore['itemId'])];
+$bombMoved=deviceCommand($db,'device.move',['deviceId'=>$bombBefore['id'],'expectedRevision'=>$bombBefore['revision'],'layerId'=>'ground','x'=>46,'y'=>49],$gm);
+requireDevice($bombMoved->status===200&&$bombMoved->body['moved']&&$db->payload('devices')['devices'][0]
+    ===[...$bombBefore,'x'=>46,'y'=>49,'revision'=>$bombBefore['revision']+1]&&$bombItem['location']['kind']==='consumed'
+    && $db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$bombBefore['itemId'])]===$bombItem,
+    'Moving an active bomb preserves its consumed inventory item and armed clock.');
 $station=deviceCommand($db,'device.deploy',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'native-battery']);
 requireDevice($station->status===200&&isset($station->body['deviceId']),'Native station deployment succeeds');
 requireDevice(count($db->payload('activity')['abilityCueEvents'])===2
@@ -69,6 +76,46 @@ requireDevice($replaced->status===200&&$replaced->body['reused']===true,'Native 
 requireDevice(count($db->payload('activity')['abilityCueEvents'])===2,'Repositioning an owned device is silent');
 $store=$db->payload('devices');$stationRecord=$store['devices'][dsDevice($store,$stationId)];
 requireDevice($stationRecord['mana']===20&&$stationRecord['x']===$source['x']+2&&$db->payload('character:character-player')===$beforePack,'Native placement preserves reserve and adds no payment or cast');
+$moveArgs=['requestId'=>'device-reposition-native-0001','deviceId'=>$stationId,'expectedRevision'=>$stationRecord['revision'],'layerId'=>'ground','x'=>36.5,'y'=>48];
+$db->put('scene-index',['order'=>['scene-one','scene-two']]);
+$db->put('scene:scene-two',['metadata'=>['id'=>'scene-two','name'=>'Autre scène de recette']]);
+$beforeMove=$db->domains;
+foreach([
+    [[],[],403],[['x'=>'36'], $gm,400],[['y'=>101],$gm,400],
+    [['layerId'=>'upper'],$gm,409],[['sceneId'=>'scene-two'],$gm,409],
+    [['expectedRevision'=>$stationRecord['revision']-1],$gm,409],
+] as [$override,$actor,$status]){
+    $blocked=deviceCommand($db,'device.move',[...$moveArgs,...$override],$actor);
+    requireDevice($blocked->status===$status&&$db->domains===$beforeMove,'Unauthorized, invalid or stale device movement makes no writes: '.json_encode([$override,$status,$blocked->status,$blocked->body]));
+}
+$itemBefore=$db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$physicalItemId)];
+$moved=deviceCommand($db,'device.move',$moveArgs,$gm);
+$itemAfter=$db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$physicalItemId)];
+$deviceAfter=$db->payload('devices')['devices'][dsIndex($db->payload('devices')['devices'],$stationId)];
+requireDevice($moved->status===200&&$moved->body['moved']&&$deviceAfter===[...$stationRecord,'x'=>36.5,'y'=>48,'revision'=>$stationRecord['revision']+1]
+    && $itemAfter===[...$itemBefore,'location'=>[...$itemBefore['location'],'x'=>36.5,'y'=>48],'revision'=>$itemBefore['revision']+1],
+    'The GM moves the unique station and its linked ground item together.');
+requireDevice($db->payload('character:character-player')===$beforePack&&count($db->payload('activity')['abilityCueEvents'])===2,
+    'Moving an installed station keeps the stored resources and produces no cast sound.');
+$afterMove=$db->domains;
+$moveReplay=deviceCommand($db,'device.move',$moveArgs,$gm);
+requireDevice($moveReplay->status===200&&$moveReplay->body['deduplicated']&&$db->domains===$afterMove,'Retrying device movement keeps both stored revisions.');
+$same=deviceCommand($db,'device.move',[...$moveArgs,'requestId'=>'device-reposition-same-0001','expectedRevision'=>$deviceAfter['revision']],$gm);
+requireDevice($same->status===200&&!$same->body['moved']&&$db->payload('devices')['devices'][dsIndex($db->payload('devices')['devices'],$stationId)]===$deviceAfter,
+    'A new movement request to the same point does not change the device revision.');
+$beamDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$db->domains));
+$beamDb->mediaObjects=$db->mediaObjects;
+$beamStore=$beamDb->payload('devices');
+$beamIndex=dsIndex($beamStore['devices'],$stationId);
+$beamStore['devices'][$beamIndex]['definition']=dsDefinition(['kind'=>'beam']);
+$beamStore['devices'][$beamIndex]['mark']=['x'=>70,'y'=>50];
+$beamDb->put('devices',$beamStore);
+$beamArgs=[...$moveArgs,'requestId'=>'device-reposition-beam-0001','expectedRevision'=>$deviceAfter['revision'],'x'=>70,'y'=>50];
+$invalidBeam=deviceCommand($beamDb,'device.move',$beamArgs,$gm);
+requireDevice($invalidBeam->status===400&&$beamDb->payload('devices')===$beamStore,'The beam origin cannot coincide with its saved mark.');
+$beamMoved=deviceCommand($beamDb,'device.move',[...$beamArgs,'x'=>68],$gm);
+requireDevice($beamMoved->status===200&&$beamDb->payload('devices')['devices'][$beamIndex]['mark']===['x'=>70,'y'=>50],
+    'Repositioning a beam keeps its mark: '.json_encode([$beamMoved->status,$beamMoved->body,$beamDb->payload('devices')['devices'][$beamIndex]['mark']??null]));
 $stale=deviceCommand($db,'device.pack',['deviceId'=>$stationId,'sourceTokenId'=>'token-player','expectedRevision'=>$revision]);
 requireDevice($stale->status===409,'A stale fold cannot change an already moved device');
 $records=applicationDomainRecords($db);$projection=publicPlayerState(onlineDeviceState($db,$records,[]),['id'=>'account-player','effective_mode'=>'player','permanent_role'=>'player'],[]);
@@ -171,8 +218,18 @@ requireDevice($deployedMode->status===200,'A native dome is deployed carried by 
 $modeId=$deployedMode->body['deviceId'];$modeStore=$modeDb->payload('devices');$modeIndex=dsDevice($modeStore,$modeId);$modeStore['devices'][$modeIndex]['activeTurns']=1;$modeStore['devices'][$modeIndex]['channelCount']=1;$modeDb->put('devices',$modeStore);
 $modeInitiative=$modeDb->payload('initiative:scene-one');$modeInitiative['currentIndex']=1;$modeDb->put('initiative:scene-one',$modeInitiative);
 $modeSource=$modeDb->payload('token:scene-one:token-player');$modeBefore=$modeDb->payload('character:character-player');$modeTimers=$modeDb->payload('activity')['actionTimers'];
+$domeMoveArgs=['deviceId'=>$modeId,'expectedRevision'=>1,'layerId'=>'ground','x'=>$modeSource['x']+6,'y'=>$modeSource['y']];
+$moveCarried=deviceCommand($modeDb,'device.move',$domeMoveArgs,$gm);
+requireDevice($moveCarried->status===409,'A carried dome cannot be repositioned by the GM.');
 $setDown=deviceCommand($modeDb,'dome.mode',['deviceId'=>$modeId,'sourceTokenId'=>'token-player','expectedRevision'=>1,'mode'=>'placed','x'=>$modeSource['x']+3,'y'=>$modeSource['y']]);
 requireDevice($setDown->status===200,'The native owner can set a dome down outside their turn');
+$placedDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$modeDb->domains));
+$placedDb->mediaObjects=$modeDb->mediaObjects;
+$placedBefore=$placedDb->payload('devices')['devices'][$modeIndex];
+$movePlaced=deviceCommand($placedDb,'device.move',[...$domeMoveArgs,'expectedRevision'=>2],$gm);
+requireDevice($movePlaced->status===200&&$placedDb->payload('devices')['devices'][$modeIndex]
+    ===[...$placedBefore,'x'=>$domeMoveArgs['x'],'y'=>$domeMoveArgs['y'],'revision'=>3],
+    'A placed dome can move without changing its duration, channel count or mode.');
 $carry=deviceCommand($modeDb,'dome.mode',['deviceId'=>$modeId,'sourceTokenId'=>'token-player','expectedRevision'=>2,'mode'=>'carried']);
 $modeStore=$modeDb->payload('devices');$modeRecord=$modeStore['devices'][dsDevice($modeStore,$modeId)];
 requireDevice($carry->status===200&&$modeRecord['mode']==='carried'&&$modeRecord['x']===$modeSource['x'],'The same native dome can be picked up outside the owner turn');
