@@ -201,6 +201,47 @@ try {
     receiptCheck((int) $observer->query("SELECT COUNT(*) FROM application_resource_receipts WHERE request_id='receipt-expired-001'")->fetchColumn() === 0
         && applicationReadResourceReceiptLedger($observer, $args['requestId'], $now) !== null,
         'Le nettoyage ne supprime que le reçu expiré et laisse les reçus valides disponibles.');
+    $rest = [
+        'sceneId'=>'',
+        'adjustments'=>[
+            ['characterId'=>'receipt-hero','tokenId'=>'','requestId'=>'rest-sql-hp-00000001','resource'=>'hp',
+                'formula'=>'1d2+2','direction'=>1,'allowNoopAtLimit'=>true],
+            ['characterId'=>'receipt-hero','tokenId'=>'','requestId'=>'rest-sql-mana-000001','resource'=>'mana',
+                'delta'=>4,'allowNoopAtLimit'=>true],
+        ],
+    ];
+    $runRest = static function (PDO $connection, array $arguments) use ($gm): array {
+        return receiptTransaction($connection, $gm, static function (array $records, array &$pending) use ($connection, $gm, $arguments): array {
+            return onlineRecoverRest($connection, $records, $pending, applicationDomainPayload($records, 'table'), $gm, $arguments);
+        });
+    };
+    $beforeRest = domainClockRecord($db)['globalRevision'];
+    $badRest = $rest;
+    $badRest['adjustments'][1]['characterId'] = 'receipt-suppressed';
+    $failure = null;
+    try { $runRest($db, $badRest); }
+    catch (RuntimeException $error) { $failure = $error; }
+    receiptCheck($failure?->getMessage() === 'resource_character_missing'
+        && applicationReadResourceReceiptLedger($observer, $rest['adjustments'][0]['requestId'], $now) === null
+        && domainClockRecord($observer)['globalRevision'] === $beforeRest
+        && applicationDomainRecords($observer, [$heroKey])[$heroKey]['payload']['resources']['hp'] === 90,
+        'Une seconde récupération invalide annule la première et laisse sa référence disponible.');
+
+    $savedRest = $runRest($db, $rest);
+    $restRevision = domainClockRecord($db)['globalRevision'];
+    $replayedRest = $runRest($observer, $rest);
+    $savedResources = applicationDomainRecords($observer, [$heroKey])[$heroKey]['payload']['resources'];
+    receiptCheck($savedRest['deduplicated'] === false && count($savedRest['rolls']) === 1 && $restRevision === $beforeRest + 1
+        && $savedResources['hp'] === $savedRest['adjustments'][0]['current'] && $savedResources['mana'] === 24
+        && applicationReadResourceReceiptLedger($observer, $rest['adjustments'][0]['requestId'], $now) !== null
+        && applicationReadResourceReceiptLedger($observer, $rest['adjustments'][1]['requestId'], $now) !== null,
+        'Un repos SQL enregistre les deux récupérations et reçus avec une seule révision.');
+    receiptCheck($replayedRest['deduplicated'] === true && $replayedRest['rolls'] === []
+        && array_column($replayedRest['adjustments'], 'current') === array_column($savedRest['adjustments'], 'current')
+        && $replayedRest['adjustments'][0]['roll']['id'] === $savedRest['rolls'][0]['id']
+        && domainClockRecord($observer)['globalRevision'] === $restRevision,
+        'Une seconde connexion retrouve les reçus du repos sans mutation ni nouveau dé.');
+
     echo "Local MySQL resource receipt integration passed.\n";
 } finally {
     if ($db?->inTransaction()) $db->rollBack();

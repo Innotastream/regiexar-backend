@@ -1580,6 +1580,97 @@ $response=runCommand($db,'token.resource.adjust',[
 requireTactical($response->status===200 && $response->body['appliedDelta']===0,
     'A GM rest at maximum is an explicit successful no-op.');
 
+$db = fixture();
+$privateCharacter = [
+    'id'=>'character-private-rest', 'ownerPlayerId'=>'account-private-rest', 'name'=>'Fiche privée',
+    'stats'=>[], 'resources'=>['hp'=>5, 'maxHp'=>20, 'mana'=>4, 'maxMana'=>10],
+];
+$db->put('character:character-private-rest', $privateCharacter);
+$db->put('token:scene-one:token-private-rest', [
+    'id'=>'token-private-rest', 'characterId'=>'character-private-rest', 'followCharacter'=>true,
+    'label'=>'Pion privé', 'name'=>'Pion privé', 'hidden'=>true, 'x'=>55, 'y'=>55,
+    ...$privateCharacter['resources'],
+]);
+$restHp = [
+    'requestId'=>'rest-batch-player-hp-01', 'characterId'=>'character-player', 'tokenId'=>'token-player',
+    'resource'=>'hp', 'formula'=>'1d2+3', 'direction'=>1, 'allowNoopAtLimit'=>true,
+];
+$restMana = [
+    ...$restHp, 'requestId'=>'rest-batch-player-mana-01', 'resource'=>'mana', 'formula'=>'1d2+10',
+];
+$restPrivate = [
+    ...$restHp, 'requestId'=>'rest-batch-private-hp-01', 'characterId'=>'character-private-rest',
+    'tokenId'=>'token-private-rest',
+];
+$restBatch = ['sceneId'=>'scene-one', 'adjustments'=>[$restHp, $restMana, $restPrivate]];
+$startRevision = $db->revision;
+$answer = runCommand($db, 'rest.recover', $restBatch, true, 'account-gm');
+requireTactical($answer->status === 200 && $answer->body['revision'] === $startRevision + 1
+    && $answer->body['deduplicated'] === false, 'An entire rest uses one authoritative revision.');
+$results = $answer->body['adjustments'];
+requireTactical(array_column($results, 'resource') === ['hp','mana','hp'] && $results[0]['current'] >= 14
+    && $results[0]['current'] <= 15 && $results[1]['current'] === 10 && $results[1]['appliedDelta'] === 5,
+    'The ordered results preserve the single adjustment shape and clamp to each maximum.');
+$sheetResources = $db->payload('character:character-player')['resources'];
+$copy = $db->payload('token:scene-two:token-copy');
+requireTactical($sheetResources['hp'] === $results[0]['current'] && $sheetResources['mana'] === 10
+    && $copy['hp'] === $sheetResources['hp'] && $copy['mana'] === 10,
+    'HP and mana writes merge on the sheet and on its linked copies.');
+$rolls = $answer->body['rolls'];
+requireTactical(count($rolls) === 2 && $rolls[0]['visibility'] === 'public' && $rolls[1]['visibility'] === 'gm'
+    && array_column(applicationPublicResultRolls($answer->body), 'id') === [$rolls[0]['id']]
+    && !isset($results[1]['roll']) && isset($results[1]['resourceRoll']),
+    'Only fresh HP dice reach the journal, and private HP dice and mana do not feed Discord.');
+$journal = $db->payload('activity');
+requireTactical(count($journal['resourceReceipts']) === 3 && count($journal['rolls']) === 2
+    && count($journal['playerActions']) === 3 && count(array_unique(array_column($journal['playerActions'], 'groupId'))) === 1,
+    'All three receipts and journal actions survive the single activity upsert.');
+$replay = runCommand($db, 'rest.recover', $restBatch, true, 'account-gm');
+requireTactical($replay->status === 200 && $replay->body['deduplicated'] === true && $replay->body['rolls'] === []
+    && $replay->body['revision'] === $answer->body['revision'] && $db->payload('activity') === $journal
+    && array_column($replay->body['adjustments'], 'current') === array_column($results, 'current')
+    && $replay->body['adjustments'][0]['roll']['id'] === $rolls[0]['id'],
+    'An exact retry returns the prior results without writes or another public broadcast.');
+$individual = runCommand($db, 'token.resource.adjust', ['sceneId'=>'scene-one', ...$restHp], true, 'account-gm');
+requireTactical($individual->status === 200 && $individual->body['deduplicated'] === true
+    && $individual->body['resourceRoll']['total'] === $results[0]['resourceRoll']['total'],
+    'The historical single route can retry a child receipt without throwing the dice again.');
+
+$before = $db->domains;
+$revision = $db->revision;
+$fresh = [...$restHp, 'requestId'=>'rest-batch-fresh-hp-01'];
+$changedAmount = [...$restMana, 'formula'=>'1d2+9'];
+$missingSheet = [...$restPrivate, 'requestId'=>'rest-batch-missing-hp-01', 'characterId'=>'character-removed', 'tokenId'=>''];
+$negative = [...$restMana, 'direction'=>-1];
+$invalidFormula = [...$restMana, 'requestId'=>'rest-batch-bad-formula', 'formula'=>'1d2-8'];
+$anotherHp = [...$restHp, 'requestId'=>'rest-batch-duplicate-hp'];
+foreach ([
+    [[$fresh, $changedAmount], 409, 'resource_request_mismatch'],
+    [[$fresh, $missingSheet], 404, 'resource_character_missing'],
+    [[$fresh, $negative], 400, 'invalid_rest_adjustment'],
+    [[$fresh, $invalidFormula], 400, 'invalid_resource_formula'],
+    [[$fresh, $anotherHp], 400, 'duplicate_rest_adjustment'],
+    [[$restHp, [...$restMana, 'requestId'=>$restHp['requestId']]], 400, 'duplicate_rest_adjustment'],
+    [array_fill(0, 81, $restHp), 400, 'invalid_rest_adjustments'],
+] as [$adjustments, $status, $code]) {
+    $rejected = runCommand($db, 'rest.recover', ['sceneId'=>'scene-one','adjustments'=>$adjustments], true, 'account-gm');
+    requireTactical($rejected->status === $status && $rejected->body['code'] === $code && $db->domains === $before
+        && $db->revision === $revision && !$db->inTransaction(), 'Every failure rolls back the whole rest: ' . $code);
+}
+$player = runCommand($db, 'rest.recover', $restBatch);
+$otherGm = runCommand($db, 'rest.recover', $restBatch, true, 'account-second-gm');
+$wrongScene = runCommand($db, 'rest.recover', [...$restBatch, 'sceneId'=>'scene-two'], true, 'account-gm');
+requireTactical($player->status === 403 && $otherGm->status === 403 && $wrongScene->status === 409
+    && $wrongScene->body['code'] === 'rest_scene_changed' && $db->domains === $before,
+    'A player, a different receipt owner and a stale scene cannot apply or replay a rest.');
+
+$withoutScene = fixture();
+$withoutScene->put('table', ['tacticalSync'=>['paused'=>false]]);
+$offMap = ['sceneId'=>'', 'adjustments'=>[[...$restHp, 'tokenId'=>'']]];
+$noScene = runCommand($withoutScene, 'rest.recover', $offMap, true, 'account-gm');
+requireTactical($noScene->status === 200 && $noScene->body['adjustments'][0]['current'] >= 14
+    && !isset($noScene->body['rolls'][0]['mapEvent']), 'An off-map sheet can still recover on a table without a scene.');
+
 $db=fixture();$character=$db->payload('character:character-player');$character['resources']['hp']=1000000000;$character['resources']['maxHp']=1000000000;$db->put('character:character-player',$character);
 $records=[];$pending=[];$db->beginTransaction();
 $damage=applyOnlineAttackDamage($db,$records,$pending,'token:scene-one:token-player',$db->payload('token:scene-one:token-player'),2000000000);

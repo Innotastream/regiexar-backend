@@ -4939,6 +4939,336 @@ function applyOnlineTokenConditionUpdate(PDO $connection, array &$records, array
         ...($save===null?[]:['elementalSave'=>$save])];
 }
 
+function onlineAdjustTokenResource(
+    PDO $connection,
+    array &$records,
+    array &$pending,
+    array $table,
+    array $identity,
+    array $arguments,
+    bool $isGm,
+    string $sceneId,
+    ?Closure $publicTokenVisibility = null
+): array {
+    $result = [];
+    $accountId = (string) $identity['id'];
+    if (!$isGm && ($table['tacticalSync']['paused'] ?? false) === true) {
+        rejectOnlineCommand($connection, 423, 'Les ressources sont verrouillées pendant la préparation du MJ.', 'table_locked');
+    }
+    $requestId = trim((string) ($arguments['requestId'] ?? ''));
+    if (preg_match('/^[A-Za-z0-9_-]{16,80}$/D', $requestId) !== 1) {
+        rejectOnlineCommand($connection, 400, 'Référence de modification invalide.', 'invalid_resource_request');
+    }
+    if (array_key_exists('impactDamage', $arguments) && !is_bool($arguments['impactDamage'])) {
+        rejectOnlineCommand($connection, 400, 'Type de dégâts invalide.', 'invalid_resource_delta');
+    }
+    $resourceRequestSignature = onlineResourceRequestSignature($table, $arguments, $isGm);
+    $resourceSceneId = $isGm ? trim((string) ($arguments['sceneId'] ?? '')) : $sceneId;
+    if (!isset($records['activity'])) $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
+    $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
+    $now = (int) floor(microtime(true) * 1000);
+    $resourceReceipts = array_values(array_filter(
+        is_array($activity['resourceReceipts'] ?? null) ? $activity['resourceReceipts'] : [],
+        static fn (mixed $entry): bool => is_array($entry) && (int) ($entry['expiresAt'] ?? 0) > $now
+    ));
+    $resourceReceipt = applicationFindResourceReceipt($connection, $resourceReceipts, $requestId, $now);
+    if ($resourceReceipt !== null && (string) ($resourceReceipt['accountId'] ?? '') !== $accountId) {
+        rejectOnlineCommand($connection, 403, 'Ce reçu de ressource appartient à un autre compte.', 'resource_receipt_forbidden');
+    }
+    if (is_array($resourceReceipt)) {
+        $operation = is_array($resourceReceipt['operation'] ?? null) ? $resourceReceipt['operation'] : [];
+        $storedSignature = (string) ($resourceReceipt['requestSignature'] ?? '');
+        $sameRequest = $storedSignature !== ''
+            ? hash_equals($storedSignature, $resourceRequestSignature)
+            : onlineLegacyResourceReceiptMatchesRequest($operation, $table, $arguments, $isGm);
+        if (!$sameRequest) {
+            rejectOnlineCommand($connection, 409, 'Cette référence désigne une autre modification de ressource.', 'resource_request_mismatch');
+        }
+        if (($operation['kind'] ?? '') !== 'resource-adjust' || (string) ($operation['requestId'] ?? '') !== $requestId) {
+            rejectOnlineCommand($connection, 409, 'Le reçu de ressource est incohérent.', 'resource_receipt_invalid');
+        }
+        $receiptActions = is_array($activity['playerActions'] ?? null) ? array_values($activity['playerActions']) : [];
+        $receiptActionIndex = findEntryIndex($receiptActions, (string) ($resourceReceipt['actionId'] ?? ''));
+        $result['token'] = ['id' => $operation['tokenId'] ?? null];
+        $result['appliedDelta'] = onlineResourceNumber($operation['appliedDelta'] ?? 0);
+        $result['repaired'] = ($operation['repaired'] ?? false) === true;
+        $result['current'] = onlineResourceNumber($operation['current'] ?? 0);
+        $result['maximum'] = onlineResourceNumber($operation['maximum'] ?? 0);
+        $result['deduplicated'] = true;
+        $result['action'] = $receiptActionIndex >= 0 ? $receiptActions[$receiptActionIndex] : null;
+        if (!$isGm) unset($result['action']['operation']['impactBleeding']);
+        if (trim((string) ($operation['formula'] ?? '')) !== '') {
+            $result['resourceRoll'] = [
+                'formula' => (string) $operation['formula'],
+                'total' => (int) ($operation['rollTotal'] ?? 0),
+                'breakdown' => (string) ($operation['rollBreakdown'] ?? ''),
+            ];
+        }
+        $rollId = (string) ($operation['rollId'] ?? '');
+        if ($rollId !== '') {
+            foreach (is_array($activity['rolls'] ?? null) ? $activity['rolls'] : [] as $storedRoll) {
+                if (is_array($storedRoll) && ($storedRoll['id'] ?? '') === $rollId) {
+                    $result['roll'] = $storedRoll;
+                    break;
+                }
+            }
+        }
+    } else {
+        if (count($resourceReceipts) >= XAR_RESOURCE_RECEIPT_MAXIMUM) {
+            rejectOnlineCommand(
+                $connection,
+                429,
+                'Le journal de sécurité des ressources est plein. Réessayez après expiration des anciens reçus.',
+                'resource_receipt_capacity_reached'
+            );
+        }
+        $resource = (string) ($arguments['resource'] ?? '');
+        $formula = strtolower(str_replace(' ', '', trim((string) ($arguments['formula'] ?? ''))));
+        $resourceRoll = null;
+        if ($formula !== '') {
+            if (!str_contains($formula, 'd') || str_contains($formula, '-') || str_starts_with($formula, '+') || !validOnlineRollFormula($formula)) {
+                rejectOnlineCommand($connection, 400, 'Utilisez une formule de dés positive, par exemple 2d6+4.', 'invalid_resource_formula');
+            }
+            $rolled = onlineRollFormula($formula);
+            $direction = is_numeric($arguments['direction'] ?? null) ? (int) $arguments['direction'] : 0;
+            if (!in_array($direction, [-1, 1], true) || (int) $rolled['total'] <= 0) {
+                rejectOnlineCommand($connection, 400, 'Le jet de ressource doit produire une valeur positive.', 'invalid_resource_roll');
+            }
+            $requestedDelta = min(1000000000, (int) $rolled['total']) * $direction;
+            $resourceRoll = [
+                'formula' => substr((string) $rolled['formula'], 0, 100),
+                'total' => (int) $rolled['total'],
+                'breakdown' => substr((string) $rolled['breakdown'], 0, 500),
+                'rawD100' => onlineSelectedRawD100($rolled),
+            ];
+        } else {
+            $requestedDelta = is_numeric($arguments['delta'] ?? null) ? (int) $arguments['delta'] : 0;
+        }
+        $impactDamage = ($arguments['impactDamage'] ?? false) === true;
+        if ($impactDamage && ($resource !== 'hp' || $requestedDelta >= 0)) {
+            rejectOnlineCommand($connection, 400, 'Un impact doit retirer des points de vie.', 'invalid_resource_delta');
+        }
+        $adjustment = applyOnlineTokenResourceAdjustment(
+            $connection,
+            $records,
+            $pending,
+            $resourceSceneId,
+            $arguments['tokenId'] ?? '',
+            $resource,
+            $requestedDelta,
+            $accountId,
+            $isGm,
+            $isGm ? (trim((string) ($arguments['characterId'] ?? '')) ?: null) : null,
+            $isGm && ($arguments['allowNoopAtLimit'] ?? false) === true,
+            $impactDamage
+        );
+        $impactBleeding = $adjustment['impactBleeding'] ?? null;
+        unset($adjustment['impactBleeding']);
+        onlineRecordCharacterLuckD100(
+            $connection,
+            $records,
+            $pending,
+            $identity,
+            $adjustment['characterId'] ?? '',
+            $resourceRoll,
+            $resource === 'hp' && $requestedDelta < 0
+        );
+        $resourceDiceRoll = null;
+        if ($resource === 'hp' && is_array($resourceRoll)) {
+            $sourceKey = onlineTokenDomainKey($resourceSceneId, $arguments['tokenId'] ?? '');
+            $sourceToken = $sourceKey !== ''
+                ? ($pending[$sourceKey]['payload'] ?? applicationDomainPayload($records, $sourceKey)) : [];
+            $characterId = (string) ($adjustment['characterId'] ?? '');
+            if ($sourceToken !== [] && $isGm && trim((string) ($arguments['characterId'] ?? '')) !== ''
+                && (string) ($sourceToken['characterId'] ?? '') !== $characterId) $sourceToken = [];
+            $mapKey = 'map:' . $resourceSceneId;
+            if (!isset($records[$mapKey])) $records = array_replace($records, applicationDomainRecords($connection, [$mapKey]));
+            $resourceMap = $pending[$mapKey]['payload'] ?? applicationDomainPayload($records, $mapKey);
+            $tokenOnMap = $sourceToken !== [] && onlineTokenOnActiveLayer($sourceToken, $resourceMap);
+            $character = $characterId !== ''
+                ? ($pending['character:' . $characterId]['payload'] ?? applicationDomainPayload($records, 'character:' . $characterId)) : [];
+            $publicRoll = $tokenOnMap
+                ? (!$isGm || ($publicTokenVisibility ?? onlineGmTokenVisibility($connection, $records, $table, $resourceSceneId))($sourceToken))
+                : ($sourceToken === [] && $isGm && $character !== []
+                    && trim((string) ($character['ownerPlayerId'] ?? '')) !== ''
+                    && $resourceSceneId === onlineActiveSceneId($table)
+                    && ($table['tacticalSync']['paused'] ?? false) !== true);
+            $applied = abs((int) ($adjustment['appliedDelta'] ?? 0));
+            $resourceDiceRoll = onlineRollEntry($identity, $resourceRoll,
+                $requestedDelta < 0 ? 'Retrait de PV · ' . $applied . ' PV retirés'
+                    : 'Ajout de PV · ' . $applied . ' PV rendus',
+                (string) ($adjustment['token']['name'] ?? 'Personnage'));
+            if ($isGm) $resourceDiceRoll['rollerRole'] = 'gm';
+            if (!$publicRoll) {
+                $resourceDiceRoll['visibility'] = 'gm';
+                $resourceDiceRoll['revealed'] = false;
+            }
+            if ($tokenOnMap) {
+                $tokenId = (string) ($sourceToken['id'] ?? '');
+                $resourceDiceRoll['mapEvent'] = [
+                    'kind' => 'roll', 'sceneId' => $resourceSceneId,
+                    'layerId' => onlineTokenLayerId($sourceToken, $resourceMap),
+                    'tokenId' => $tokenId, 'anchorTokenId' => $tokenId, 'sourceTokenId' => $tokenId,
+                    'value' => $resourceRoll['total'],
+                    'label' => $requestedDelta < 0 ? 'Retrait de PV' : 'Ajout de PV',
+                    'diceAppearance' => onlineDiceAppearance($sourceToken, !$isGm),
+                ];
+            }
+            $activity = $pending['activity']['payload'] ?? $activity;
+            $activity['rolls'] = array_slice([$resourceDiceRoll, ...($activity['rolls'] ?? [])], 0, 100);
+            queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+        }
+        $operation = [
+            'kind' => 'resource-adjust',
+            'requestId' => $requestId,
+            'sceneId' => $resourceSceneId,
+            'tokenId' => (string) ($arguments['tokenId'] ?? ''),
+            'characterId' => (string) ($adjustment['characterId'] ?? ''),
+            'resource' => $resource,
+            'appliedDelta' => onlineResourceNumber($adjustment['appliedDelta']),
+            'previous' => onlineResourceNumber($adjustment['previous']),
+            'current' => onlineResourceNumber($adjustment['current']),
+            'maximum' => onlineResourceNumber($adjustment['maximum']),
+            'repaired' => ($adjustment['repaired'] ?? false) === true,
+        ];
+        if (is_array($resourceRoll)) {
+            $operation['formula'] = $resourceRoll['formula'];
+            $operation['rollTotal'] = $resourceRoll['total'];
+            $operation['rollBreakdown'] = $resourceRoll['breakdown'];
+        }
+        if (is_array($resourceDiceRoll)) $operation['rollId'] = $resourceDiceRoll['id'];
+        $delta = onlineResourceNumber($adjustment['appliedDelta']);
+        $resourceLabel = $resource === 'mana' ? 'mana' : 'PV';
+        $action = onlineAppendPlayerAction($connection, $records, $pending, $identity, $resourceSceneId, [
+            'kind' => 'resource',
+            'characterName' => (string) ($adjustment['token']['name'] ?? 'Token'),
+            'summary' => ($delta >= 0 ? 'Soigne / récupère ' : 'Dépense / perd ') . abs($delta) . ' ' . $resourceLabel,
+            'detail' => (is_array($resourceRoll) ? $resourceRoll['formula'] . ' → ' . $resourceRoll['total'] . ' · ' : '')
+                . 'Nouvelle valeur : ' . $adjustment['current'] . '/' . $adjustment['maximum'],
+            'operation' => [...$operation, ...($impactBleeding !== null ? ['impactBleeding'=>$impactBleeding] : [])],
+        ]);
+        $activity = is_array($pending['activity']['payload'] ?? null)
+            ? $pending['activity']['payload']
+            : $activity;
+        $resourceReceipts[] = [
+            'requestId' => $requestId,
+            'accountId' => $accountId,
+            'actionId' => (string) ($action['id'] ?? ''),
+            'requestSignature' => $resourceRequestSignature,
+            'expiresAt' => $now + XAR_RESOURCE_RECEIPT_TTL_MILLISECONDS,
+            'operation' => $operation,
+        ];
+        $activity['resourceReceipts'] = $resourceReceipts;
+        queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+        if ($resource === 'hp' && $delta < 0) {
+            $targetKey = onlineTokenDomainKey($resourceSceneId, $arguments['tokenId'] ?? '');
+            $target = $pending[$targetKey]['payload'] ?? applicationDomainPayload($records, $targetKey);
+            $characterKey = 'character:' . ($adjustment['characterId'] ?? '');
+            $character = $pending[$characterKey]['payload'] ?? applicationDomainPayload($records, $characterKey);
+            if ($target !== [] && $character !== []) $target = synchronizeOnlineCharacterToken($target, $character);
+            onlineGainBleedingCharges($connection, $records, $pending, $resourceSceneId, $target, abs((float) $delta));
+        }
+        $result = [...$result, ...$adjustment];
+        $result['deduplicated'] = false;
+        $result['resourceRoll'] = $resourceRoll;
+        if (is_array($resourceDiceRoll)) $result['roll'] = $resourceDiceRoll;
+        $result['action'] = $action;
+        if (!$isGm) unset($result['action']['operation']['impactBleeding']);
+    }
+    return $result;
+}
+
+function onlineRecoverRest(
+    PDO $connection,
+    array &$records,
+    array &$pending,
+    array $table,
+    array $identity,
+    array $arguments
+): array {
+    if (!onlineIdentityIsGm($identity)) {
+        rejectOnlineCommand($connection, 403, 'La récupération de repos est réservée au MJ.', 'gm_required');
+    }
+    $sceneId = $arguments['sceneId'] ?? null;
+    if (!is_string($sceneId) || $sceneId !== onlineActiveSceneId($table)) {
+        rejectOnlineCommand($connection, 409, 'La scène a changé pendant le repos.', 'rest_scene_changed');
+    }
+    $adjustments = $arguments['adjustments'] ?? null;
+    if (!is_array($adjustments) || !array_is_list($adjustments) || $adjustments === [] || count($adjustments) > 80) {
+        rejectOnlineCommand($connection, 400, 'Indiquez de 1 à 80 récupérations de repos.', 'invalid_rest_adjustments');
+    }
+
+    $plan = [];
+    $requests = [];
+    $characters = [];
+    foreach ($adjustments as $adjustment) {
+        if (!is_array($adjustment)) {
+            rejectOnlineCommand($connection, 400, 'Récupération de repos invalide.', 'invalid_rest_adjustment');
+        }
+        $requestId = $adjustment['requestId'] ?? null;
+        $characterId = $adjustment['characterId'] ?? null;
+        $tokenId = $adjustment['tokenId'] ?? '';
+        $resource = $adjustment['resource'] ?? null;
+        if (!is_string($requestId) || preg_match('/^[A-Za-z0-9_-]{16,80}$/D', $requestId) !== 1
+            || !is_string($characterId) || !validApplicationDomainKey('character:' . $characterId)
+            || !is_string($tokenId) || ($tokenId !== '' && onlineTokenDomainKey($sceneId, $tokenId) === '')
+            || !in_array($resource, ['hp', 'mana'], true)
+            || ($adjustment['allowNoopAtLimit'] ?? null) !== true
+            || array_key_exists('impactDamage', $adjustment)) {
+            rejectOnlineCommand($connection, 400, 'Récupération de repos invalide.', 'invalid_rest_adjustment');
+        }
+        if (isset($requests[$requestId]) || isset($characters[$characterId][$resource])) {
+            rejectOnlineCommand($connection, 400, 'Une récupération est présente plusieurs fois dans ce repos.', 'duplicate_rest_adjustment');
+        }
+        $requests[$requestId] = true;
+        $characters[$characterId][$resource] = true;
+        $formula = $adjustment['formula'] ?? null;
+        $delta = $adjustment['delta'] ?? null;
+        $direction = $adjustment['direction'] ?? null;
+        if (array_key_exists('formula', $adjustment)) {
+            if (!is_string($formula) || $direction !== 1 || array_key_exists('delta', $adjustment)) {
+                rejectOnlineCommand($connection, 400, 'Indiquez une formule de récupération positive.', 'invalid_rest_adjustment');
+            }
+            $amount = ['formula' => $formula, 'direction' => 1];
+        } else {
+            if (!is_int($delta) || $delta < 1 || $delta > 1000000000 || array_key_exists('direction', $adjustment)) {
+                rejectOnlineCommand($connection, 400, 'Indiquez une valeur de récupération positive.', 'invalid_rest_adjustment');
+            }
+            $amount = ['delta' => $delta];
+        }
+        $plan[] = [
+            'sceneId' => $sceneId, 'requestId' => $requestId, 'characterId' => $characterId,
+            'tokenId' => $tokenId, 'resource' => $resource, 'allowNoopAtLimit' => true, ...$amount,
+        ];
+    }
+    if (count($characters) > 40) {
+        rejectOnlineCommand($connection, 400, 'Le repos peut cibler jusqu’à 40 fiches à la fois.', 'invalid_rest_adjustments');
+    }
+
+    $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
+    $publicTokenVisibility = onlineGmTokenVisibility($connection, $records, $table, $sceneId);
+    // Keep the working activity (including receipts) available to each adjustment.
+    // Normalize it once at the end, as for grouped automatic damage.
+    $pending['activity']['payload'] = applicationDomainPayload($records, 'activity');
+    $pending['activity']['deferActivityUpsert'] = true;
+    $result = ['adjustments' => [], 'rolls' => [], 'deduplicated' => true];
+    foreach ($plan as $adjustment) {
+        $response = onlineAdjustTokenResource($connection, $records, $pending, $table, $identity, $adjustment,
+            true, $sceneId, $publicTokenVisibility);
+        $result['adjustments'][] = $response;
+        if ($response['deduplicated']) continue;
+        $result['deduplicated'] = false;
+        if (isset($response['roll'])) $result['rolls'][] = $response['roll'];
+    }
+    $activity = $pending['activity']['payload'];
+    unset($pending['activity']);
+    if (!$result['deduplicated']) {
+        queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+        $result['discordContent'] = onlineDiscordResultRollContent($result);
+    }
+    return $result;
+}
+
 function applyOnlineTokenResourceAdjustment(
     PDO $connection,
     array &$records,
@@ -6223,7 +6553,7 @@ function onlineDiscordRollContent(array $roll): string
 
 function onlineDiscordResultRollContent(array $result): string
 {
-    return substr(implode("\n\n", array_map('onlineDiscordRollContent', applicationPublicResultRolls($result))), 0, 1900);
+    return onlineUtf8ByteSlice(implode("\n\n", array_map('onlineDiscordRollContent', applicationPublicResultRolls($result))), 1900);
 }
 
 function onlineDiscordRevealedRollsContent(array $rolls): string
@@ -6253,7 +6583,7 @@ function onlineGroupedDiceDiscord(string $command, array $arguments, array $resu
 {
     return $compactComplex || match ($command) {
         'roll.reveal' => array_key_exists('rollIds', $arguments),
-        'token.attack.area.oppose', 'token.attack.area.resolve' => true,
+        'token.attack.area.oppose', 'token.attack.area.resolve', 'rest.recover' => true,
         'token.attack.resolve' => array_key_exists('attackIds', $arguments),
         'token.attack' => count(array_filter($result['areaAttacks'] ?? [],
             static fn(array $attack): bool => empty($attack['areaAnchorOnly']))) > 1,
@@ -6784,7 +7114,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($isGm && !in_array($command, ['strategy-break','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture'], true) && !in_array(
+        if ($isGm && !in_array($command, ['strategy-break','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover'], true) && !in_array(
             $command,
             ['timer.delete', 'luck.reset', 'unit.friendly-fire', 'mechanics.command', 'passage.create', 'passage.visibility', 'passage.edit', 'passage.link', 'passage.remove', 'passage.use', 'ensure-player', 'admin.character.delete', 'token.move', 'token.mount', 'door.interact', 'rest.announce', 'item.category.create', 'item.template.delete', 'item.quick.create', 'item.equipment.create', 'item.equipment.update', 'item.equipment.set', 'item.equipment.set.delete', 'item.equipment.equip', 'item.vessel.request','item.vessel.resolve','item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate','item.template.create', 'item.template.update', 'item.spawn', 'item.move', 'item.configure', 'item.transfer', 'item.drop', 'item.pickup', 'item.loot', 'item.favorite.set', 'item.consume', 'item.effects.rest', 'item.destroy', 'tokens.layers', 'tokens.transform', 'token.clone', 'token.reinforce', 'token.conditions.update', 'character.conditions.update', 'light.carry', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond', 'token.roll', 'roll.reveal', 'combat.effect.remove', 'combat.effect.stack', 'combat.effect.periodic-hp', 'combat.dot.resolve', 'action.undo', 'token.attack', 'token.attack.oppose', 'token.attack.area.oppose', 'token.attack.resolve', 'token.attack.area.resolve', 'ping'],
             true
@@ -7430,229 +7760,9 @@ function commandOnlineState(PDO $connection, array $configuration): never
         } elseif ($command === 'ability.complex') {
             $result = onlineUseComplexAbility($connection, $records, $pending, $table, $identity, $arguments, $isGm);
         } elseif ($command === 'token.resource.adjust') {
-            if (!$isGm && ($table['tacticalSync']['paused'] ?? false) === true) {
-                rejectOnlineCommand($connection, 423, 'Les ressources sont verrouillées pendant la préparation du MJ.', 'table_locked');
-            }
-            $requestId = trim((string) ($arguments['requestId'] ?? ''));
-            if (preg_match('/^[A-Za-z0-9_-]{16,80}$/D', $requestId) !== 1) {
-                rejectOnlineCommand($connection, 400, 'Référence de modification invalide.', 'invalid_resource_request');
-            }
-            if (array_key_exists('impactDamage', $arguments) && !is_bool($arguments['impactDamage'])) {
-                rejectOnlineCommand($connection, 400, 'Type de dégâts invalide.', 'invalid_resource_delta');
-            }
-            $resourceRequestSignature = onlineResourceRequestSignature($table, $arguments, $isGm);
-            $resourceSceneId = $isGm ? trim((string) ($arguments['sceneId'] ?? '')) : $sceneId;
-            $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
-            $activity = applicationDomainPayload($records, 'activity');
-            $now = (int) floor(microtime(true) * 1000);
-            $resourceReceipts = array_values(array_filter(
-                is_array($activity['resourceReceipts'] ?? null) ? $activity['resourceReceipts'] : [],
-                static fn (mixed $entry): bool => is_array($entry) && (int) ($entry['expiresAt'] ?? 0) > $now
-            ));
-            $resourceReceipt = applicationFindResourceReceipt($connection, $resourceReceipts, $requestId, $now);
-            if ($resourceReceipt !== null && (string) ($resourceReceipt['accountId'] ?? '') !== $accountId) {
-                rejectOnlineCommand($connection, 403, 'Ce reçu de ressource appartient à un autre compte.', 'resource_receipt_forbidden');
-            }
-            if (is_array($resourceReceipt)) {
-                $operation = is_array($resourceReceipt['operation'] ?? null) ? $resourceReceipt['operation'] : [];
-                $storedSignature = (string) ($resourceReceipt['requestSignature'] ?? '');
-                $sameRequest = $storedSignature !== ''
-                    ? hash_equals($storedSignature, $resourceRequestSignature)
-                    : onlineLegacyResourceReceiptMatchesRequest($operation, $table, $arguments, $isGm);
-                if (!$sameRequest) {
-                    rejectOnlineCommand($connection, 409, 'Cette référence désigne une autre modification de ressource.', 'resource_request_mismatch');
-                }
-                if (($operation['kind'] ?? '') !== 'resource-adjust' || (string) ($operation['requestId'] ?? '') !== $requestId) {
-                    rejectOnlineCommand($connection, 409, 'Le reçu de ressource est incohérent.', 'resource_receipt_invalid');
-                }
-                $receiptActions = is_array($activity['playerActions'] ?? null) ? array_values($activity['playerActions']) : [];
-                $receiptActionIndex = findEntryIndex($receiptActions, (string) ($resourceReceipt['actionId'] ?? ''));
-                $result['token'] = ['id' => $operation['tokenId'] ?? null];
-                $result['appliedDelta'] = onlineResourceNumber($operation['appliedDelta'] ?? 0);
-                $result['repaired'] = ($operation['repaired'] ?? false) === true;
-                $result['current'] = onlineResourceNumber($operation['current'] ?? 0);
-                $result['maximum'] = onlineResourceNumber($operation['maximum'] ?? 0);
-                $result['deduplicated'] = true;
-                $result['action'] = $receiptActionIndex >= 0 ? $receiptActions[$receiptActionIndex] : null;
-                if (!$isGm) unset($result['action']['operation']['impactBleeding']);
-                if (trim((string) ($operation['formula'] ?? '')) !== '') {
-                    $result['resourceRoll'] = [
-                        'formula' => (string) $operation['formula'],
-                        'total' => (int) ($operation['rollTotal'] ?? 0),
-                        'breakdown' => (string) ($operation['rollBreakdown'] ?? ''),
-                    ];
-                }
-                $rollId = (string) ($operation['rollId'] ?? '');
-                if ($rollId !== '') {
-                    foreach (is_array($activity['rolls'] ?? null) ? $activity['rolls'] : [] as $storedRoll) {
-                        if (is_array($storedRoll) && ($storedRoll['id'] ?? '') === $rollId) {
-                            $result['roll'] = $storedRoll;
-                            break;
-                        }
-                    }
-                }
-            } else {
-                if (count($resourceReceipts) >= XAR_RESOURCE_RECEIPT_MAXIMUM) {
-                    rejectOnlineCommand(
-                        $connection,
-                        429,
-                        'Le journal de sécurité des ressources est plein. Réessayez après expiration des anciens reçus.',
-                        'resource_receipt_capacity_reached'
-                    );
-                }
-                $resource = (string) ($arguments['resource'] ?? '');
-                $formula = strtolower(str_replace(' ', '', trim((string) ($arguments['formula'] ?? ''))));
-                $resourceRoll = null;
-                if ($formula !== '') {
-                    if (!str_contains($formula, 'd') || str_contains($formula, '-') || str_starts_with($formula, '+') || !validOnlineRollFormula($formula)) {
-                        rejectOnlineCommand($connection, 400, 'Utilisez une formule de dés positive, par exemple 2d6+4.', 'invalid_resource_formula');
-                    }
-                    $rolled = onlineRollFormula($formula);
-                    $direction = is_numeric($arguments['direction'] ?? null) ? (int) $arguments['direction'] : 0;
-                    if (!in_array($direction, [-1, 1], true) || (int) $rolled['total'] <= 0) {
-                        rejectOnlineCommand($connection, 400, 'Le jet de ressource doit produire une valeur positive.', 'invalid_resource_roll');
-                    }
-                    $requestedDelta = min(1000000000, (int) $rolled['total']) * $direction;
-                    $resourceRoll = [
-                        'formula' => substr((string) $rolled['formula'], 0, 100),
-                        'total' => (int) $rolled['total'],
-                        'breakdown' => substr((string) $rolled['breakdown'], 0, 500),
-                        'rawD100' => onlineSelectedRawD100($rolled),
-                    ];
-                } else {
-                    $requestedDelta = is_numeric($arguments['delta'] ?? null) ? (int) $arguments['delta'] : 0;
-                }
-                $impactDamage = ($arguments['impactDamage'] ?? false) === true;
-                if ($impactDamage && ($resource !== 'hp' || $requestedDelta >= 0)) {
-                    rejectOnlineCommand($connection, 400, 'Un impact doit retirer des points de vie.', 'invalid_resource_delta');
-                }
-                $adjustment = applyOnlineTokenResourceAdjustment(
-                    $connection,
-                    $records,
-                    $pending,
-                    $resourceSceneId,
-                    $arguments['tokenId'] ?? '',
-                    $resource,
-                    $requestedDelta,
-                    $accountId,
-                    $isGm,
-                    $isGm ? (trim((string) ($arguments['characterId'] ?? '')) ?: null) : null,
-                    $isGm && ($arguments['allowNoopAtLimit'] ?? false) === true,
-                    $impactDamage
-                );
-                $impactBleeding = $adjustment['impactBleeding'] ?? null;
-                unset($adjustment['impactBleeding']);
-                onlineRecordCharacterLuckD100(
-                    $connection,
-                    $records,
-                    $pending,
-                    $identity,
-                    $adjustment['characterId'] ?? '',
-                    $resourceRoll,
-                    $resource === 'hp' && $requestedDelta < 0
-                );
-                $resourceDiceRoll = null;
-                if ($resource === 'hp' && is_array($resourceRoll)) {
-                    $sourceKey = onlineTokenDomainKey($resourceSceneId, $arguments['tokenId'] ?? '');
-                    $sourceToken = $sourceKey !== ''
-                        ? ($pending[$sourceKey]['payload'] ?? applicationDomainPayload($records, $sourceKey)) : [];
-                    $characterId = (string) ($adjustment['characterId'] ?? '');
-                    if ($sourceToken !== [] && $isGm && trim((string) ($arguments['characterId'] ?? '')) !== ''
-                        && (string) ($sourceToken['characterId'] ?? '') !== $characterId) $sourceToken = [];
-                    $mapKey = 'map:' . $resourceSceneId;
-                    $records = array_replace($records, applicationDomainRecords($connection, [$mapKey]));
-                    $resourceMap = applicationDomainPayload($records, $mapKey);
-                    $tokenOnMap = $sourceToken !== [] && onlineTokenOnActiveLayer($sourceToken, $resourceMap);
-                    $character = $characterId !== ''
-                        ? applicationDomainPayload($records, 'character:' . $characterId) : [];
-                    $publicRoll = $tokenOnMap
-                        ? (!$isGm || onlineGmTokenVisibleToPlayers($connection, $records, $table, $sourceToken, $resourceSceneId))
-                        : ($sourceToken === [] && $isGm && $character !== []
-                            && trim((string) ($character['ownerPlayerId'] ?? '')) !== ''
-                            && $resourceSceneId === onlineActiveSceneId($table)
-                            && ($table['tacticalSync']['paused'] ?? false) !== true);
-                    $applied = abs((int) ($adjustment['appliedDelta'] ?? 0));
-                    $resourceDiceRoll = onlineRollEntry($identity, $resourceRoll,
-                        $requestedDelta < 0 ? 'Retrait de PV · ' . $applied . ' PV retirés'
-                            : 'Ajout de PV · ' . $applied . ' PV rendus',
-                        (string) ($adjustment['token']['name'] ?? 'Personnage'));
-                    if ($isGm) $resourceDiceRoll['rollerRole'] = 'gm';
-                    if (!$publicRoll) {
-                        $resourceDiceRoll['visibility'] = 'gm';
-                        $resourceDiceRoll['revealed'] = false;
-                    }
-                    if ($tokenOnMap) {
-                        $tokenId = (string) ($sourceToken['id'] ?? '');
-                        $resourceDiceRoll['mapEvent'] = [
-                            'kind' => 'roll', 'sceneId' => $resourceSceneId,
-                            'layerId' => onlineTokenLayerId($sourceToken, $resourceMap),
-                            'tokenId' => $tokenId, 'anchorTokenId' => $tokenId, 'sourceTokenId' => $tokenId,
-                            'value' => $resourceRoll['total'],
-                            'label' => $requestedDelta < 0 ? 'Retrait de PV' : 'Ajout de PV',
-                            'diceAppearance' => onlineDiceAppearance($sourceToken, !$isGm),
-                        ];
-                    }
-                    $activity = $pending['activity']['payload'] ?? $activity;
-                    $activity['rolls'] = array_slice([$resourceDiceRoll, ...($activity['rolls'] ?? [])], 0, 100);
-                    queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
-                }
-                $operation = [
-                    'kind' => 'resource-adjust',
-                    'requestId' => $requestId,
-                    'sceneId' => $resourceSceneId,
-                    'tokenId' => (string) ($arguments['tokenId'] ?? ''),
-                    'characterId' => (string) ($adjustment['characterId'] ?? ''),
-                    'resource' => $resource,
-                    'appliedDelta' => onlineResourceNumber($adjustment['appliedDelta']),
-                    'previous' => onlineResourceNumber($adjustment['previous']),
-                    'current' => onlineResourceNumber($adjustment['current']),
-                    'maximum' => onlineResourceNumber($adjustment['maximum']),
-                    'repaired' => ($adjustment['repaired'] ?? false) === true,
-                ];
-                if (is_array($resourceRoll)) {
-                    $operation['formula'] = $resourceRoll['formula'];
-                    $operation['rollTotal'] = $resourceRoll['total'];
-                    $operation['rollBreakdown'] = $resourceRoll['breakdown'];
-                }
-                if (is_array($resourceDiceRoll)) $operation['rollId'] = $resourceDiceRoll['id'];
-                $delta = onlineResourceNumber($adjustment['appliedDelta']);
-                $resourceLabel = $resource === 'mana' ? 'mana' : 'PV';
-                $action = onlineAppendPlayerAction($connection, $records, $pending, $identity, $resourceSceneId, [
-                    'kind' => 'resource',
-                    'characterName' => (string) ($adjustment['token']['name'] ?? 'Token'),
-                    'summary' => ($delta >= 0 ? 'Soigne / récupère ' : 'Dépense / perd ') . abs($delta) . ' ' . $resourceLabel,
-                    'detail' => (is_array($resourceRoll) ? $resourceRoll['formula'] . ' → ' . $resourceRoll['total'] . ' · ' : '')
-                        . 'Nouvelle valeur : ' . $adjustment['current'] . '/' . $adjustment['maximum'],
-                    'operation' => [...$operation, ...($impactBleeding !== null ? ['impactBleeding'=>$impactBleeding] : [])],
-                ]);
-                $activity = is_array($pending['activity']['payload'] ?? null)
-                    ? $pending['activity']['payload']
-                    : $activity;
-                $resourceReceipts[] = [
-                    'requestId' => $requestId,
-                    'accountId' => $accountId,
-                    'actionId' => (string) ($action['id'] ?? ''),
-                    'requestSignature' => $resourceRequestSignature,
-                    'expiresAt' => $now + XAR_RESOURCE_RECEIPT_TTL_MILLISECONDS,
-                    'operation' => $operation,
-                ];
-                $activity['resourceReceipts'] = $resourceReceipts;
-                queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
-                if ($resource === 'hp' && $delta < 0) {
-                    $targetKey = onlineTokenDomainKey($resourceSceneId, $arguments['tokenId'] ?? '');
-                    $target = $pending[$targetKey]['payload'] ?? applicationDomainPayload($records, $targetKey);
-                    $characterKey = 'character:' . ($adjustment['characterId'] ?? '');
-                    $character = $pending[$characterKey]['payload'] ?? applicationDomainPayload($records, $characterKey);
-                    if ($target !== [] && $character !== []) $target = synchronizeOnlineCharacterToken($target, $character);
-                    onlineGainBleedingCharges($connection, $records, $pending, $resourceSceneId, $target, abs((float) $delta));
-                }
-                $result = [...$result, ...$adjustment];
-                $result['deduplicated'] = false;
-                $result['resourceRoll'] = $resourceRoll;
-                if (is_array($resourceDiceRoll)) $result['roll'] = $resourceDiceRoll;
-                $result['action'] = $action;
-                if (!$isGm) unset($result['action']['operation']['impactBleeding']);
-            }
+            $result = onlineAdjustTokenResource($connection, $records, $pending, $table, $identity, $arguments, $isGm, $sceneId);
+        } elseif ($command === 'rest.recover') {
+            $result = onlineRecoverRest($connection, $records, $pending, $table, $identity, $arguments);
         } elseif ($command === 'action.undo') {
             if (!$isGm) rejectOnlineCommand($connection, 403, 'L’annulation d’une action est réservée au MJ.', 'gm_required');
             $requestId = trim((string) ($arguments['requestId'] ?? ''));
@@ -8664,7 +8774,11 @@ function commandOnlineState(PDO $connection, array $configuration): never
             $groupedDiscord = onlineGroupedDiceDiscord($command, $arguments, $result, $compactComplex);
             $replaying = ($result['deduplicated'] ?? false) === true;
             if ($groupedDiscord && !$replaying && function_exists('fastcgi_finish_request')) {
-                $diagnosticCode = $automaticRevealBatch ? 'roll_reveal_discord_failed' : 'grouped_attack_discord_failed';
+                $diagnosticCode = match ($command) {
+                    'roll.reveal' => 'roll_reveal_discord_failed',
+                    'rest.recover' => 'rest_recover_discord_failed',
+                    default => 'grouped_attack_discord_failed',
+                };
                 register_shutdown_function(static function () use ($connection, $configuration, $content, $diagnosticCode): void {
                     ignore_user_abort(true);
                     fastcgi_finish_request();
