@@ -1177,6 +1177,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
         $temporaryMovementAllowed = $active && ($movementOverrides[(string) ($token['id'] ?? '')] ?? false) === true;
         $conditions = normalizeOnlineConditions($token['conditions'] ?? null, $token['condition'] ?? '');
         if ($conditions !== []) $conditions = applicationUnsuppressedConditions($resistanceTargetForToken($token), $conditions);
+        $maxHp = $token['maxHp'] ?? null;
         $visible = [
             'id' => $token['id'] ?? null,
             'layerId' => onlineTokenLayerId($token, $map),
@@ -1203,7 +1204,8 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             'diceAppearance' => onlineDiceAppearance($token, $allied, $charactersById[(string) ($token['characterId'] ?? '')] ?? null),
             'detailsVisible' => $details,
             'tacticalDetailsShared' => ($token['revealDetailsToPlayers'] ?? false) === true,
-            'publicHealth' => onlineHealthState($token['hp'] ?? null, $token['maxHp'] ?? null, $allied, onlineManualDeath($token))['code'],
+            'hasHealth' => onlineResourceNumber($maxHp) > 0,
+            'publicHealth' => onlineHealthState($token['hp'] ?? null, $maxHp, $allied, onlineManualDeath($token))['code'],
             'ownedByYou' => $owned,
             ...($owned?['specialSuccessStock'=>normalizeSpecialSuccessStock($token['specialSuccessStock']??0)]:[]),
             ...($owned && trim((string) ($token['cloneSourceTokenId'] ?? '')) !== '' ? ['independentClone' => true] : []),
@@ -3464,7 +3466,8 @@ function onlineRecordTokenInitiative(PDO $connection, array &$records, array &$p
     queueOnlineDomainUpsert($pending, $records, $initiativeKey, $initiative);
 }
 
-function onlineMapMovementVisibility(PDO $connection, array &$records, array $map, string $accountId, string $sceneId, ?array $sceneTokens = null): Closure
+function onlineMapViewerSight(PDO $connection, array &$records, array $map, string $accountId, string $sceneId,
+    ?array $sceneTokens = null, bool $includeMist = false): array
 {
     if ($sceneTokens === null) {
         $records = onlineSceneTokenRecords($connection, $sceneId, $records);
@@ -3475,7 +3478,7 @@ function onlineMapMovementVisibility(PDO $connection, array &$records, array $ma
             if ($candidate !== []) $sceneTokens[] = $candidate;
         }
     }
-    $fog = applicationActiveMapFogState($map);
+    $map['tokens'] = $sceneTokens;
     $vision = applicationMapVisionSettings($map);
     $isolated = array_fill_keys($vision['isolatedPlayerIds'], true);
     $viewerIsIsolated = isset($isolated[$accountId]);
@@ -3489,18 +3492,47 @@ function onlineMapMovementVisibility(PDO $connection, array &$records, array $ma
         if ($sharesWithViewer) {
             $character = applicationDomainPayload($records, 'character:' . ($candidate['characterId'] ?? ''));
             $character = $character !== [] ? $character : null;
-            $origins[] = [
+            $origin = [
                 'x' => $candidate['x'] ?? 50,
                 'y' => $candidate['y'] ?? 50,
                 'visionDistance' => onlineTokenVisionDistance($candidate, $character),
                 'darkVision' => onlineTokenDarkVision($candidate, $character),
                 'source' => 'token',
             ];
+            if ($includeMist && !empty($map['visionZones'])) {
+                $origin['size'] = applicationTokenSpatialFootprint($candidate, $map)['size'] ?? 40;
+            }
+            $origins[] = $origin;
         }
     }
-    $occlusion = applicationActiveMapOcclusionState($map, $sceneTokens);
-    $visionMask = applicationComputeVisionMask($occlusion, $origins, $map['gridSize'] ?? 50);
-    return onlineVisiblePathPointTester($fog, $visionMask);
+    return [$map, applicationActiveMapOcclusionState($map, $sceneTokens), $origins];
+}
+
+function onlineMapMovementVisibility(PDO $connection, array &$records, array $map, string $accountId, string $sceneId, ?array $sceneTokens = null): Closure
+{
+    [$map, $occlusion, $origins] = onlineMapViewerSight($connection, $records, $map, $accountId, $sceneId, $sceneTokens);
+    $vision = applicationComputeVisionMask($occlusion, $origins, $map['gridSize'] ?? 50);
+    return onlineVisiblePathPointTester(applicationActiveMapFogState($map), $vision);
+}
+
+function onlineMapDirectAttackVisibility(PDO $connection, array &$records, array $map, string $accountId, string $sceneId, ?array $sceneTokens = null): Closure
+{
+    $layerId = onlineTokenLayerId([], $map);
+    $map = array_replace($map, applicationMapScaleSettings($map, $layerId));
+    [$map, $occlusion, $origins] = onlineMapViewerSight($connection, $records, $map, $accountId, $sceneId, $sceneTokens, true);
+    $grid = $map['gridSize'] ?? 50;
+    // The render mask keeps this strict mask and adds a separate token halo for silhouettes.
+    $vision = applicationComputeVisionMask($occlusion, $origins, $grid);
+    $fogCovers = applicationMaskPointTester(applicationActiveMapFogState($map));
+    $visionCovers = applicationMaskPointTester([...$vision, 'version' => XAR_FOG_MASK_VERSION]);
+    $clear = static fn (float $x, float $y): bool => !$fogCovers($x, $y) && !$visionCovers($x, $y);
+    $mistObservers = empty($map['visionZones']) ? [] : array_map(static fn (array $origin): array =>
+        [...$origin, 'mask' => applicationComputeVisionRenderMask($occlusion, [$origin], $grid)], $origins);
+    $mist = applicationCreateMistVision($map['visionZones'] ?? [],
+        [...$map, 'lightingMode' => $occlusion['lightingMode'], 'customLighting' => $occlusion['customLighting']], $mistObservers,
+        ['sceneId' => $sceneId, 'layerId' => $layerId]);
+    return static fn (array $target): bool => empty($target['hidden']) && empty($target['dimSilhouette']) && onlineTokenOnActiveLayer($target, $map)
+        && applicationTerrainBarrierPointVisible($target, $map, $clear) && applicationMistTokenVisibility($mist, $target) === 'clear';
 }
 
 function onlineAttackTargetVisible(PDO $connection, array &$records, array $map, array $target, string $accountId, string $sceneId, ?Closure $visible = null): bool
@@ -4071,7 +4103,16 @@ function onlinePendingAttackParties(PDO $connection, array &$records, array $att
         $load([$mapKey]);
         $visibilityMap = applicationDomainPayload($records, $mapKey);
         $accountId = (string) ($attack['accountId'] ?? '');
-        if ($visibility !== null) {
+        if (!$areaAttack && empty($attack['areaGateParentId'])) {
+            $viewKey = 'direct:'.$sceneId.':'.$accountId;
+            $targetView = $visibility[$viewKey] ?? null;
+            if ($targetView === null) {
+                $tokens = $map['tokens'] ?? onlineSceneTokensForLights($connection, $records, $queued, $sceneId);
+                $targetView = onlineMapDirectAttackVisibility($connection, $records, $queued[$mapKey]['payload'] ?? $visibilityMap, $accountId, $sceneId, $tokens);
+                if ($visibility !== null) $visibility[$viewKey] = $targetView;
+            }
+            $targetVisible = $targetView($target);
+        } elseif ($visibility !== null) {
             $test = $visibility[$sceneId.':'.$accountId] ??= onlineMapMovementVisibility($connection, $records, $visibilityMap, $accountId, $sceneId);
             $targetVisible = applicationTerrainBarrierPointVisible($target, $visibilityMap, $test);
         } else {
@@ -5183,7 +5224,7 @@ function onlineAttackApproachPlan(PDO $connection,array &$records,array &$pendin
         $level['_chargeVisible']=$vision['point'];
     } else {
         $level['_chargeVisible']=$isGm?static fn()=>true:onlineMapMovementVisibility($connection,$visibleRecords,$level,$actorId,$sceneId,$tokens);
-        if(!$isGm&&(!empty($target['hidden'])||!empty($target['dimSilhouette'])||!onlineAttackTargetVisible($connection,$visibleRecords,$level,$target,$actorId,$sceneId,$level['_chargeVisible'])))throw new RuntimeException('La cible n’est plus visible.',403);
+        if(!$isGm&&!onlineMapDirectAttackVisibility($connection,$visibleRecords,$level,$actorId,$sceneId,$tokens)($target))throw new RuntimeException('La cible n’est plus visible.',403);
     }
     $activity=$pending['activity']['payload']??applicationDomainPayload($records,'activity');
     return applicationPlanAttackApproach($attack,$level,$activity['abilityExecutions']??[],$activity['abilityMovementLeases']??[]);
@@ -5877,7 +5918,7 @@ function onlineAttackDiscordContent(array $attack): string
     $outcome = is_array($hit['outcome'] ?? null) ? $hit['outcome'] : [];
     $content = ($attack['areaAnchorOnly'] ?? false)
         ? '**' . safeOnlineDiscordLabel($attack['sourceName'] ?? 'Lanceur') . ' lance '
-            . safeOnlineDiscordLabel($attack['attackName'] ?? 'Capacité') . ' autour de lui**'
+            . safeOnlineDiscordLabel($attack['attackName'] ?? 'Capacité') . (isset($attack['targetPoint']) ? ' au sol**' : ' autour de lui**')
         : '**' . safeOnlineDiscordLabel($attack['sourceName'] ?? 'Attaquant')
             . ' attaque ' . safeOnlineDiscordLabel($attack['targetName'] ?? 'Cible') . ' avec ' . safeOnlineDiscordLabel($attack['attackName'] ?? 'Attaque') . '**';
     if (($outcome['automatic'] ?? false) === true) {

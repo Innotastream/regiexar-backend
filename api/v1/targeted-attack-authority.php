@@ -224,11 +224,15 @@ if (is_array($deduplicatedAttack)) {
     $complexExecutionId = trim((string) ($arguments['complexExecutionId'] ?? ''));
     $sourceSight = !$customArbitration && $mechanicsApplied === null && $mechanicsAbility === null && $complexExecutionId === '' && ($defenseApproval === null || ($defenseApproval['gate']['sourceSight'] ?? false) === true);
     $sourceVision = $sourceSight ? onlineAbilitySourceVisibility($map,$source,$sourceCharacter ?: null,$sceneId) : null;
-    $targetVisibility = !$sourceSight && !$isGm ? onlineMapMovementVisibility($connection,$records,$map,$accountId,$sceneId,$sceneTokens) : null;
-    $targetVisible = $sourceVision['token'] ?? static function (array $candidate) use ($connection,&$records,$map,$accountId,$sceneId,$isGm,$targetVisibility): bool {
-        return $isGm || onlineAttackTargetVisible($connection,$records,$map,$candidate,$accountId,$sceneId,$targetVisibility);
+    $targetVisibility = null;
+    $targetVisible = $sourceVision['token'] ?? static function (array $candidate) use ($connection,&$records,$map,$accountId,$sceneId,$isGm,$sceneTokens,&$targetVisibility): bool {
+        if ($isGm) return true;
+        $targetVisibility ??= onlineMapMovementVisibility($connection,$records,$map,$accountId,$sceneId,$sceneTokens);
+        return onlineAttackTargetVisible($connection,$records,$map,$candidate,$accountId,$sceneId,$targetVisibility);
     };
-    if (!$targetVisible($target)) {
+    $directTargetVisible = !$sourceSight && !$isGm
+        ? onlineMapDirectAttackVisibility($connection,$records,$map,$accountId,$sceneId,$sceneTokens) : $targetVisible;
+    if (!$directTargetVisible($target)) {
         rejectOnlineCommand($connection,403,'Cette cible n’est pas visible par le lanceur.','attack_target_hidden');
     }
     $damagePercent = 100;
@@ -443,7 +447,7 @@ if (is_array($deduplicatedAttack)) {
     foreach($requestedWeaponIds as $weaponTargetId){
         $key=onlineTokenDomainKey($sceneId,$weaponTargetId);$records=array_replace($records,applicationDomainRecords($connection,[$key]));$candidate=applicationDomainPayload($records,$key);
         $controller=onlineTokenControllerIdFromRecords($connection,$records,$candidate);
-        if($candidate===[]||$weaponTargetId===$source['id']||!empty($candidate['hidden'])||!onlineTokenOnActiveLayer($candidate,$map)||!$targetVisible($candidate))rejectOnlineCommand($connection,403,'Chaque cible doit être distincte, visible et sur le niveau actif.','weapon_target_forbidden');
+        if($candidate===[]||$weaponTargetId===$source['id']||!empty($candidate['hidden'])||!onlineTokenOnActiveLayer($candidate,$map)||!$directTargetVisible($candidate))rejectOnlineCommand($connection,403,'Chaque cible doit être distincte, visible et sur le niveau actif.','weapon_target_forbidden');
         if(onlineResourceNumber($candidate['maxHp']??0)<=0||onlineTokenIsDead($candidate,$controller!==''))rejectOnlineCommand($connection,409,'Une des cibles ne peut plus être attaquée.','weapon_target_unavailable');
         $rangeTarget=$mechanicsStrikePosition?[...$candidate,...$mechanicsStrikePosition]:$candidate;
         $rangeSource=$strikeSourcePosition?[...$source,...$strikeSourcePosition]:$source;
@@ -502,7 +506,7 @@ if (is_array($deduplicatedAttack)) {
     if ($attackKind === 'ability' && $chainDefinition === null) onlineAssertAbilityValidationAvailable($connection, $activity, $abilities[$abilityIndex], $source, true);
     $attackResultBonus=applicationAttackResultBonus($source,onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId);
     $drawArea = $weaponDraw !== null && validApplicationDamageTargeting($damageTargeting);
-    $liveAreaTargets=array_values(array_filter($areaTargetCandidates||$isWallCast||$drawArea?$areaTargetCandidates:[$target],static fn($token)=>(float)($token['maxHp']??0)>0&&!onlineTokenIsDead($token,onlineTokenControllerIdFromRecords($connection,$records,$token)!=='')));
+    $liveAreaTargets=array_values(array_filter($areaTargetCandidates||$aimedPoint!==null||$isWallCast||$drawArea?$areaTargetCandidates:[$target],static fn($token)=>(float)($token['maxHp']??0)>0&&!onlineTokenIsDead($token,onlineTokenControllerIdFromRecords($connection,$records,$token)!=='')));
     if ($defenseApproval !== null && is_array($defenseApproval['attack'] ?? null)
         && !onlineDefenseIdsEqual(array_column($liveAreaTargets, 'id'), $defenseApproval['gate']['targetTokenIds'])) {
         $currentIds = validApplicationDamageTargeting($damageTargeting) && !$singleAreaTarget
@@ -980,7 +984,7 @@ if (is_array($deduplicatedAttack)) {
         'characterName' => $attack['sourceName'],
         'targetName' => $attack['targetName'],
         'summary' => ($attack['areaAnchorOnly'] ?? false)
-            ? $attack['sourceName'] . ' lance ' . $attack['attackName'] . ' autour de lui'
+            ? $attack['sourceName'] . ' lance ' . $attack['attackName'] . ($aimedPoint !== null ? ' au sol' : ' autour de lui')
             : $attack['sourceName'] . ' attaque ' . $attack['targetName'] . ' avec ' . $attack['attackName'],
         'detail' => $attackActivityDetail,
     ]);

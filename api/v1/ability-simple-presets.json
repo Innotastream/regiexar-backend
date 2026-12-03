@@ -277,11 +277,17 @@
     "revision": 1,
     "effect": "damage",
     "targetingUpgradeOnly": true,
+    "fixedGroundTargeting": true,
     "values": {
       "damageTargeting": {
         "mode": "area",
         "origin": "point",
         "radiusCells": 4
+      },
+      "persistentArea": {
+        "version": 1,
+        "kind": "lunar-light",
+        "turns": 5
       }
     }
   },

@@ -95,6 +95,7 @@ function validApplicationAbilityEffects(array $entry): bool {
         applicationDamageVariants($entry['damageVariants']??null);
         $persistentArea=applicationPersistentArea($entry['persistentArea']??null);
         if($persistentArea!==null&&(($entry['effect']??'damage')!=='damage'||($entry['damageTargeting']['mode']??'')!=='area'||($entry['damageTargeting']['shape']??'')==='cone'))return false;
+        if(($persistentArea['kind']??'')==='lunar-light'&&($entry['id']??'')!==XAR_LUNAR_LIGHT_ABILITY_ID)return false;
         $areaVariants=applicationAreaVariants($entry['areaVariants']??null);
         if($areaVariants!==[]&&(($entry['effect']??'damage')!=='damage'||($entry['damageTargeting']['mode']??'')!=='area'||($entry['damageTargeting']['shape']??'')==='cone'))return false;
         applicationAbilityItemRequirement($entry['itemRequirement']??null);

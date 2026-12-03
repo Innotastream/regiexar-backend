@@ -154,7 +154,30 @@ function applicationConfiguredAbilityRules(array $source): array {
         }
         if(!empty($preset['deviceUpgradeOnly'])&&($configured['device']['kind']??'')==='beam'){return [...$configured,'device'=>[...$preset['values']['device'],...$configured['device']],...(!empty($preset['values']['description'])&&($configured['device']['unlimitedRange']??true)&&($configured['device']['affectUnseen']??true)&&!($applied!==null&&$applied['id']===$preset['presetId']&&$applied['revision']>=$preset['revision'])?['description'=>$preset['values']['description']]:[]),...(!($applied!==null&&$applied['id']===$preset['presetId']&&$applied['revision']>=$preset['revision'])?['rulePreset'=>['id'=>$preset['presetId'],'revision'=>$preset['revision']]]:[])];}
         if(!empty($preset['upgradeOnly'])&&$applied!==null&&$applied['id']===$preset['presetId']&&$applied['revision']<$preset['revision'])return [...$configured,...$preset['upgradeValues'],'rulePreset'=>['id'=>$preset['presetId'],'revision'=>$preset['revision']]];
-        if(!empty($preset['targetingUpgradeOnly'])&&!($applied!==null&&$applied['id']===$preset['presetId']&&$applied['revision']>=$preset['revision']))return [...$configured,'damageTargeting'=>['affectCaster'=>true,'affectAllies'=>true,'affectEnemies'=>true,...($preset['targetingDefaults']??[]),...($configured['damageTargeting']??[]),...$preset['values']['damageTargeting']],...(!empty($preset['values']['description'])?['description'=>$preset['values']['description']]:[]),'rulePreset'=>['id'=>$preset['presetId'],'revision'=>$preset['revision']]];
+        if(!empty($preset['targetingUpgradeOnly'])){
+            $targeting = is_array($configured['damageTargeting'] ?? null) ? $configured['damageTargeting'] : [];
+            $targetingPreset = $preset['values']['damageTargeting'];
+            if ($applied === null || $applied['id'] !== $preset['presetId'] || $applied['revision'] < $preset['revision']) {
+                $targeting = ['affectCaster'=>true,'affectAllies'=>true,'affectEnemies'=>true,
+                    ...($preset['targetingDefaults']??[]),...$targeting,...$targetingPreset];
+                $configured['damageTargeting'] = $targeting;
+                if (!empty($preset['values']['description'])) $configured['description'] = $preset['values']['description'];
+                $configured['rulePreset'] = ['id'=>$preset['presetId'],'revision'=>$preset['revision']];
+            }
+            if (($preset['fixedGroundTargeting'] ?? false) === true) {
+                $radius = $targeting['radiusCells'] ?? null;
+                $validRadius = (is_int($radius) || is_float($radius)) && $radius >= 0.5 && $radius <= 20
+                    && floor($radius * 2) === $radius * 2.0;
+                $configured['damageTargeting'] = [...$targeting, 'mode'=>'area', 'origin'=>'point',
+                    'radiusCells'=>$validRadius ? $radius : $targetingPreset['radiusCells']];
+                unset($configured['damageTargeting']['singleTargetHalfMana'], $configured['damageTargeting']['shape'],
+                    $configured['damageTargeting']['lengthCells'], $configured['damageTargeting']['defenseSelection']);
+                if (isset($preset['values']['persistentArea'])) {
+                    $configured['persistentArea'] = $preset['values']['persistentArea'];
+                }
+            }
+            return $configured;
+        }
         if($applied!==null&&$applied['id']===$preset['presetId']&&$applied['revision']<$preset['revision']&&!empty($preset['rangeUpgradeOnly'])){
             $upgraded=[...$configured,...($preset['upgradeValues']??[]),'rulePreset'=>['id'=>$preset['presetId'],'revision'=>$preset['revision']]];
             if(!isset($preset['rangeUpgradeRevision'])||$applied['revision']<$preset['rangeUpgradeRevision']){

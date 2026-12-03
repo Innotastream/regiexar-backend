@@ -11,6 +11,25 @@ $result = runCommand($db, 'token.roll', ['requestId'=>'stream-joker-regression-0
     'layerId'=>'ground', 'tokenId'=>'token-player', 'kind'=>'joker']);
 requireTactical($result->status === 200, 'The authoritative Joker command succeeds.');
 $state = domainsToApplicationState(applicationDomainRecords($db), $db->revision);
+$healthProjection = $state;
+foreach ($healthProjection['map']['tokens'] as &$unit) {
+    if ($unit['id'] === 'token-monster') { $unit['hp'] = 0; $unit['maxHp'] = '50'; }
+    if ($unit['id'] === 'token-monster-two') { $unit['hp'] = 0; $unit['maxHp'] = 0; }
+}
+unset($unit);
+foreach ([false, true] as $streamPov) {
+    $healthView = publicPlayerState($healthProjection, ['id'=>'account-player'], [], $streamPov);
+    $tokensById = array_column($healthView['map']['tokens'], null, 'id');
+    $knockedOut = $tokensById['token-monster'];
+    $decoration = $tokensById['token-monster-two'];
+    requireTactical($knockedOut['hasHealth'] === true && $knockedOut['publicHealth'] === 'down'
+        && $decoration['hasHealth'] === false && $decoration['publicHealth'] === 'down',
+        'Player and Stream distinguish a knocked-out unit with a legacy string maximum from scenery with no health pool.');
+    foreach ([$knockedOut, $decoration] as $projectedToken) {
+        requireTactical(!array_key_exists('hp', $projectedToken) && !array_key_exists('maxHp', $projectedToken),
+            'Health pool availability exposes no private health numbers.');
+    }
+}
 $jokerId = $result->body['roll']['id'];
 $views = [];
 foreach ([false, true] as $streamPov) {

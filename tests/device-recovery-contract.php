@@ -50,6 +50,69 @@ requireDevice($private->payload('character:character-player')['resources']['mana
 requireDevice($private->payload('items')['instances'][dsIndex($private->payload('items')['instances'],'private-bolt-one')]['location']['kind']==='consumed','Native shot consumes the exact creator ammunition');
 requireDevice($private->payload('table')===$beforeTable&&$private->payload('map:scene-one')===$beforeMap&&$private->payload('map:private-scene')===$map,'Device commands never move the published scene or floor');
 
+$sightDb=fixture();
+$sightDb->put('initiative:scene-one',['active'=>false,'round'=>1]);
+$sightMap=['activeLayerId'=>'ground','grid'=>false,'gridSize'=>50,'naturalWidth'=>1000,'naturalHeight'=>1000,
+    'vision'=>['version'=>1,'enabled'=>true,'distance'=>10,'shared'=>false,'isolatedPlayerIds'=>[]]];
+$sightDb->put('map:scene-one',$sightMap);
+$sightSheet=$sightDb->payload('character:character-player');
+$sightSheet['resources']['mana']=$sightSheet['resources']['maxMana']=100;
+$sightSheet['stats']['dexterity']=100;
+$sightSheet['visionDistance']=10;
+$sightSheet['abilities'][]=['id'=>'sight-launcher','name'=>'Lanceur de recette','effect'=>'device','formula'=>'0','castingStatId'=>'',
+    'device'=>dsDefinition(['kind'=>'launcher','ammoTemplateId'=>'sight-bolt'])];
+$sightDb->put('character:character-player',$sightSheet);
+$sightSource=synchronizeOnlineCharacterToken($sightDb->payload('token:scene-one:token-player'),$sightSheet);
+$sightDb->put('token:scene-one:token-player',[...$sightSource,'x'=>25,'y'=>50,'layerId'=>'ground']);
+$sightTarget=$sightDb->payload('token:scene-one:token-monster');
+$sightDb->put('token:scene-one:token-monster',[...$sightTarget,'x'=>40,'y'=>50,'layerId'=>'ground','hp'=>100,'maxHp'=>100]);
+$sightDb->put('items',['version'=>1,'templates'=>[['id'=>'sight-bolt','name'=>'Carreau de recette','kind'=>'object']],
+    'instances'=>[['id'=>'sight-ammo','templateId'=>'sight-bolt','revision'=>1,'location'=>['kind'=>'inventory','characterId'=>'character-player']]]]);
+$sightArgs=['sceneId'=>'scene-one','layerId'=>'ground','characterId'=>'character-player','sourceTokenId'=>'token-player'];
+$sightDevice=deviceCommand($sightDb,'device.deploy',[...$sightArgs,'abilityId'=>'sight-launcher']);
+requireDevice($sightDevice->status===200,'The player deploys their launcher on the published map.');
+$sightFire=[...$sightArgs,'deviceId'=>$sightDevice->body['deviceId'],'targetTokenId'=>'token-monster','statId'=>'character-stat-dexterity','mana'=>5,'opposed'=>false];
+$mistMap=[...$sightMap,'visionZones'=>[applicationCreateVisionZone(['id'=>'launcher-mist','sceneId'=>'scene-one','layerId'=>'ground',
+    'sourceTokenId'=>'token-player','targetPoint'=>['x'=>50,'y'=>50],'radiusCells'=>4])]];
+$sightDb->put('map:scene-one',$mistMap);
+$playerView=static function (MemoryConnection $db): array {
+    $snapshot=domainsToApplicationState(applicationDomainRecords($db),$db->revision);
+    return array_column(publicPlayerState($snapshot,['id'=>'account-player'],[])['map']['tokens'],null,'id');
+};
+$silhouette=$playerView($sightDb)['token-monster']??[];
+requireDevice(!empty($silhouette['dimSilhouette'])&&!array_key_exists('hasHealth',$silhouette),'Mist projects the target as an anonymous silhouette.');
+$beforeRefusal=$sightDb->domains;
+$refused=deviceCommand($sightDb,'launcher.fire',$sightFire);
+requireDevice($refused->status===403&&($refused->body['code']??'')==='attack_target_hidden'&&$sightDb->domains===$beforeRefusal,
+    'The player cannot fire on a silhouette. No mana, ammunition or combat record changes.');
+$gmSightDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$sightDb->domains));
+requireDevice(deviceCommand($gmSightDb,'launcher.fire',$sightFire,$gm)->status===200,'The GM retains manual targeting through mist.');
+
+$sightDb->put('map:scene-one',$sightMap);
+$visibleTarget=$playerView($sightDb)['token-monster']??[];
+requireDevice(($visibleTarget['hasHealth']??null)===true&&!array_key_exists('hp',$visibleTarget)&&!array_key_exists('maxHp',$visibleTarget),
+    'A visible target can take damage while its numerical health stays private.');
+$readyToFire=array_map(static fn(array $entry):array=>$entry['payload'],$sightDb->domains);
+for($attempt=0;$attempt<32;$attempt++){
+    $clearShotDb=new MemoryConnection($readyToFire);
+    $clearShot=deviceCommand($clearShotDb,'launcher.fire',$sightFire);
+    requireDevice($clearShot->status===200,'The player can fire while the target is clearly visible.');
+    if(($clearShot->body['attack']['status']??'')==='pending')break;
+}
+requireDevice(($clearShot->body['attack']['status']??'')==='pending','An actual shot awaits damage approval outside combat.');
+requireDevice($clearShotDb->payload('character:character-player')['resources']['mana']===95
+    && $clearShotDb->payload('items')['instances'][0]['location']['kind']==='consumed','A clear shot pays its five mana and one exact bolt.');
+$decision=['attackId'=>$clearShot->body['attack']['id'],'decision'=>'approve','confirmed'=>true];
+$clearShotDb->put('map:scene-one',$mistMap);
+$beforeDecision=$clearShotDb->domains;
+$blockedDecision=runCommand($clearShotDb,'token.attack.resolve',$decision,true,'account-gm');
+requireDevice($blockedDecision->status===409&&($blockedDecision->body['code']??'')==='attack_target_hidden'&&$clearShotDb->domains===$beforeDecision,
+    'An outstanding player shot cannot apply damage while its target is now a silhouette.');
+$clearShotDb->put('map:scene-one',$sightMap);
+$approvedShot=runCommand($clearShotDb,'token.attack.resolve',$decision,true,'account-gm');
+requireDevice($approvedShot->status===200&&$clearShotDb->payload('token:scene-one:token-monster')['hp']<100
+    &&$clearShotDb->payload('character:character-player')['resources']['mana']===95,'Once visible again the same shot resolves with no new cost.');
+
 $beam=['id'=>'hidden-beam','name'=>'Rayon fictif','revision'=>1,'status'=>'active','creatorCharacterId'=>'creator','sceneId'=>'private-scene','layerId'=>'upper','x'=>73,'y'=>22,'mark'=>['x'=>90,'y'=>22],'mana'=>88,'waitingForConsent'=>true,'definition'=>dsDefinition(['kind'=>'beam']),'participants'=>[['characterId'=>'creator','status'=>'approved','mana'=>88],['characterId'=>'guest','status'=>'pending']]];
 $characters=[['id'=>'creator','ownerPlayerId'=>'one'],['id'=>'guest','ownerPlayerId'=>'two']];
 $projection=publicDeviceStore(['devices'=>[$beam]],['id'=>'two'],$characters,['sceneId'=>'scene-one','layerId'=>'ground'],static fn()=>false);

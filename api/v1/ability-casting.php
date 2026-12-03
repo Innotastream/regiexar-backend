@@ -627,7 +627,9 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
     }
     $completionCue=applicationOutcomeCompletionCue($plan,$cast);
     unset($cast['prayerRollCueEventId']);
-    if(($cast['success']??false)===true&&empty($plan['deferCue'])&&empty($plan['persistentArea'])&&applicationSpellVisual($plan['spellVisual']??null)!==null)$completionCue['spell']=applicationSpellVisual($plan['spellVisual']);
+    if(($cast['success']??false)===true&&empty($plan['deferCue'])
+        &&(empty($plan['persistentArea'])||($plan['persistentArea']['kind']??'')==='lunar-light')
+        &&applicationSpellVisual($plan['spellVisual']??null)!==null)$completionCue['spell']=applicationSpellVisual($plan['spellVisual']);
     $cueEventId = empty($plan['deferCue'])&&(is_array($completionCue['sound']??null)||($completionCue['visual']['kind']??'')==='message'||applicationAbilityIcon($completionCue['icon']??null)!==null||applicationSpellVisual($completionCue['spell']??null)!==null)
         ? appendApplicationAbilityCueEvent($activity, $completionCue, (string) $plan['sceneId'],
             (string) ($cast['roll']['mapEvent']['layerId'] ?? $source['layerId'] ?? 'ground'), (string) ($source['id'] ?? ''),
@@ -712,6 +714,8 @@ function onlineSimpleAbilityRoll(PDO $connection, array &$records, array &$pendi
     if ($index < 0) rejectOnlineCommand($connection, 404, 'Cette compétence n’existe plus.', 'token_ability_missing');
     $ability = $abilities[$index];
     if (($ability['effect'] ?? 'damage') !== 'damage') rejectOnlineCommand($connection, 400, 'Utilisez cette capacité comme soin ou métamorphose depuis un pion placé.', 'ability_effect_required');
+    if ($continuation === null && (applicationSimpleAbilityPresets()[$ability['id']]['fixedGroundTargeting'] ?? false) === true)
+        rejectOnlineCommand($connection, 400, 'Visez un point de la carte pour cette zone.', 'mechanics_attack_required');
     if($continuation===null && (!empty($ability['castGate'])||!empty($ability['damageVariants'])||!empty($ability['attackEnhancement'])||!empty($ability['infusion']['enabled'])||!empty($ability['useWeaponDamage'])||!empty($ability['conditionRider'])||!empty($ability['projectile'])||!empty($ability['castingChoices'])))rejectOnlineCommand($connection,400,'Cette compétence se lance comme une attaque avec cible, arme et réglages de mana.','mechanics_attack_required');
     $extended = ($ability['activationHpMaxPercent'] ?? 0)>0 || ($ability['hpCost'] ?? 0) > 0 || ($ability['fatigueCost'] ?? 0) > 0 || ($ability['difficultyIncrement'] ?? 0) > 0 || in_array($ability['restRecharge'] ?? '', ['short', 'long'], true) || array_key_exists('castingStatId', $ability) || ($ability['manaCost'] ?? 0) > 0 || ($ability['cooldownRounds'] ?? 0) > 0;
     $hasCastingCheck = trim((string) ($ability['castingStatId'] ?? '')) !== '';

@@ -237,12 +237,15 @@ test("les attaques ciblées et opposées restent autoritaires sans divulguer l�
   assert.match(attack, /if \(\$isGm\)[\s\S]*?attack_source_not_visible[\s\S]*?attack_target_not_visible/);
   assert.doesNotMatch(attack, /attack_source_not_gm_creature|attack_target_not_player/);
   assert.match(attack, /if \(\$isGm\)[\s\S]*?\$source === \[\][\s\S]*?\$target === \[\][\s\S]*?\$source\['id'\]/);
-  // A targeted game attack uses the attacker's sight for both accounts.
-  // Only an explicit GM arbitration or a legacy execution takes the fallback.
+  // An ability or weapon normally uses the caster's sight. Direct player
+  // targets on the alternate path still require clear visibility.
   assert.match(attack, /\$sourceSight = !\$customArbitration[^;\n]+;/);
   assert.match(attack, /\$sourceVision = \$sourceSight \? onlineAbilitySourceVisibility\(\$map,\$source,\$sourceCharacter \?: null,\$sceneId\) : null;/);
-  assert.match(attack, /\$targetVisible = \$sourceVision\['token'\] \?\? static function[^\n]+\n\s+return \$isGm \|\| onlineAttackTargetVisible\(/);
-  assert.match(attack, /if \(!\$targetVisible\(\$target\)\) \{\s*rejectOnlineCommand\(\$connection,\s*403,[^;]+attack_target_hidden'\)/);
+  assert.match(attack, /\$targetVisible = \$sourceVision\['token'\] \?\? static function/);
+  assert.match(attack, /\$directTargetVisible = !\$sourceSight && !\$isGm\s*\? onlineMapDirectAttackVisibility\([^;]+\) : \$targetVisible;/);
+  assert.match(attack, /if \(!\$directTargetVisible\(\$target\)\) \{\s*rejectOnlineCommand\(\$connection,\s*403,[^;]+attack_target_hidden'\)/);
+  const pendingParties = online.slice(online.indexOf("function onlinePendingAttackParties("), online.indexOf("function onlineAttackArmorPercent("));
+  assert.match(pendingParties, /if \(!\$areaAttack && empty\(\$attack\['areaGateParentId'\]\)\) \{[\s\S]+?onlineMapDirectAttackVisibility\(/);
   assert.doesNotMatch(attack, /L’attaque ciblée doit être portée par un joueur/);
   assert.match(attack, /onlineAttackTargetVisible/);
   assert.match(attack, /normalizeOnlineWeaponAttacks/);
