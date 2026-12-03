@@ -140,8 +140,22 @@ function onlinePublicRevealedRoll(array $roll): array {
     return [...$public, 'visibility' => 'public', 'revealed' => true, 'gmRevealed' => true, 'revealedAt' => $roll['revealedAt'] ?? ''];
 }
 
+function onlineRollHasPrivateDamage(array $roll): bool {
+    return (($roll['mapEvent']['kind'] ?? '') === 'damage' && ($roll['mapEvent']['applied'] ?? false) !== true)
+        || in_array($roll['rollKind'] ?? '', ['damage', 'custom-damage'], true)
+        || (!isset($roll['mapEvent']) && !isset($roll['outcome']) && preg_match('/^Dégâts(?:\s|$)/u', (string) ($roll['label'] ?? '')) === 1);
+}
+
+function onlineMarkRollRevealed(array &$roll, string $sceneId, string $revealedAt): array {
+    $roll['revealed'] = true;
+    $roll['gmRevealed'] = true;
+    $roll['revealedAt'] = $revealedAt;
+    return ['rollId' => $roll['id'], 'sceneId' => $sceneId, 'revealedAt' => $revealedAt];
+}
+
 function onlineGmRevealRoll(PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments): array {
     if (($identity['effective_mode'] ?? '') !== 'gm' || ($identity['permanent_role'] ?? '') !== 'gm') rejectOnlineCommand($connection, 403, 'Seul le MJ peut révéler un jet.', 'gm_required');
+    if (array_key_exists('rollIds', $arguments)) return onlineGmRevealRollBatch($connection, $records, $pending, $table, $identity, $arguments);
     $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
     $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
     $rollId = (string) ($arguments['rollId'] ?? '');
@@ -152,17 +166,69 @@ function onlineGmRevealRoll(PDO $connection, array &$records, array &$pending, a
     if (($roll['revealed'] ?? false) === true || ($roll['visibility'] ?? '') === 'public') return ['deduplicated' => true];
     $sceneId = (string) ($roll['mapEvent']['sceneId'] ?? $roll['sourceSceneId'] ?? '');
     if ($sceneId !== '' && $sceneId !== onlineActiveSceneId($table)) rejectOnlineCommand($connection, 409, 'La scène de ce jet n’est pas diffusée.', 'roll_scene_private');
-    if ((($roll['mapEvent']['kind'] ?? '') === 'damage' && ($roll['mapEvent']['applied'] ?? false) !== true)
-        || in_array($roll['rollKind'] ?? '', ['damage', 'custom-damage'], true)
-        || (!isset($roll['mapEvent']) && !isset($roll['outcome']) && preg_match('/^Dégâts(?:\s|$)/u', (string) ($roll['label'] ?? '')) === 1))
+    if (onlineRollHasPrivateDamage($roll))
         rejectOnlineCommand($connection, 409, 'Seuls les dégâts déjà appliqués peuvent être révélés.', 'unapplied_damage_private');
-    $roll['revealed'] = true; $roll['gmRevealed'] = true; $roll['revealedAt'] = gmdate('c');
+    $entry = onlineMarkRollRevealed($roll, $sceneId, gmdate('c'));
     $activity['rolls'][$index] = $roll;
-    $activity['rollRevelations'] = array_slice([['rollId' => $rollId, 'sceneId' => $sceneId, 'revealedAt' => $roll['revealedAt']], ...($activity['rollRevelations'] ?? [])], 0, 500);
+    $activity['rollRevelations'] = array_slice([$entry, ...($activity['rollRevelations'] ?? [])], 0, 500);
     queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
     onlineAppendPlayerAction($connection, $records, $pending, $identity, $sceneId,
         ['kind' => 'roll-reveal', 'characterName' => $roll['characterName'] ?? 'MJ', 'summary' => 'Révèle un jet aux joueurs']);
     return ['roll' => onlinePublicRevealedRoll($roll), 'deduplicated' => false];
+}
+
+function onlineGmRevealRollBatch(PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments): array {
+    $ids = $arguments['rollIds'];
+    if (!is_array($ids) || !array_is_list($ids) || $ids === [] || count($ids) > 100) {
+        rejectOnlineCommand($connection, 400, 'Références de jets invalides.', 'invalid_roll_reveal_batch');
+    }
+    foreach ($ids as $id) {
+        if (!is_string($id) || trim($id) === '' || strlen($id) > 180) {
+            rejectOnlineCommand($connection, 400, 'Références de jets invalides.', 'invalid_roll_reveal_batch');
+        }
+    }
+    $sceneId = $arguments['sceneId'] ?? null;
+    $activeScene = onlineActiveSceneId($table);
+    if ($activeScene === '' || $sceneId !== $activeScene) {
+        rejectOnlineCommand($connection, 409, 'La scène diffusée a changé.', 'roll_reveal_scene_changed');
+    }
+    if (($table['tacticalSync']['paused'] ?? false) === true) {
+        $key = 'presentation:' . $activeScene;
+        $records = array_replace($records, applicationDomainRecords($connection, [$key]));
+        $presentation = $pending[$key]['payload'] ?? applicationDomainPayload($records, $key);
+        $publishedScene = is_array($presentation['activeScene'] ?? null) ? ($presentation['activeScene']['id'] ?? '') : $activeScene;
+        if ($publishedScene !== $sceneId) {
+            rejectOnlineCommand($connection, 409, 'La scène diffusée a changé.', 'roll_reveal_scene_changed');
+        }
+    }
+    $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
+    $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
+    $known = array_column($activity['rollRevelations'] ?? [], null, 'rollId');
+    $indices = [];
+    foreach ($activity['rolls'] ?? [] as $index => $roll) if (isset($roll['id'])) $indices[$roll['id']] = $index;
+    $entries = $rolls = $newRolls = [];
+    $revealedAt = gmdate('c');
+    foreach (array_unique($ids) as $id) {
+        $index = $indices[$id] ?? null;
+        if ($index === null) continue;
+        $roll = $activity['rolls'][$index];
+        $rollScene = (string) (($roll['mapEvent']['sceneId'] ?? '') ?: ($roll['sourceSceneId'] ?? ''));
+        if ($rollScene !== $sceneId || onlineRollHasPrivateDamage($roll)) continue;
+        if (isset($known[$id])) {
+            $rolls[] = onlinePublicRevealedRoll([...$roll, 'revealedAt' => $known[$id]['revealedAt'] ?? '']);
+        } elseif (($roll['revealed'] ?? false) !== true && ($roll['visibility'] ?? '') !== 'public') {
+            $entries[] = onlineMarkRollRevealed($roll, $sceneId, $revealedAt);
+            $activity['rolls'][$index] = $roll;
+            $projected = onlinePublicRevealedRoll($roll);
+            $rolls[] = $projected;
+            $newRolls[] = $projected;
+        }
+    }
+    if ($entries === []) return ['rolls' => $rolls, 'deduplicated' => true];
+    $activity['rollRevelations'] = array_slice([...$entries, ...($activity['rollRevelations'] ?? [])], 0, 500);
+    onlineAppendPlayerAction($connection, $records, $pending, $identity, $sceneId,
+        ['kind' => 'roll-reveal', 'characterName' => 'MJ', 'summary' => count($entries) . ' jet(s) révélé(s) aux joueurs'], $activity);
+    return ['rolls' => $rolls, 'deduplicated' => false, 'discordContent' => onlineDiscordRevealedRollsContent($newRolls)];
 }
 
 function onlineStackableEffectCommand(PDO $connection,array &$records,array &$pending,array $identity,array $arguments): array {

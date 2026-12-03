@@ -6158,6 +6158,29 @@ function onlineDiscordResultRollContent(array $result): string
     return substr(implode("\n\n", array_map('onlineDiscordRollContent', applicationPublicResultRolls($result))), 0, 1900);
 }
 
+function onlineDiscordRevealedRollsContent(array $rolls): string
+{
+    $count = count($rolls);
+    $message = '**' . $count . ' jets révélés**';
+    $label = static fn(mixed $value): string => onlineUtf8ByteSlice(safeOnlineDiscordLabel($value), 180);
+    foreach ($rolls as $index => $roll) {
+        $presentation = applicationRollPresentation($roll);
+        $kept = array_filter($presentation['calculations'], static fn(array $calculation): bool => !$calculation['ignored']);
+        $line = implode(' · ', array_filter([
+            $label($presentation['character']),
+            $label($presentation['type']),
+            implode(' / ', array_map(static fn(array $calculation): string => $label($calculation['total']), $kept)),
+            $label($presentation['outcome'])
+        ], static fn(string $part): bool => $part !== ''));
+        if (strlen($message) + strlen($line) + 1 > 1800) {
+            $message .= "\n… " . ($count - $index) . ' autre(s) jet(s) dans le journal de la Régie.';
+            break;
+        }
+        $message .= "\n" . $line;
+    }
+    return $message;
+}
+
 function tryPostOnlineDiscordText(PDO $connection, array $configuration, string $target, string $content): array
 {
     try {
@@ -6632,6 +6655,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
     $body = readJsonBody(2 * 1024 * 1024);
     $command = trim((string) ($body['command'] ?? ''));
     $arguments = is_array($body['payload'] ?? null) ? $body['payload'] : [];
+    $automaticRevealBatch = $command === 'roll.reveal' && array_key_exists('rollIds', $arguments);
     $accountId = (string) $identity['id'];
     $isGm = (string) $identity['effective_mode'] === 'gm' && (string) $identity['permanent_role'] === 'gm';
     ensureDomainStoreInitialized($connection);
@@ -8467,7 +8491,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             onlineDeviceRememberResult($records, $pending, $mechanicsArguments['arguments']['requestId'], $result);
         }
         $compactComplex = false;
-        $complexExecutionId = trim((string) ($arguments['complexExecutionId'] ?? $arguments['executionId'] ?? $result['execution']['id'] ?? ''));
+        $complexExecutionId = $automaticRevealBatch ? '' : trim((string) ($arguments['complexExecutionId'] ?? $arguments['executionId'] ?? $result['execution']['id'] ?? ''));
         if ($complexExecutionId === '' && in_array($command, ['token.attack.oppose', 'token.attack.resolve'], true)) {
             $resolvedAttackId = (string) ($arguments['attackId'] ?? $result['attack']['id'] ?? '');
             $activityForLookup = is_array($pending['activity']['payload'] ?? null)
@@ -8549,16 +8573,28 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
         $publicResultRolls = applicationPublicResultRolls($result);
-        if (!$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond'], true) && ($result['check']['status']??'')!=='awaiting-validation' && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
+        if (!$automaticRevealBatch && !$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond'], true) && ($result['check']['status']??'')!=='awaiting-validation' && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
             $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', onlineDiscordResultRollContent($result));
             $result['discordPosted'] = $discord['posted'];
             $result['discordError'] = $discord['error'];
         }
         if (is_string($result['discordContent'] ?? null) && $result['discordContent'] !== '') {
-            $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $result['discordContent']);
-            $result['discordPosted'] = $discord['posted'];
-            $result['discordError'] = $discord['error'];
+            $content = $result['discordContent'];
             unset($result['discordContent']);
+            if ($automaticRevealBatch && function_exists('fastcgi_finish_request')) {
+                register_shutdown_function(static function () use ($connection, $configuration, $content): void {
+                    ignore_user_abort(true);
+                    fastcgi_finish_request();
+                    $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
+                    if ($discord['error'] !== '' && function_exists('recordBackendDiagnostic')) {
+                        recordBackendDiagnostic(['source' => 'php-discord', 'code' => 'roll_reveal_discord_failed', 'message' => $discord['error']]);
+                    }
+                });
+            } else {
+                $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
+                $result['discordPosted'] = $discord['posted'];
+                $result['discordError'] = $discord['error'];
+            }
         }
         if(!$isGm)$result=onlinePublicEnvironmentalResult($connection,$identity,$result);
         sendJson(($result['pendingValidation'] ?? false) === true ? 202 : 200, ['ok' => true, 'revision' => $revision, ...$result]);
