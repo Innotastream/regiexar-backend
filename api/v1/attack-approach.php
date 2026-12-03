@@ -39,8 +39,11 @@ function applicationPlanAttackApproach(array $context,array $map,array $executio
     $ax=$body['x']*$d['width']/100;$ay=$body['y']*$d['height']/100;$dx=($chosen['x']-$body['x'])*$d['width']/100;$dy=($chosen['y']-$body['y'])*$d['height']/100;
     foreach($tokens as $other){if(isset($ids[$other['id']])||!empty($other['mountedOnTokenId'])||($other['layerId']??'ground')!==$layer||!is_numeric($other['x']??null)||!is_numeric($other['y']??null))continue;
         if($other['id']===$crossedBodyId&&empty($other['terrainBarrier'])&&empty($other['fixedStructure']))continue;
-        $ox=$other['x']*$d['width']/100-$ax;$oy=$other['y']*$d['height']/100-$ay;$t=max(0,min(1,($ox*$dx+$oy*$dy)/(($dx*$dx+$dy*$dy)?:1)));$needed=applicationApproachContactRadius($body,$other,$allowPawnContact);$start=hypot($ox,$oy);$closest=hypot($ox-$t*$dx,$oy-$t*$dy);$end=hypot($ox-$dx,$oy-$dy);
-        if($end<$needed-1e-6||$closest<min($needed,$start)-1e-6)applicationAttackApproachFailure('Cette case ou son trajet n’est pas libre.');
+        $ox=$other['x']*$d['width']/100-$ax;$oy=$other['y']*$d['height']/100-$ay;$needed=applicationApproachContactRadius($body,$other,$allowPawnContact);
+        if(hypot($ox-$dx,$oy-$dy)<$needed-1e-6)applicationAttackApproachFailure('La case d’arrivée est occupée.');
+        if($allowPawnContact&&empty($other['terrainBarrier'])&&empty($other['fixedStructure'])&&empty($other['immovable']))continue;
+        $t=max(0,min(1,($ox*$dx+$oy*$dy)/(($dx*$dx+$dy*$dy)?:1)));
+        if(hypot($ox-$t*$dx,$oy-$t*$dy)<min($needed,hypot($ox,$oy))-1e-6)applicationAttackApproachFailure('Ce trajet n’est pas libre.');
     }
     $copy=static fn($t)=>['x'=>$t['x'],'y'=>$t['y'],'size'=>(float)($t['size']??40)];
     return ['from'=>$copy($body),'to'=>$copy($destination),'path'=>[['x'=>$body['x'],'y'=>$body['y']],['x'=>$chosen['x'],'y'=>$chosen['y']]],'moved'=>hypot($dx,$dy)>1e-6,'durationMs'=>$config['durationMs'],'physicalTokenId'=>$body['id'],...(($context['mountedMovement']??false)===true?['mountedMovement'=>true]:[]),...($dismount?['dismountTokenIds'=>[$source['id']]]:[]),'moves'=>array_map(static fn($t)=>['tokenId'=>$t['id'],'from'=>$copy($dismount?$body:$t),'to'=>$copy([...$t,'x'=>$chosen['x'],'y'=>$chosen['y']])],$group)];

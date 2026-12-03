@@ -71,18 +71,18 @@ specialCheck($r->status===200,'Foudroiement alone can cross its selected target:
 specialCheck($db->payload('token:scene-one:token-player')['x']===$after['x'],'Native final position is on the far side');
 
 $near=['x'=>76.5,'y'=>50];
-foreach([null,'immovable','too-close','centre'] as $fixtureCase) {
+foreach([null,'immovable','too-close','centre','occupied-landing'] as $fixtureCase) {
     $db=approachFixture();
     $spot=$near;
     if($fixtureCase==='centre')$spot['x']=80;
     if($fixtureCase==='too-close')$spot['x']=77;
     $other=$db->payload('token:scene-one:token-monster-two');
-    $db->put('token:scene-one:token-monster-two',[...$other,'x'=>50,'y'=>53.5,'size'=>40,'immovable'=>$fixtureCase==='immovable']);
+    $db->put('token:scene-one:token-monster-two',[...$other,'x'=>$fixtureCase==='occupied-landing'?$spot['x']:50,'y'=>50,'size'=>40,'immovable'=>$fixtureCase==='immovable']);
     $before=$db->domains;
     $native=runCommand($db,'token.attack',approachAttack(['requestId'=>'foudroiement-grazing-'.randomToken(16),'approachPoint'=>$spot]));
     if($fixtureCase===null){
         specialCheck($native->status===200&&$db->payload('token:scene-one:token-player')['x']===76.5
-            && $db->payload('character:character-player')['fatigue']['current']===10,'The real command accepts shallow destination and swept contacts between pawns.');
+            && $db->payload('character:character-player')['fatigue']['current']===10,'The real command crosses a mobile pawn and accepts shallow landing contacts.');
     }else{
         specialCheck($native->status===409&&$db->domains===$before,'Strong overlap, centre or immovable obstacle prevents the command without a mutation.');
     }
