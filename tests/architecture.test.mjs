@@ -10,7 +10,7 @@ function assertSharedGmCommands(source) {
   const guard = source.match(/if \(\$isGm && !in_array\(\$command, \[([^\]]+)\], true\) && !in_array\(\s*\$command,\s*\[([^\]]+)\],\s*true\s*\)\)/);
   assert.ok(guard, "la liste commune doit rester sous le contrôle du mode MJ");
   const parseCommands = (list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1]).sort();
-  assert.deepEqual(parseCommands(guard[1]), ["ability.mixture", "map.animation", "map.time-weather", "rest.recover", "strategy-break", "table-tokens", "token.initiative.batch"]);
+  assert.deepEqual(parseCommands(guard[1]), ["ability.mixture", "map.animation", "map.time-weather", "rest.recover", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
   const actual = parseCommands(guard[2]);
   assert.equal(new Set(actual).size, actual.length, "aucune commande commune en double");
   assert.deepEqual(actual.sort(), [...expectedSharedGmCommands].sort());

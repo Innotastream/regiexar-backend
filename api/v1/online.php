@@ -26,6 +26,7 @@ require_once __DIR__ . '/movement-effect-projection.php';
 require_once __DIR__ . '/area-cast-authority.php';
 require_once __DIR__.'/targeted-attack-authority.php';
 require_once __DIR__.'/total-opposition.php';
+require_once __DIR__.'/attack-series.php';
 require_once __DIR__.'/monster-reinforcement.php';
 
 const XAR_CONNECTION_SECONDS = 45;
@@ -3705,7 +3706,7 @@ function applyOnlineLightCarryCommand(
 }
 
 function onlineResolvePendingAttackDecision(PDO $connection, array &$records, array &$pending, array $identity,
-    string $attackId, string $decision, bool $automatic = false, ?array &$visibility = null): ?array
+    string $attackId, string $decision, bool $automatic = false, ?array &$visibility = null, ?array $validatedParties = null): ?array
 {
     $result = [];
     $explicitRefusal = $decision === 'reject';
@@ -3731,7 +3732,7 @@ function onlineResolvePendingAttackDecision(PDO $connection, array &$records, ar
     if ((string) ($attack['status'] ?? '') !== 'pending') {
         rejectOnlineCommand($connection, 409, 'Cette attaque attend d’abord un jet d’opposition.', 'opposition_required');
     }
-    $parties = null;
+    $parties = $validatedParties;
     $skipPrimary = false;
     $skipAll = false;
     $skippedTargets = [];
@@ -6583,7 +6584,7 @@ function onlineGroupedDiceDiscord(string $command, array $arguments, array $resu
 {
     return $compactComplex || match ($command) {
         'roll.reveal' => array_key_exists('rollIds', $arguments),
-        'token.attack.area.oppose', 'token.attack.area.resolve', 'rest.recover' => true,
+        'token.attack.area.oppose', 'token.attack.area.resolve', 'rest.recover', 'token.attack.series' => true,
         'token.attack.resolve' => array_key_exists('attackIds', $arguments),
         'token.attack' => count(array_filter($result['areaAttacks'] ?? [],
             static fn(array $attack): bool => empty($attack['areaAnchorOnly']))) > 1,
@@ -6640,7 +6641,7 @@ function tryPostOnlineDiscordText(PDO $connection, array $configuration, string 
 
 function onlinePerformAttackOpposition(
     PDO $connection, array &$records, array &$pending, array $identity, array $arguments, bool $isGm, string $sceneId,
-    bool $automatic = false
+    bool $automatic = false, ?array $validatedParties = null
 ): array {
     $accountId = (string) $identity['id'];
     $result = [];
@@ -6745,7 +6746,7 @@ function onlinePerformAttackOpposition(
             ]);
             $result['attack'] = $attack;
         } else {
-            $parties = onlinePendingAttackParties($connection, $records, $attack);
+            $parties = $validatedParties ?? onlinePendingAttackParties($connection, $records, $attack);
             $targetKey = $parties['targetKey'];
             $target = $pending[$targetKey]['payload'] ?? $parties['target'];
             $defenderAccountId = $parties['targetController'];
@@ -7114,7 +7115,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($isGm && !in_array($command, ['strategy-break','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover'], true) && !in_array(
+        if ($isGm && !in_array($command, ['strategy-break','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series'], true) && !in_array(
             $command,
             ['timer.delete', 'luck.reset', 'unit.friendly-fire', 'mechanics.command', 'passage.create', 'passage.visibility', 'passage.edit', 'passage.link', 'passage.remove', 'passage.use', 'ensure-player', 'admin.character.delete', 'token.move', 'token.mount', 'door.interact', 'rest.announce', 'item.category.create', 'item.template.delete', 'item.quick.create', 'item.equipment.create', 'item.equipment.update', 'item.equipment.set', 'item.equipment.set.delete', 'item.equipment.equip', 'item.vessel.request','item.vessel.resolve','item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate','item.template.create', 'item.template.update', 'item.spawn', 'item.move', 'item.configure', 'item.transfer', 'item.drop', 'item.pickup', 'item.loot', 'item.favorite.set', 'item.consume', 'item.effects.rest', 'item.destroy', 'tokens.layers', 'tokens.transform', 'token.clone', 'token.reinforce', 'token.conditions.update', 'character.conditions.update', 'light.carry', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond', 'token.roll', 'roll.reveal', 'combat.effect.remove', 'combat.effect.stack', 'combat.effect.periodic-hp', 'combat.dot.resolve', 'action.undo', 'token.attack', 'token.attack.oppose', 'token.attack.area.oppose', 'token.attack.resolve', 'token.attack.area.resolve', 'ping'],
             true
@@ -7884,6 +7885,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
             $result = onlinePerformAttackOpposition($connection, $records, $pending, $identity, $arguments, $isGm, $sceneId);
         } elseif ($command === 'token.attack.area.oppose') {
             $result = onlinePerformAreaOppositions($connection, $records, $pending, $identity, $arguments, $isGm, $sceneId);
+        } elseif ($command === 'token.attack.series') {
+            $result = onlinePerformAttackSeries($connection, $records, $pending, $identity, $arguments, $sceneId);
         } elseif ($command === 'token.attack.resolve') {
             if (!$isGm) rejectOnlineCommand($connection, 403, 'La validation des dégâts est réservée au MJ.', 'gm_required');
             $decision = $arguments['decision'] ?? null;
@@ -8681,7 +8684,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
             onlineDeviceRememberResult($records, $pending, $mechanicsArguments['arguments']['requestId'], $result);
         }
         $compactComplex = false;
-        $complexExecutionId = $automaticRevealBatch ? '' : trim((string) ($arguments['complexExecutionId'] ?? $arguments['executionId'] ?? $result['execution']['id'] ?? ''));
+        $complexExecutionId = $automaticRevealBatch || ($command === 'token.attack.series' && !empty($result['deduplicated']))
+            ? '' : trim((string) ($arguments['complexExecutionId'] ?? $arguments['executionId'] ?? $result['execution']['id'] ?? ''));
         if ($complexExecutionId === '' && in_array($command, ['token.attack.oppose', 'token.attack.resolve'], true)) {
             $resolvedAttackId = (string) ($arguments['attackId'] ?? $result['attack']['id'] ?? '');
             $activityForLookup = is_array($pending['activity']['payload'] ?? null)
