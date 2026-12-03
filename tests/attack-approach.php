@@ -37,6 +37,37 @@ $after=['x'=>$target['x']+6,'y'=>$target['y']];
 $r=runCommand($db,'token.attack',approachAttack(['requestId'=>'opposite-lightning-'.randomToken(16),'approachPoint'=>$after]));
 specialCheck($r->status===200,'Foudroiement alone can cross its selected target: '.json_encode($r->body));
 specialCheck($db->payload('token:scene-one:token-player')['x']===$after['x'],'Native final position is on the far side');
+
+$near=['x'=>76.5,'y'=>50];
+foreach([null,'immovable','too-close','centre'] as $fixtureCase) {
+    $db=approachFixture();
+    $spot=$near;
+    if($fixtureCase==='centre')$spot['x']=80;
+    if($fixtureCase==='too-close')$spot['x']=77;
+    $other=$db->payload('token:scene-one:token-monster-two');
+    $db->put('token:scene-one:token-monster-two',[...$other,'x'=>50,'y'=>53.5,'size'=>40,'immovable'=>$fixtureCase==='immovable']);
+    $before=$db->domains;
+    $native=runCommand($db,'token.attack',approachAttack(['requestId'=>'foudroiement-grazing-'.randomToken(16),'approachPoint'=>$spot]));
+    if($fixtureCase===null){
+        specialCheck($native->status===200&&$db->payload('token:scene-one:token-player')['x']===76.5
+            && $db->payload('character:character-player')['fatigue']['current']===10,'The real command accepts shallow destination and swept contacts between pawns.');
+    }else{
+        specialCheck($native->status===409&&$db->domains===$before,'Strong overlap, centre or immovable obstacle prevents the command without a mutation.');
+    }
+}
+$source=['id'=>'from','x'=>20,'y'=>50,'size'=>40,'layerId'=>'ground'];
+$target=['id'=>'rider','x'=>80,'y'=>50,'size'=>30,'layerId'=>'ground','mountedOnTokenId'=>'mount'];
+$mount=['id'=>'mount','x'=>80,'y'=>50,'size'=>160,'layerId'=>'ground'];
+$map=['grid'=>false,'gridSize'=>50,'naturalWidth'=>1000,'naturalHeight'=>1000,'activeLayerId'=>'ground','tokens'=>[$source,$target,$mount]];
+$approach=['sceneId'=>'scene-one','sourceTokenId'=>'from','targetTokenId'=>'rider','attackKind'=>'ability','attackId'=>APPROACH_ABILITY_TEST,
+    'attackApproach'=>['version'=>1,'mode'=>'contact','durationMs'=>250],'approachPoint'=>['x'=>70.5,'y'=>50]];
+specialCheck(applicationPlanAttackApproach($approach,$map)['to']['x']===70.5,'The actual mount footprint permits 5 pixels of grazing contact.');
+$otherSkill=[...$approach,'attackId'=>'ordinary-approach'];
+foreach([[$otherSkill,$map],[$approach,[...$map,'tokens'=>[$source,$target,[...$mount,'immovable'=>true]]]]] as [$context,$level]) {
+    $blocked=false;
+    try { applicationPlanAttackApproach($context,$level); } catch(RuntimeException $error) { $blocked=$error->getCode()===409; }
+    specialCheck($blocked,'An ordinary ability or immovable target mount retains the full footprint.');
+}
 foreach ([false,true] as $gm) {
     $account=$gm?'account-gm':'account-player';
     $db=approachFixture();
