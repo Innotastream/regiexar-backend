@@ -256,6 +256,8 @@ jobs:
           sudo apt-get install -y php-mysql
           php -r 'exit(extension_loaded("pdo_mysql") ? 0 : 1);'
           set -o pipefail
+          php tests/mysql-release-session-continuity.php | tee mysql-release-session-continuity.log
+          grep -Fq 'Local MySQL release session continuity integration passed.' mysql-release-session-continuity.log
           php tests/mysql-media-concurrency.php | tee mysql-concurrency.log
           grep -Fq 'Local MySQL concurrency integration passed.' mysql-concurrency.log
           php tests/mysql-character-lore.php | tee mysql-character-lore.log

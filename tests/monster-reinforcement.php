@@ -102,6 +102,63 @@ $classifications = array_intersect_key($reinforced->body['token'] ?? [], array_f
 specialCheck($reinforced->status === 200 && $classifications === array_intersect_key($neutral, $classifications)
     && count($classifications) === 3, 'The reinforcement retains explicit bestiary classification.');
 
+$serveuseModel = ['id'=>'token-template-615aab02-8b6f-484a-949c-e071ae6bc016', 'name'=>'Serveuse',
+    'weaponAttacks'=>$goblin['weaponAttacks'], 'damageDice'=>'1d30'];
+$civilian = [...$goblin, 'name'=>'Serveuse', 'frameVariant'=>'player', 'nonCombatant'=>true, 'hidden'=>false,
+    'weaponAttacks'=>[], 'damageDice'=>'', 'abilities'=>[], 'libraryTemplateId'=>$serveuseModel['id']];
+foreach ([
+    'Serveuse historique'=>[$civilian,$serveuseModel],
+    'PNJ pacifique sans arme'=>[[...$civilian,'name'=>'Marchande','bestiaryRole'=>'peaceful','libraryTemplateId'=>null],[]],
+    'Gobelin pacifique sans arme'=>[[...$civilian,'name'=>'Gobelin','bestiaryRole'=>'peaceful','frameVariant'=>'creature'], $serveuseModel],
+] as $label => [$source,$model]) {
+    $db = specialFixture();
+    $db->put($sourceKey, $source);
+    if ($model !== []) $db->put('library', ['tokenLibrary'=>[$model]]);
+    $beforeCount = count($db->payload('token-index:scene-one')['order']);
+    $denied = runCommand($db, 'token.reinforce', $request);
+    specialCheck($denied->status === 403, "$label : renfort réservé au MJ.");
+
+    $response = runCommand($db, 'token.reinforce', $request, true, 'account-gm');
+    $npc = $response->body['token'] ?? [];
+    specialCheck($response->status === 200 && $npc['name'] === $source['name'] && $npc['frameVariant'] === $source['frameVariant'],
+        "$label : le MJ crée un renfort avec le cadre et le nom du pion.");
+    specialCheck($npc['bestiaryRole'] === 'peaceful' && $npc['nonCombatant'] === true && $npc['hp'] === $npc['maxHp']
+        && $npc['weaponAttacks'] === [] && $npc['damageDice'] === '' && $npc['abilities'] === [],
+        "$label : le camp, le statut hors combat et l’absence d’attaque sont conservés.");
+    $key = 'token:scene-one:'.$npc['id'];
+    $replay = runCommand($db, 'token.reinforce', $request, true, 'account-gm');
+    specialCheck($replay->status === 200 && $replay->body['deduplicated'] === true && $replay->body['token'] === $db->payload($key)
+        && $replay->body['token']['id'] === $npc['id'] && $db->payload($sourceKey) === $source
+        && count($db->payload('token-index:scene-one')['order']) === $beforeCount + 1,
+        "$label : le reçu préserve un seul nouveau pion et le pion source.");
+}
+
+$db = specialFixture();
+$db->put('library', ['tokenLibrary'=>[$serveuseModel]]);
+$beforeCount = count($db->payload('token-index:scene-one')['order']);
+foreach ([
+    ['bestiaryRole'=>'enemy'],
+    ['bestiaryRole'=>'neutral'],
+    ['allied'=>true],
+    ['terrainBarrier'=>['version'=>1]],
+    ['fixedStructure'=>['version'=>1]],
+    ['artworkOnly'=>true],
+    ['immovable'=>true],
+    ['controllerPlayerId'=>'account-player'],
+    ['controlEffect'=>['controllerId'=>'account-player']],
+    ['playerControlled'=>true],
+    ['characterId'=>'character-player'],
+    ['linkedTokenId'=>'token-player'],
+    ['maxHp'=>0],
+] as $excluded) {
+    $db->put($sourceKey, [...$civilian,...$excluded]);
+    $denied = runCommand($db, 'token.reinforce', $request, true, 'account-gm');
+    specialCheck($denied->status === 409 && $denied->body['code'] === 'token_reinforce_unavailable'
+        && count($db->payload('token-index:scene-one')['order']) === $beforeCount
+        && ($db->payload('activity')['resourceReceipts'] ?? []) === [],
+        'L’exclusion '.array_key_first($excluded).' reste appliquée sans création ni reçu.');
+}
+
 $db = specialFixture();
 $db->put($sourceKey, $goblin);
 $forbiddenLayer = runCommand($db, 'token.reinforce', [...$request,'layerId'=>'upper'], true, 'account-gm');

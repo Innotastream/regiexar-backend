@@ -19,6 +19,18 @@ function applicationMonsterReinforcementIsGoblin(string $name, string $templateN
     return false;
 }
 
+function applicationMonsterReinforcementIsPeaceful(array $source, array $template): bool
+{
+    if (($source['allied'] ?? false) === true) return false;
+    $role = $source['bestiaryRole'] ?? '';
+    if (in_array($role, ['peaceful', 'neutral', 'enemy'], true)) return $role === 'peaceful';
+    if (($template['allied'] ?? false) === true) return false;
+    $templateRole = $template['bestiaryRole'] ?? '';
+    if (in_array($templateRole, ['peaceful', 'neutral', 'enemy'], true)) return $templateRole === 'peaceful';
+    return ($template['id'] ?? '') === 'token-template-615aab02-8b6f-484a-949c-e071ae6bc016'
+        && ($template['name'] ?? '') === 'Serveuse';
+}
+
 function applicationMonsterReinforcementWeapons(array $source): array
 {
     $configured = is_array($source['weaponAttacks'] ?? null) ? $source['weaponAttacks'] : [];
@@ -62,7 +74,8 @@ function applicationMonsterReinforcementStats(array $stats, callable $randomInt)
 
 function applicationMonsterReinforcementProfile(array $source, array $template, array $weapons, callable $randomInt): array
 {
-    $goblin = applicationMonsterReinforcementIsGoblin((string) ($source['name'] ?? ''), (string) ($template['name'] ?? ''));
+    $goblin = !applicationMonsterReinforcementIsPeaceful($source, $template)
+        && applicationMonsterReinforcementIsGoblin((string) ($source['name'] ?? ''), (string) ($template['name'] ?? ''));
     $maxHp = max(1, min(1000000000, (int) round((float) $source['maxHp'])));
     $variationPercent = match (true) {
         $maxHp <= 50 => 30,
@@ -142,9 +155,10 @@ function applyOnlineMonsterReinforcementCommand(PDO $connection, array &$records
         rejectOnlineCommand($connection, 409, 'Le pion n’est plus sur le niveau actif de cette scène.', 'stale_token_layer');
     }
     $frame = normalizeOnlineTokenFrameVariant($source['frameVariant'] ?? null);
-    if (!in_array($frame, ['creature','elite','boss'], true)
-        || applicationIsNonCombatant($source) || !empty($source['immovable']) || !empty($source['artworkOnly'])
+    if (!empty($source['terrainBarrier']) || !empty($source['fixedStructure'])
+        || !empty($source['immovable']) || !empty($source['artworkOnly'])
         || !empty($source['characterId']) || !empty($source['controllerPlayerId']) || !empty($source['linkedTokenId'])
+        || ($source['playerControlled'] ?? false) === true || !empty($source['controlEffect']['controllerId'])
         || !is_numeric($source['maxHp'] ?? null) || !is_finite((float) $source['maxHp']) || $source['maxHp'] <= 0
         || !validApplicationDomainNumber($source['x'] ?? null, 0, 100)
         || !validApplicationDomainNumber($source['y'] ?? null, 0, 100)) {
@@ -153,17 +167,23 @@ function applyOnlineMonsterReinforcementCommand(PDO $connection, array &$records
     $weapons = applicationMonsterReinforcementWeapons($source);
     $template = [];
     $sourceName = (string) ($source['name'] ?? '');
-    if (!empty($source['libraryTemplateId']) && ($weapons === [] || !applicationMonsterReinforcementIsGoblin($sourceName, ''))) {
+    if (!empty($source['libraryTemplateId'])) {
         $records = array_replace($records, applicationDomainRecords($connection, ['library']));
         foreach (applicationDomainPayload($records, 'library')['tokenLibrary'] ?? [] as $entry) {
             if (($entry['id'] ?? null) === $source['libraryTemplateId']) { $template = $entry; break; }
         }
     }
-    if ($weapons === [] && $template !== []) $weapons = applicationMonsterReinforcementWeapons($template);
-    $hasAbility = array_filter(is_array($source['abilities'] ?? null) ? $source['abilities'] : [], static fn($ability): bool =>
-        is_array($ability) && is_string($ability['id'] ?? null) && $ability['id'] !== '' && ($ability['enabled'] ?? true) !== false);
-    if ($weapons === [] && $hasAbility === []) {
-        rejectOnlineCommand($connection, 409, 'Cette créature doit avoir au moins une attaque ou une compétence.', 'token_reinforce_unavailable');
+    $peaceful = applicationMonsterReinforcementIsPeaceful($source, $template);
+    if (!$peaceful) {
+        if (!in_array($frame, ['creature','elite','boss'], true) || applicationIsNonCombatant($source)) {
+            rejectOnlineCommand($connection, 409, 'Ce pion ne peut pas appeler de renfort.', 'token_reinforce_unavailable');
+        }
+        if ($weapons === [] && $template !== []) $weapons = applicationMonsterReinforcementWeapons($template);
+        $hasAbility = array_filter(is_array($source['abilities'] ?? null) ? $source['abilities'] : [], static fn($ability): bool =>
+            is_array($ability) && is_string($ability['id'] ?? null) && $ability['id'] !== '' && ($ability['enabled'] ?? true) !== false);
+        if ($weapons === [] && $hasAbility === []) {
+            rejectOnlineCommand($connection, 409, 'Cette créature doit avoir au moins une attaque ou une compétence.', 'token_reinforce_unavailable');
+        }
     }
     if (count($order) >= 2000) rejectOnlineCommand($connection, 409, 'La scène a atteint sa limite de pions.', 'token_limit');
 
@@ -173,7 +193,7 @@ function applyOnlineMonsterReinforcementCommand(PDO $connection, array &$records
         if ($other !== [] && onlineTokenLayerId($other, $map) === $layerId) $sameLayer[] = [...$other, 'layerId'=>$layerId];
     }
     $templateName = (string) ($template['name'] ?? '');
-    $renamedGoblin = !applicationMonsterReinforcementIsGoblin($sourceName, '') && applicationMonsterReinforcementIsGoblin($sourceName, $templateName);
+    $renamedGoblin = !$peaceful && !applicationMonsterReinforcementIsGoblin($sourceName, '') && applicationMonsterReinforcementIsGoblin($sourceName, $templateName);
     $base = applicationMonsterReinforcementBaseName($renamedGoblin ? $templateName : $sourceName);
     $name = rtrim(onlineUtf8ByteSlice($base, 120));
     $now = (int) floor(microtime(true) * 1000);
@@ -182,7 +202,8 @@ function applyOnlineMonsterReinforcementCommand(PDO $connection, array &$records
         ...array_intersect_key($source, array_flip(['image', 'frameVariant', 'color', 'size', 'sizeCategory', 'armorCategory', 'armor',
             'magicArmorCategory', 'magicArmor', 'elementalResistances', 'temporalPerception', 'visionDistance', 'darkVision',
             'abilities', 'passiveAbilities', 'conditionImmunities', 'friendlyFire', 'initiativeBonus', 'hidden', 'revealDetailsToPlayers',
-            'allied', 'bestiaryRole', 'bestiaryRank', 'bestiaryProfile', 'hitThreshold', 'mountable', 'mountControllable', 'maxRiders', 'notes', 'gmNotes'])),
+            'allied', 'bestiaryRole', 'bestiaryRank', 'bestiaryProfile', 'nonCombatant', 'hitThreshold', 'mountable', 'mountControllable', 'maxRiders', 'notes', 'gmNotes'])),
+        ...($peaceful ? ['bestiaryRole'=>'peaceful'] : []),
         ...applicationMonsterReinforcementProfile($source, $template, $weapons, 'random_int'),
         'id'=>'token-'.randomToken(16), 'name'=>$name, 'frameVariant'=>$frame,
         'layerId'=>$layerId, 'followCharacter'=>false, 'characterId'=>null, 'controllerPlayerId'=>null, 'linkedTokenId'=>null,

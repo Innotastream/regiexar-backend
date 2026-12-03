@@ -19,22 +19,30 @@ final class PolicyResponse extends RuntimeException
 {
     public function __construct(public int $status, public array $body) { parent::__construct('HTTP ' . $status); }
 }
-final class PolicyConnection extends PDO { public function __construct() {} }
+final class PolicyConnection extends PDO
+{
+    public function __construct() {}
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        throw new RuntimeException('La transition ne doit pas interroger le drainage pour admettre une version hors liste.');
+    }
+}
 function sendJson(int $status, array $body): never { throw new PolicyResponse($status, $body); }
 function sendError(int $status, string $message, string $code = ''): never { sendJson($status, ['error' => $message, 'code' => $code]); }
-function requestSessionToken(): string { return ''; }
+function requestSessionToken(): string { return str_repeat('a', 43); }
 function checkPolicy(bool $condition, string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
     $GLOBALS['checks'] = ($GLOBALS['checks'] ?? 0) + 1;
 }
 
-$currentVersion = '4.5.0';
-$allowedVersions = [$currentVersion];
+$minimumVersion = '4.5.0';
+$currentVersion = '4.5.1';
+$allowedVersions = [$minimumVersion, $currentVersion];
 $policy = clientPolicy(['client' => ['enforce' => false, 'minimumVersion' => '1.0.0', 'latestVersion' => '99.0.0']]);
-checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === true, 'La connexion exige la version exacte du client.');
-checkPolicy($policy['allowedVersions'] === $allowedVersions, 'La 4.5.0 est la seule version admise.');
-checkPolicy($policy['minimumVersion'] === $currentVersion && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.0 comme minimum et dernière version.');
+checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === false, 'La connexion exige une des deux versions de transition.');
+checkPolicy($policy['allowedVersions'] === $allowedVersions, 'Les versions 4.5.0 et 4.5.1 sont les seules versions admises.');
+checkPolicy($policy['minimumVersion'] === $minimumVersion && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.0 comme minimum et la 4.5.1 comme dernière version.');
 checkPolicy($policy['storeId'] === '9N5N5M67N704', 'Le Store reste inchangé.');
 $manifest = json_decode(file_get_contents(__DIR__ . '/../manifest.json'), true, 512, JSON_THROW_ON_ERROR);
 checkPolicy($manifest['allowedApplicationVersions'] === $policy['allowedVersions'], 'Le manifeste et la politique concordent.');
@@ -57,7 +65,7 @@ foreach (['gm', 'player'] as $mode) {
         requireSupportedClient($connection, []);
         checkPolicy(true, "$mode $version atteint la vérification des identifiants.");
     }
-    foreach (['4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0-beta', '4.5.1'] as $version) {
+    foreach (['4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0-beta', '4.5.1-beta', '4.5.2'] as $version) {
         $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
         try { requireSupportedClient($connection, []); throw new RuntimeException("Version admise à tort : $version"); }
         catch (PolicyResponse $response) { checkPolicy($response->status === 426, "$mode $version doit être refusé."); }
@@ -69,7 +77,8 @@ foreach (['gm', 'player'] as $mode) {
             checkPolicy($response->status === 426, "$mode $version doit être refusé.");
             checkPolicy($response->body['allowedVersions'] === $allowedVersions
                 && $response->body['latestVersion'] === $currentVersion
-                && $response->body['exactVersion'] === true
+                && $response->body['minimumVersion'] === $minimumVersion
+                && $response->body['exactVersion'] === false
                 && $response->body['code'] === 'client_update_required', 'Le refus décrit la mise à jour requise sans bloquer la santé publique.');
         }
     }

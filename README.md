@@ -1,3 +1,11 @@
+## Candidat backend 0.19.35 pour les clients 4.5.0 et 4.5.1 — 3 décembre 2026
+
+Le build `client-4-5-1-belier-position-20261203-1` accompagne le correctif Windows du déplacement après Bélier. La connexion admet uniquement les clients **4.5.0** et **4.5.1**. Le minimum est **4.5.0** et la version annoncée est **4.5.1**.
+
+Le MJ peut créer un renfort d’un PNJ pacifique autonome, même sans attaque, comme la Serveuse. Le renfort conserve son camp et son statut hors combat, ainsi que l’absence d’attaque du pion source.
+
+Les sessions ouvertes sous le backend **0.19.34** restent valides jusqu’à leur expiration, y compris les flux temps réel déjà ouverts. Elles conservent leur génération. Les autres générations restent soumises au drainage de **30 secondes**, sans dérogation à la liste des clients admis. Le schéma SQL reste **29**.
+
 ## Candidat backend 0.19.34 pour le client 4.5.0 — 3 décembre 2026
 
 Le build `client-4-5-0-empreinte-zones-20261203-1` utilise la grille de l’étage concerné pour les zones carrées et coniques. Le Feu grégeois, la Brume réparatrice et l’Irradiation tiennent compte du bord du pion ou de sa monture dans leurs zones persistantes.

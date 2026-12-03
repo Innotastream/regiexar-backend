@@ -3,10 +3,11 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.34';
-const XAR_BACKEND_BUILD = 'client-4-5-0-empreinte-zones-20261203-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.0';
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.0'];
+const XAR_BACKEND_VERSION = '0.19.35';
+const XAR_BACKEND_BUILD = 'client-4-5-1-belier-position-20261203-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.1';
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.0', '4.5.1'];
+const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0.19.34';
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 29;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
@@ -173,6 +174,11 @@ function clientPolicy(array $configuration): array
 
 function drainingBackendSession(PDO $connection): bool
 {
+    // The compatible release retains its sessions, but every request still
+    // has to present one of the two explicitly allowed application versions.
+    if (XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION !== null) {
+        return false;
+    }
     $token = requestSessionToken();
     if ($token === '') {
         return false;
@@ -1232,6 +1238,12 @@ function synchronizeBackendRelease(PDO $connection): void
         $state = backendReleaseState($connection);
         $releaseStatus = requireBackendReleaseAuthority($state);
         $currentGeneration = $releaseStatus === 'current';
+        // An open stream on the preceding build compares the generation stored
+        // on its session to its own build. Keep that value until session expiry.
+        $sessionVersions = [
+            ':backend_version' => XAR_BACKEND_VERSION,
+            ':retained_backend_version' => XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION ?? XAR_BACKEND_VERSION,
+        ];
         if ($releaseStatus === 'initialize' || $releaseStatus === 'upgrade') {
             $connection->beginTransaction();
             try {
@@ -1246,9 +1258,12 @@ function synchronizeBackendRelease(PDO $connection): void
                 $takeover = $connection->prepare(
                     'UPDATE accounts a SET a.takeover_requested_at = UTC_TIMESTAMP(3), a.takeover_request_id = NULL '
                     . 'WHERE EXISTS (SELECT 1 FROM auth_sessions s WHERE s.account_id = a.id '
-                    . 'AND s.backend_version <> :backend_version)'
+                    . 'AND s.backend_version NOT IN (:backend_version, :retained_backend_version)) '
+                    . 'AND NOT EXISTS (SELECT 1 FROM auth_sessions s WHERE s.account_id = a.id '
+                    . 'AND s.backend_version = :retained_account_version AND s.expires_at > UTC_TIMESTAMP(3) '
+                    . 'AND s.auth_revision = a.auth_revision AND a.revoked_at IS NULL)'
                 );
-                $takeover->execute([':backend_version' => XAR_BACKEND_VERSION]);
+                $takeover->execute([...$sessionVersions, ':retained_account_version' => $sessionVersions[':retained_backend_version']]);
                 $connection->commit();
             } catch (Throwable $error) {
                 if ($connection->inTransaction()) {
@@ -1267,13 +1282,13 @@ function synchronizeBackendRelease(PDO $connection): void
         try {
             $deleteConnections = $connection->prepare(
                 'DELETE c FROM live_connections c JOIN auth_sessions s ON s.token_hash = c.session_token_hash '
-                . 'WHERE s.backend_version <> :backend_version'
+                . 'WHERE s.backend_version NOT IN (:backend_version, :retained_backend_version)'
             );
-            $deleteConnections->execute([':backend_version' => XAR_BACKEND_VERSION]);
+            $deleteConnections->execute($sessionVersions);
             $deleteSessions = $connection->prepare(
-                'DELETE FROM auth_sessions WHERE backend_version <> :backend_version'
+                'DELETE FROM auth_sessions WHERE backend_version NOT IN (:backend_version, :retained_backend_version)'
             );
-            $deleteSessions->execute([':backend_version' => XAR_BACKEND_VERSION]);
+            $deleteSessions->execute($sessionVersions);
             $completed = $connection->prepare(
                 'UPDATE backend_release_state SET drain_completed_at = UTC_TIMESTAMP(3) '
                 . 'WHERE singleton_id = 1 AND backend_version = :backend_version AND drain_completed_at IS NULL'
@@ -1597,7 +1612,8 @@ function resolveSession(PDO $connection, string $token, bool $touch = true): ?ar
 
 function backendSessionNeedsHandoff(array $identity): bool
 {
-    return !hash_equals(XAR_BACKEND_VERSION, (string) ($identity['session_backend_version'] ?? ''));
+    return !in_array((string) ($identity['session_backend_version'] ?? ''),
+        [XAR_BACKEND_VERSION, XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION], true);
 }
 
 function rateBucket(string $usernameKey): string
