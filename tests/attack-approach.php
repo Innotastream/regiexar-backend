@@ -12,6 +12,38 @@ $locked=runCommand($db,'token.move',['sceneId'=>'scene-one','layerId'=>'ground',
 $action=$activity['combatActions'][0];$undo=['requestId'=>'approach-undo-'.randomToken(16),'actionId'=>$action['actionIds'][0]];$r=runCommand($db,'action.undo',$undo,true);specialCheck($r->status===200,'Undo approach: '.json_encode($r->body));specialCheck($db->payload('token:scene-one:token-player')['x']===20,'Undo restores departure');specialCheck($db->payload('token:scene-one:token-monster')['hp']===500,'Undo restores damage');specialCheck($db->payload('character:character-player')['fatigue']['current']===0,'Undo restores costs');specialCheck(empty($db->payload('activity')['abilityMovementLeases']),'Undo removes lease');specialCheck(empty($db->payload('activity')['abilityCueEvents']),'Undo removes visual event');
 $db=approachFixture();$initiative=$db->payload('initiative:scene-one');$initiative['active']=false;$db->put('initiative:scene-one',$initiative);$pending=runCommand($db,'token.attack',approachAttack(['requestId'=>'approach-pending-'.randomToken(16)]));specialCheck($pending->status===200&&$pending->body['attack']['status']==='pending','Outside combat awaits GM');specialCheck($db->payload('token:scene-one:token-player')['x']===20,'No premature move while awaiting GM');
 $target=$db->payload('token:scene-one:token-monster');$target['x']=95;$db->put('token:scene-one:token-monster',$target);$approve=runCommand($db,'token.attack.resolve',['attackId'=>$pending->body['attack']['id'],'decision'=>'approve','confirmed'=>true],true);specialCheck($approve->status===409,'Moved target revalidated before resolution');specialCheck($db->payload('token:scene-one:token-monster')['hp']===500&&$db->payload('token:scene-one:token-player')['x']===20,'Failed late validation applies neither movement nor damage');specialCheck(count($db->payload('activity')['pendingAttacks'])===1,'Failed resolution preserves pending action for MJ');
+foreach(['approve','reject'] as $decision){
+    $db=approachFixture();
+    $initiative=$db->payload('initiative:scene-one');$initiative['active']=false;$db->put('initiative:scene-one',$initiative);
+    $pending=runCommand($db,'token.attack',approachAttack(['requestId'=>'approach-cue-pending-'.randomToken(16)]));
+    specialCheck($pending->body['attack']['status']==='pending'&&empty($db->payload('activity')['abilityCueEvents']),
+        'The out-of-combat approach retains its movement and visual until a GM decides.');
+    $attackId=$pending->body['attack']['id'];
+    $args=['attackId'=>$attackId,'decision'=>$decision,'confirmed'=>true];
+    $resolved=runCommand($db,'token.attack.resolve',$args,true,'account-gm');
+    $events=$db->payload('activity')['abilityCueEvents']??[];
+    specialCheck($resolved->status===200,'The outstanding approach can be resolved.');
+    if($decision==='approve'){
+        $spell=$events[0]['completionCue']['spell']??[];
+        specialCheck(count($events)===1&&$events[0]['id']==='attack-visual-'.$attackId
+            && ($spell['presetId']??'')==='ethereal-dash-cross'&&$spell['source']['x']===74
+            && $spell['movementDash']['source']['x']===20&&$db->payload('token:scene-one:token-monster')['hp']===493,
+            'Approval applies damage and sends one visual with the same authoritative departure and arrival: '.json_encode([$events,$db->payload('token:scene-one:token-monster')['hp'],$resolved->body['attack']['approachApplied']??null]));
+        $snapshot=domainsToApplicationState(applicationDomainRecords($db),$db->revision);
+        $visible=publicPlayerState($snapshot,['id'=>'account-player'],[]);
+        specialCheck(in_array($events[0]['id'],array_column($visible['abilityCueEvents'],'id'),true),'A visible strike is projected to the Player.');
+        foreach($snapshot['map']['tokens'] as &$point)if($point['id']==='token-monster')$point['hidden']=true;
+        unset($point);
+        $hidden=publicPlayerState($snapshot,['id'=>'account-player'],[]);
+        specialCheck(!in_array($events[0]['id'],array_column($hidden['abilityCueEvents'],'id'),true),'It does not disclose a hidden target through the Player visual.');
+    }else{
+        specialCheck($events===[]&&$db->payload('token:scene-one:token-player')['x']===20
+            && $db->payload('token:scene-one:token-monster')['hp']===500,'Refusal sends no visual and keeps both units in their prior state.');
+    }
+    $before=$db->domains;
+    $repeat=runCommand($db,'token.attack.resolve',$args,true,'account-gm');
+    specialCheck($repeat->status===404&&$db->domains===$before,'Repeating the GM decision does not replay the visual or damage.');
+}
 // Mounted compatibility belongs to the ability definition, never the command.
 function mountedApproachFixture(bool $compatible=false):MemoryConnection{
     $db=approachFixture();$source=$db->payload('token:scene-one:token-player');$source['mountedOnTokenId']='approach-mount';$source['mountedAt']=17;$source['x']=20;$source['y']=50;$db->put('token:scene-one:token-player',$source);

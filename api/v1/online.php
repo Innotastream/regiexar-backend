@@ -3810,6 +3810,11 @@ function onlineResolvePendingAttackDecision(PDO $connection, array &$records, ar
     $usesExistingVisualPath = $decision === 'approve' && !$skipPrimary
         && (!empty($attack['hit']['outcome']['requiresGmValidation']) || applicationAttackVisualWaitsForDamage($activity,$attack));
     if ($usesExistingVisualPath) {
+        if (isset($attack['attackApproach'])) {
+            // The visual needs the authoritative path. Keep retaliation before movement as on immediate resolution.
+            $attack = onlineApplyThornWallRetaliation($connection, $records, $pending, $attack);
+            $attack = onlineApplyAttackApproach($connection, $records, $pending, $attack);
+        }
         $visualState=onlineEquipmentState($connection,$records,$pending,(string)$attack['sceneId']);
         $visualMap=[...$visualState['map'],'tokens'=>onlineSceneTokensForLights($connection,$records,$pending,(string)$attack['sceneId'])];
         $activity=$pending['activity']['payload']??$activity;

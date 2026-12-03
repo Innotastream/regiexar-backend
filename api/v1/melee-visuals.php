@@ -33,6 +33,9 @@ function applicationMeleeVisualVariant(mixed $key,array $choices): ?string {
     $hash=2166136261;for($i=0;$i<strlen($key);$i++)$hash=(($hash^ord($key[$i]))*16777619)&0xffffffff;
     return $choices[$hash%count($choices)];
 }
+function applicationMeleeVisualWaitsForDamage(array $attack, mixed $binding): bool {
+    return isset($attack['attackApproach'])||!empty($binding['resolvedDamageOnly']);
+}
 function applicationTrustedMeleeVisual(array $attack,array $context): ?array {
     if(($attack['hit']['outcome']['success']??false)!==true||empty($context['approved'])&&!empty($attack['hit']['outcome']['requiresGmValidation'])
         ||!empty($attack['areaGate']['pending'])||!empty($attack['projectileGate']['pending']))return null;
@@ -45,7 +48,8 @@ function applicationTrustedMeleeVisual(array $attack,array $context): ?array {
     $natural=!empty($weapon['weaponBased'])&&($weapon['naturalWeapon']??false)===true&&empty($weapon['projectile'])&&($weapon['reach']??'')==='melee'
         ?(($bindings['naturalWeapons']['unit_'.$source['id']]??$bindings['naturalWeapons'][$source['characterId']??'']??[])[$weapon['weaponId']??'']??null):null;
     $binding=$bindings['abilities'][$context['abilityId']??(($attack['attackKind']??'')==='ability'?($attack['attackId']??''):'')]??null;
-    if(!empty($context['deferredOnly'])&&empty($binding['resolvedDamageOnly'])||!empty($binding['resolvedDamageOnly'])&&!in_array($attack['status']??'',['applied','blocked'],true))return null;
+    $afterDamage=applicationMeleeVisualWaitsForDamage($attack,$binding);
+    if(!empty($context['deferredOnly'])&&!$afterDamage||$afterDamage&&!in_array($attack['status']??'',['applied','blocked'],true))return null;
     if(!empty($binding['requiresPhysicalEquipment'])&&(!empty($weapon['naturalWeapon'])||empty($weapon['equipmentItemIds'])))return null;
     if(!empty($binding['suppress']))return null;
     $requiresEquipment=($binding['requiresEquipment']??true)!==false;

@@ -363,7 +363,8 @@ function appendApplicationAbilityCueEvent(array &$activity, mixed $cue, string $
 function applicationAttackVisualWaitsForDamage(array $activity,array $attack): bool {
     $abilityId=($attack['attackKind']??'')==='ability'?($attack['attackId']??''):'';
     foreach($activity['abilityExecutions']??[] as $entry)if(($entry['id']??'')===($attack['complexExecutionId']??null)){$abilityId=$entry['abilityId']??'';break;}
-    return !empty(applicationMeleeVisualBindings()['abilities'][$abilityId]['resolvedDamageOnly'])||!empty(applicationSpellVisualBindings()[$abilityId]['onResolvedDamage']);
+    return applicationMeleeVisualWaitsForDamage($attack,applicationMeleeVisualBindings()['abilities'][$abilityId]??null)
+        ||!empty(applicationSpellVisualBindings()[$abilityId]['onResolvedDamage']);
 }
 function appendApplicationAttackVisualEvent(array &$activity,array $attack,array $map,array $items,array $alternatives=[],bool $approved=false,bool $deferredOnly=false,array $devices=[],bool $enemyOnly=false): void {
     $execution=null;foreach($activity['abilityExecutions']??[] as $entry)if(($entry['id']??'')===($attack['complexExecutionId']??null)){$execution=$entry;break;}
@@ -390,7 +391,7 @@ function appendApplicationAttackVisualEvent(array &$activity,array $attack,array
         $spell ??= applicationTrustedEnemyAttackVisual($candidate,['map'=>$map,'approved'=>$approved,'abilityId'=>$abilityId]);
         if($spell!==null)appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['spell'=>$spell]),
             $attack['sceneId'],$attack['layerId'],$spell['presetId']==='stationary-blue-bolt'?$candidate['attackId']:$attack['sourceTokenId'],$candidate['visibility']??$attack['visibility']??'public',
-            $weaponChildren!==[]||!empty($candidate['weaponAttackParentId'])||$spell['presetId']==='stationary-blue-bolt'
+            $weaponChildren!==[]||!empty($candidate['weaponAttackParentId'])||isset($candidate['attackApproach'])||$spell['presetId']==='stationary-blue-bolt'
             ||str_starts_with($spell['presetId'],'enemy-')?'attack-visual-'.$candidate['id']:'');
     }
 }
