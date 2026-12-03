@@ -50,12 +50,14 @@ $launchReplay=deviceCommand($db,'bomb.launch',$launchArgs);
 requireDevice($launchReplay->status===200&&$launchReplay->body['deduplicated']&&count($db->payload('activity')['abilityCueEvents'])===1,'Reusing the launch receipt adds no sound cue');
 requireDevice($db->payload('character:character-player')['fatigue']['current']==5&&$db->payload('character:character-player')['resources']['mana']==80,'Launch charges fatigue without a second creation mana payment');
 requireDevice(($db->payload('activity')['actionTimers'][0]['readyRound']??0)===6,'Launch cooldown is five rounds');
-$bombBefore=$db->payload('devices')['devices'][0];
-$bombItem=$db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$bombBefore['itemId'])];
-$bombMoved=deviceCommand($db,'device.move',['deviceId'=>$bombBefore['id'],'expectedRevision'=>$bombBefore['revision'],'layerId'=>'ground','x'=>46,'y'=>49],$gm);
-requireDevice($bombMoved->status===200&&$bombMoved->body['moved']&&$db->payload('devices')['devices'][0]
+$bombMoveDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$db->domains));
+$bombMoveDb->mediaObjects=$db->mediaObjects;
+$bombBefore=$bombMoveDb->payload('devices')['devices'][0];
+$bombItem=$bombMoveDb->payload('items')['instances'][dsIndex($bombMoveDb->payload('items')['instances'],$bombBefore['itemId'])];
+$bombMoved=deviceCommand($bombMoveDb,'device.move',['deviceId'=>$bombBefore['id'],'expectedRevision'=>$bombBefore['revision'],'layerId'=>'ground','x'=>46,'y'=>49],$gm);
+requireDevice($bombMoved->status===200&&$bombMoved->body['moved']&&$bombMoveDb->payload('devices')['devices'][0]
     ===[...$bombBefore,'x'=>46,'y'=>49,'revision'=>$bombBefore['revision']+1]&&$bombItem['location']['kind']==='consumed'
-    && $db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$bombBefore['itemId'])]===$bombItem,
+    && $bombMoveDb->payload('items')['instances'][dsIndex($bombMoveDb->payload('items')['instances'],$bombBefore['itemId'])]===$bombItem,
     'Moving an active bomb preserves its consumed inventory item and armed clock.');
 $station=deviceCommand($db,'device.deploy',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'native-battery']);
 requireDevice($station->status===200&&isset($station->body['deviceId']),'Native station deployment succeeds');
@@ -76,35 +78,37 @@ requireDevice($replaced->status===200&&$replaced->body['reused']===true,'Native 
 requireDevice(count($db->payload('activity')['abilityCueEvents'])===2,'Repositioning an owned device is silent');
 $store=$db->payload('devices');$stationRecord=$store['devices'][dsDevice($store,$stationId)];
 requireDevice($stationRecord['mana']===20&&$stationRecord['x']===$source['x']+2&&$db->payload('character:character-player')===$beforePack,'Native placement preserves reserve and adds no payment or cast');
+$moveDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$db->domains));
+$moveDb->mediaObjects=$db->mediaObjects;
 $moveArgs=['requestId'=>'device-reposition-native-0001','deviceId'=>$stationId,'expectedRevision'=>$stationRecord['revision'],'layerId'=>'ground','x'=>36.5,'y'=>48];
-$db->put('scene-index',['order'=>['scene-one','scene-two']]);
-$db->put('scene:scene-two',['metadata'=>['id'=>'scene-two','name'=>'Autre scène de recette']]);
-$beforeMove=$db->domains;
+$moveDb->put('scene-index',['order'=>['scene-one','scene-two']]);
+$moveDb->put('scene:scene-two',['metadata'=>['id'=>'scene-two','name'=>'Autre scène de recette']]);
+$beforeMove=$moveDb->domains;
 foreach([
     [[],[],403],[['x'=>'36'], $gm,400],[['y'=>101],$gm,400],
     [['layerId'=>'upper'],$gm,409],[['sceneId'=>'scene-two'],$gm,409],
     [['expectedRevision'=>$stationRecord['revision']-1],$gm,409],
 ] as [$override,$actor,$status]){
-    $blocked=deviceCommand($db,'device.move',[...$moveArgs,...$override],$actor);
-    requireDevice($blocked->status===$status&&$db->domains===$beforeMove,'Unauthorized, invalid or stale device movement makes no writes: '.json_encode([$override,$status,$blocked->status,$blocked->body]));
+    $blocked=deviceCommand($moveDb,'device.move',[...$moveArgs,...$override],$actor);
+    requireDevice($blocked->status===$status&&$moveDb->domains===$beforeMove,'Unauthorized, invalid or stale device movement makes no writes: '.json_encode([$override,$status,$blocked->status,$blocked->body]));
 }
-$itemBefore=$db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$physicalItemId)];
-$moved=deviceCommand($db,'device.move',$moveArgs,$gm);
-$itemAfter=$db->payload('items')['instances'][dsIndex($db->payload('items')['instances'],$physicalItemId)];
-$deviceAfter=$db->payload('devices')['devices'][dsIndex($db->payload('devices')['devices'],$stationId)];
+$itemBefore=$moveDb->payload('items')['instances'][dsIndex($moveDb->payload('items')['instances'],$physicalItemId)];
+$moved=deviceCommand($moveDb,'device.move',$moveArgs,$gm);
+$itemAfter=$moveDb->payload('items')['instances'][dsIndex($moveDb->payload('items')['instances'],$physicalItemId)];
+$deviceAfter=$moveDb->payload('devices')['devices'][dsIndex($moveDb->payload('devices')['devices'],$stationId)];
 requireDevice($moved->status===200&&$moved->body['moved']&&$deviceAfter===[...$stationRecord,'x'=>36.5,'y'=>48,'revision'=>$stationRecord['revision']+1]
     && $itemAfter===[...$itemBefore,'location'=>[...$itemBefore['location'],'x'=>36.5,'y'=>48],'revision'=>$itemBefore['revision']+1],
     'The GM moves the unique station and its linked ground item together.');
-requireDevice($db->payload('character:character-player')===$beforePack&&count($db->payload('activity')['abilityCueEvents'])===2,
+requireDevice($moveDb->payload('character:character-player')===$beforePack&&count($moveDb->payload('activity')['abilityCueEvents'])===2,
     'Moving an installed station keeps the stored resources and produces no cast sound.');
-$afterMove=$db->domains;
-$moveReplay=deviceCommand($db,'device.move',$moveArgs,$gm);
-requireDevice($moveReplay->status===200&&$moveReplay->body['deduplicated']&&$db->domains===$afterMove,'Retrying device movement keeps both stored revisions.');
-$same=deviceCommand($db,'device.move',[...$moveArgs,'requestId'=>'device-reposition-same-0001','expectedRevision'=>$deviceAfter['revision']],$gm);
-requireDevice($same->status===200&&!$same->body['moved']&&$db->payload('devices')['devices'][dsIndex($db->payload('devices')['devices'],$stationId)]===$deviceAfter,
+$afterMove=$moveDb->domains;
+$moveReplay=deviceCommand($moveDb,'device.move',$moveArgs,$gm);
+requireDevice($moveReplay->status===200&&$moveReplay->body['deduplicated']&&$moveDb->domains===$afterMove,'Retrying device movement keeps both stored revisions.');
+$same=deviceCommand($moveDb,'device.move',[...$moveArgs,'requestId'=>'device-reposition-same-0001','expectedRevision'=>$deviceAfter['revision']],$gm);
+requireDevice($same->status===200&&!$same->body['moved']&&$moveDb->payload('devices')['devices'][dsIndex($moveDb->payload('devices')['devices'],$stationId)]===$deviceAfter,
     'A new movement request to the same point does not change the device revision.');
-$beamDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$db->domains));
-$beamDb->mediaObjects=$db->mediaObjects;
+$beamDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$moveDb->domains));
+$beamDb->mediaObjects=$moveDb->mediaObjects;
 $beamStore=$beamDb->payload('devices');
 $beamIndex=dsIndex($beamStore['devices'],$stationId);
 $beamStore['devices'][$beamIndex]['definition']=dsDefinition(['kind'=>'beam']);
