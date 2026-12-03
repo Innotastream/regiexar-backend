@@ -14,6 +14,12 @@ $db->put('initiative:scene-one',['active'=>true,'order'=>['token-player','token-
 $c=$db->payload('character:character-player');$c['resources']['mana']=100;$c['resources']['maxMana']=200;
 $c['abilities']=[['id'=>'native-bomb','name'=>'Bombe de recette','effect'=>'device','formula'=>'0','castingStatId'=>'','manaCost'=>0,'fatigueCost'=>5,'cooldownRounds'=>5,'device'=>dsDefinition(['kind'=>'explosive'])],
     ['id'=>'native-battery','name'=>'Station de recette','effect'=>'device','formula'=>'0','castingStatId'=>'','manaCost'=>0,'fatigueCost'=>0,'cooldownRounds'=>0,'device'=>dsDefinition(['kind'=>'battery'])]];
+$soundId='ssssssssssssssssssssssss';
+$sound=['url'=>'/media/'.$soundId,'name'=>'pose.wav','contentType'=>'audio/wav','byteSize'=>1024,'durationMs'=>250];
+$completionCue=normalizeApplicationAbilityCompletionCue(['sound'=>$sound]);
+$c['abilities'][0]['completionCue']=$completionCue;
+$c['abilities'][1]['completionCue']=$completionCue;
+$db->mediaObjects[$soundId]=['pending_delete_at'=>null,'content_type'=>'audio/wav','byte_size'=>1024,'duration_ms'=>250];
 $c['fatigue']=['current'=>0,'max'=>150];$db->put('character:character-player',$c);
 $request=deviceCommand($db,'craft.request',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'native-bomb','quantity'=>2]);
 requireDevice($request->status===200,'Native craft request succeeds: '.json_encode($request->body));requireDevice($db->payload('character:character-player')['resources']['mana']==100,'Request does not spend before GM approval');
@@ -25,6 +31,7 @@ requireDevice($approved->status===200&&count($approved->body['itemIds'])===2,'Na
 requireDevice($db->payload('character:character-player')['resources']['mana']==80&&$db->payload('character:character-player')['fatigue']['current']==0,'Only creation mana is charged');
 requireDevice(count($db->payload('activity')['actionTimers']??[])===0,'Creation starts no cooldown');
 $cacheDb=new MemoryConnection(array_map(static fn(array $entry): array=>$entry['payload'],$db->domains));
+$cacheDb->mediaObjects=$db->mediaObjects;
 $nextBatch=deviceCommand($cacheDb,'craft.request',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'native-bomb','quantity'=>1]);
 $nextApproved=deviceCommand($cacheDb,'craft.resolve',['craftRequestId'=>$nextBatch->body['craftRequestId'],'approve'=>true],$gm);
 $cachedItems=$cacheDb->payload('items');
@@ -33,12 +40,20 @@ requireDevice($nextApproved->status===200 && count($cachedItems['templates'])===
 requireDevice($cachedItems['templates'][0]['creatorCharacterId']==='character-player' && $cachedItems['templates'][0]['sourceAbilityId']==='native-bomb'
     && $cacheDb->payload('character:character-player')['resources']['mana']==70,'The stable model keeps its exact maker and ability with one creation payment per bomb');
 $store=$db->payload('devices');$bomb=$store['devices'][0];
-$launch=deviceCommand($db,'bomb.launch',['characterId'=>'character-player','sourceTokenId'=>'token-player','deviceId'=>$bomb['id'],'delay'=>2,'x'=>45,'y'=>50]);
+$launchArgs=['requestId'=>'device-first-launch-cue-0001','characterId'=>'character-player','sourceTokenId'=>'token-player','deviceId'=>$bomb['id'],'delay'=>2,'x'=>45,'y'=>50];
+$launch=deviceCommand($db,'bomb.launch',$launchArgs);
 requireDevice($launch->status===200,'Native bomb launch succeeds');
+requireDevice(count($db->payload('activity')['abilityCueEvents'])===1
+    && $db->payload('activity')['abilityCueEvents'][0]['completionCue']['sound']===$sound
+    && $db->payload('activity')['abilityCueEvents'][0]['id']===$launch->body['cast']['completionCueEventId'],'Bomb launch completes with the configured sound and authoritative cue identity');
+$launchReplay=deviceCommand($db,'bomb.launch',$launchArgs);
+requireDevice($launchReplay->status===200&&$launchReplay->body['deduplicated']&&count($db->payload('activity')['abilityCueEvents'])===1,'Reusing the launch receipt adds no sound cue');
 requireDevice($db->payload('character:character-player')['fatigue']['current']==5&&$db->payload('character:character-player')['resources']['mana']==80,'Launch charges fatigue without a second creation mana payment');
 requireDevice(($db->payload('activity')['actionTimers'][0]['readyRound']??0)===6,'Launch cooldown is five rounds');
 $station=deviceCommand($db,'device.deploy',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'native-battery']);
 requireDevice($station->status===200&&isset($station->body['deviceId']),'Native station deployment succeeds');
+requireDevice(count($db->payload('activity')['abilityCueEvents'])===2
+    && $db->payload('activity')['abilityCueEvents'][1]['id']===$station->body['cast']['completionCueEventId'],'Other installed devices use the same configured completion event');
 $charge=deviceCommand($db,'battery.charge',['deviceId'=>$station->body['deviceId'],'sourceTokenId'=>'token-player','mana'=>10]);
 requireDevice($charge->status===200&&$charge->body['batteryMana']===20,'Native conversion is one personal mana for two battery mana');
 requireDevice($db->payload('character:character-player')['resources']['mana']==70,'Station charging uses personal mana');
@@ -51,14 +66,53 @@ requireDevice($db->payload('character:character-player')===$beforePack&&count($d
 $store=$db->payload('devices');$revision=$store['devices'][dsDevice($store,$stationId,false)]['revision'];$source=$db->payload('token:scene-one:token-player');
 $replaced=deviceCommand($db,'device.place',['deviceId'=>$stationId,'sourceTokenId'=>'token-player','expectedRevision'=>$revision,'x'=>$source['x']+2,'y'=>$source['y']]);
 requireDevice($replaced->status===200&&$replaced->body['reused']===true,'Native placement reuses an already paid station');
+requireDevice(count($db->payload('activity')['abilityCueEvents'])===2,'Repositioning an owned device is silent');
 $store=$db->payload('devices');$stationRecord=$store['devices'][dsDevice($store,$stationId)];
 requireDevice($stationRecord['mana']===20&&$stationRecord['x']===$source['x']+2&&$db->payload('character:character-player')===$beforePack,'Native placement preserves reserve and adds no payment or cast');
 $stale=deviceCommand($db,'device.pack',['deviceId'=>$stationId,'sourceTokenId'=>'token-player','expectedRevision'=>$revision]);
 requireDevice($stale->status===409,'A stale fold cannot change an already moved device');
 $records=applicationDomainRecords($db);$projection=publicPlayerState(onlineDeviceState($db,$records,[]),['id'=>'account-player','effective_mode'=>'player','permanent_role'=>'player'],[]);
 requireDevice(in_array($stationId,array_column($projection['devices']['devices'],'id'),true),'Native player snapshot includes the visible station after placement');
+foreach(['approved'=>11,'failed'=>100,'refused'=>11] as $decision=>$raw){
+    $cueDb=fixture();
+    $cueDb->put('initiative:scene-one',['active'=>false,'round'=>1]);
+    $cueDb->mediaObjects[$soundId]=$db->mediaObjects[$soundId];
+    $sheet=$cueDb->payload('character:character-player');
+    $sheet['stats']['intelligence']=50;
+    $ability=['id'=>'cue-launcher','name'=>'Lanceur de recette','effect'=>'device','formula'=>'0','castingStatId'=>'character-stat-intelligence',
+        'device'=>dsDefinition(['kind'=>'launcher','ammoTemplateId'=>'fixture-ammo']),'completionCue'=>$completionCue];
+    $sheet['abilities']=[$ability];
+    $cueDb->put('character:character-player',$sheet);
+    $token=synchronizeOnlineCharacterToken($cueDb->payload('token:scene-one:token-player'),$sheet);
+    $actor=['id'=>'account-player','display_name'=>'Joueur fictif','effective_mode'=>'player','permanent_role'=>'player'];
+    $placement=['characterId'=>$sheet['id'],'sourceTokenId'=>$token['id'],'abilityId'=>$ability['id']];
+    $plan=onlinePrepareAbilityCasting($cueDb,$ability,$token,'scene-one',$cueDb->payload('initiative:scene-one'),$cueDb->payload('activity'));
+    $outcome=classifyOnlineD100Outcome($raw,50);
+    $store=dsEmpty();
+    $store['pendingRolls'][]=['id'=>'validation-device-sound','type'=>'deploy','ownerId'=>$sheet['id'],'tokenId'=>$token['id'],
+        'ability'=>$ability,'args'=>$placement,'sceneId'=>'scene-one','cast'=>['success'=>$outcome['success'],'outcome'=>$outcome,
+            'roll'=>null,'pendingGmApproval'=>true,'_devicePlan'=>$plan,'_deviceIdentity'=>$actor]];
+    $cueDb->put('devices',$store);
+    $resolution=['requestId'=>'device-resolve-cue-0001','validationId'=>'validation-device-sound','approve'=>$decision!=='refused'];
+    $settled=deviceCommand($cueDb,'roll.resolve',$resolution,$gm);
+    $events=$cueDb->payload('activity')['abilityCueEvents']??[];
+    requireDevice($settled->status===200&&$settled->body['resolved'],'Native validation settles the stored launcher roll.');
+    if($decision==='approved'){
+        $finished=$settled->body['cast'];
+        requireDevice(count($events)===1&&$events[0]['completionCue']['sound']===$sound&&$events[0]['id']===$finished['completionCueEventId']
+            && empty($finished['pendingGmApproval'])&&!isset($finished['_devicePlan'])&&!isset($finished['_deviceIdentity']),'The approved launcher returns the existing event and keeps private state out of its receipt.');
+        $device=$cueDb->payload('devices')['devices'][0];
+        requireDevice($device['id']===$settled->body['deviceId']&&$device['status']==='active','Completion names the installed device.');
+    }else{
+        requireDevice($events===[]&&!isset($settled->body['cast'],$settled->body['deviceId']),'Failed or refused installation emits no configured sound.');
+    }
+    $after=$cueDb->domains;
+    $replayed=deviceCommand($cueDb,'roll.resolve',$resolution,$gm);
+    requireDevice($replayed->status===200&&$replayed->body['deduplicated']&&$cueDb->domains===$after,'Repeating a resolution leaves the event and installation unchanged.');
+}
 $gmFixture=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$db->domains));
 $gmFixture->mediaObjects=['abcdefghijklmnopqrstuvwx'=>['pending_delete_at'=>'2026-10-14'],'ABCDEFGHIJKLMNOPQRSTUVWX'=>['pending_delete_at'=>'2026-10-14']];
+$gmFixture->mediaObjects[$soundId]=$db->mediaObjects[$soundId];
 $gmOwner=$gmFixture->payload('character:character-player');$gmOwner['abilities'][]=['id'=>'gm-installed-battery','name'=>'Station posée par le MJ','image'=>'/media/abcdefghijklmnopqrstuvwx','effect'=>'device','device'=>['version'=>1,'kind'=>'battery'],'castingStatId'=>'','formula'=>'0'];$gmFixture->put('character:character-player',$gmOwner);
 $gmPlaced=deviceCommand($gmFixture,'device.deploy',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'gm-installed-battery','x'=>$source['x']+3,'y'=>$source['y']],$gm);
 requireDevice($gmPlaced->status===200,'The GM can install a player-owned device');

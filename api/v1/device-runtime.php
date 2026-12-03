@@ -70,10 +70,13 @@ function onlineDeviceContext(PDO $db,array &$records,array &$pending,array $iden
             if($remarkable){$cast['_devicePlan']=$plan;$cast['_deviceIdentity']=['id'=>$identity['id'],'display_name'=>$identity['display_name']??$owner['name'],'effective_mode'=>$identity['effective_mode'],'permanent_role'=>$identity['permanent_role']];}
             return $cast;
         },
-        'finishCast'=>static function(array &$state,array &$owner,array $token,array $ability,array $cast,string $sceneId)use($db,&$records,&$pending):void {
+        'finishCast'=>static function(array &$state,array &$owner,array $token,array $ability,array $cast,string $sceneId)use($db,&$records,&$pending):array {
             onlineDeviceFlush($state,$records,$pending);$plan=$cast['_devicePlan'];$identity=$cast['_deviceIdentity'];
-            onlineCommitAbilityCasting($db,$records,$pending,$plan,$cast,($owner['unitKind']??'')==='token'?$token:synchronizeOnlineCharacterToken($token,$owner),$identity,false,false,true);
+            unset($cast['_devicePlan'],$cast['_deviceIdentity']);
+            $cast['pendingGmApproval']=false;
+            $cast=onlineCommitAbilityCasting($db,$records,$pending,$plan,$cast,($owner['unitKind']??'')==='token'?$token:synchronizeOnlineCharacterToken($token,$owner),$identity,false,false,true);
             onlineDeviceReadChanges($state,$owner,$records,$pending);
+            return $cast;
         },
         'roll'=>static function(array &$state,?array $owner,array $token,string $statId,int $penalty,string $label)use($db,&$records,&$pending,$identity):array {
             if(($identity['mechanicsAutomatic']??false)&&!empty($owner['ownerPlayerId']))$identity=['id'=>$owner['ownerPlayerId'],'display_name'=>$owner['name'],'effective_mode'=>'player','permanent_role'=>'player'];

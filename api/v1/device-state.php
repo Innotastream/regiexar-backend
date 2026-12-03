@@ -587,9 +587,10 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         $success=($args['approve']??false)===true && $p['cast']['success'];
         if($p['type']==='door-pick'){$result=[...$result,...applicationResolveDoorPick($state,$p,($args['approve']??false)===true)];}
         elseif(in_array($p['type'],['deploy','bomb'],true)) {
-            if(($args['approve']??false)===true)($context['finishCast'])($state,$owner,$token,$p['ability'],$p['cast'],$p['sceneId']);
+            $finished=($context['finishCast'])($state,$owner,$token,$p['ability'],$p['cast'],$p['sceneId']);
             if($p['type']==='deploy'&&$success) $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$p['ability'],$p['args'],$context,$effects)['id'];
             if($p['type']==='bomb') dsCompleteBomb($store['devices'][dsDevice($store,$p['deviceId'],false)],$state,$token,$p['args'],$success);
+            if($success&&!empty($finished['completionCueEventId']))$result['cast']=$finished;
         } elseif(in_array($p['type'],['channel','luck'],true)) { $device=&$store['devices'][dsDevice($store,$p['deviceId'],false)];if($p['type']==='luck')$device['status']=$success?'spent':'broken';elseif(!$success)$device['status']='stopped';$device['revision']++; }
         elseif($p['type']==='condition'){if(!empty($p['cast']['manualResistance'])&&($args['approve']??false)===true&&!is_bool($args['resisted']??null))dsError('Le MJ doit choisir si cette unité résiste au piège.',400);if(($args['approve']??false)===true)$effects[]=['type'=>'condition',...$p['effect'],'resisted'=>!empty($p['cast']['manualResistance'])?$args['resisted']:$p['cast']['success']];}
         elseif($p['type']==='escape'){$ci=dsIndex($store['timedConditions'],$p['effect']['conditionId']);if($ci>=0&&$success){$condition=$store['timedConditions'][$ci];array_splice($store['timedConditions'],$ci,1);$effects[]=['type'=>'condition.expire','condition'=>$condition];}}
