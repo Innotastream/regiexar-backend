@@ -140,8 +140,8 @@ if (is_array($deduplicatedAttack)) {
     }
     $automaticDrawRequested = ($arguments['attackKind'] ?? '') === 'ability'
         && applicationAbilityWeaponDrawRule(['id'=>$arguments['attackId'] ?? '', 'effect'=>'damage']) !== null;
-    $source = applicationDomainPayload($records, $sourceKey);
-    $target = applicationDomainPayload($records, $targetKey);
+    $source = $pending[$sourceKey]['payload'] ?? applicationDomainPayload($records, $sourceKey);
+    $target = $pending[$targetKey]['payload'] ?? applicationDomainPayload($records, $targetKey);
     $sceneTokens = onlineSceneTokensForLights($connection, $records, $pending, $sceneId);
     $tokenOrder = onlineLightPendingDomainPayload($records, $pending, 'token-index:' . $sceneId)['order'] ?? null;
     if (is_array($tokenOrder)) {
@@ -197,7 +197,7 @@ if (is_array($deduplicatedAttack)) {
     }
     $targetCharacterId = trim((string) ($target['characterId'] ?? ''));
     if ($targetCharacterId !== '' && isset($records['character:' . $targetCharacterId])) {
-        $targetCharacter = applicationDomainPayload($records, 'character:' . $targetCharacterId);
+        $targetCharacter = $pending['character:' . $targetCharacterId]['payload'] ?? applicationDomainPayload($records, 'character:' . $targetCharacterId);
         if ($targetCharacter !== []) $target = synchronizeOnlineCharacterToken($target, $targetCharacter);
     }
     if (!is_numeric($target['maxHp'] ?? null) || onlineResourceNumber($target['maxHp']) <= 0) {
@@ -209,13 +209,14 @@ if (is_array($deduplicatedAttack)) {
     $map = [...applicationDomainPayload($records, $mapKey), 'tokens' => $sceneTokens];
     $characterId = trim((string) ($source['characterId'] ?? ''));
     if ($characterId !== '' && isset($records['character:' . $characterId])) {
-        $character = applicationDomainPayload($records, 'character:' . $characterId);
+        $character = $pending['character:' . $characterId]['payload'] ?? applicationDomainPayload($records, 'character:' . $characterId);
         if ($character !== []) $source = synchronizeOnlineCharacterToken($source, $character);
     }
     if (!is_numeric($source['hp'] ?? null) || (float) $source['hp'] <= 0 || onlineTokenIsDead($source, $sourceController !== '')) {
         rejectOnlineCommand($connection, 409, 'Un attaquant KO ou mort ne peut pas attaquer.', 'attack_source_defeated');
     }
-    $sourceCharacter = $characterId !== '' ? applicationDomainPayload($records, 'character:' . $characterId) : [];
+    $sourceCharacter = $characterId !== ''
+        ? ($pending['character:' . $characterId]['payload'] ?? applicationDomainPayload($records, 'character:' . $characterId)) : [];
     $equipmentState=onlineEquipmentState($connection,$records,$pending,$sceneId,$map);
     $hadWeaponDefinitions=!empty($source['weaponAttacks']);
     $source['abilityWeaponAttacks']=abilityEquipmentAttackRows($source['weaponAttacks']??[],$source,$equipmentState);

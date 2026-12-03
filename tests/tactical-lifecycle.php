@@ -42,6 +42,7 @@ final class MemoryConnection extends PDO
     public int $domainReads = 0;
     public int $revision = 1;
     private ?array $snapshot = null;
+    private ?array $strikeSavepoint = null;
     public function __construct(array $domains)
     {
         foreach ($domains as $key => $payload) $this->put($key, $payload);
@@ -52,6 +53,20 @@ final class MemoryConnection extends PDO
     }
     public function payload(string $key): array { return $this->domains[$key]['payload'] ?? []; }
     public function exec(string $statement): int|false {
+        if ($this->inTransaction()) {
+            if ($statement === 'SAVEPOINT planned_strike' && $this->strikeSavepoint === null) {
+                $this->strikeSavepoint = [$this->domains, $this->revision, $this->mediaObjects, $this->resourceReceiptLedger];
+                return 0;
+            }
+            if ($this->strikeSavepoint !== null && $statement === 'ROLLBACK TO SAVEPOINT planned_strike') {
+                [$this->domains, $this->revision, $this->mediaObjects, $this->resourceReceiptLedger] = $this->strikeSavepoint;
+                return 0;
+            }
+            if ($this->strikeSavepoint !== null && $statement === 'RELEASE SAVEPOINT planned_strike') {
+                $this->strikeSavepoint = null;
+                return 0;
+            }
+        }
         if ($statement !== 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' || $this->inTransaction()) throw new RuntimeException('Unexpected transaction setting: ' . $statement);
         return 0;
     }
@@ -59,8 +74,8 @@ final class MemoryConnection extends PDO
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false { $s = $this->prepare($query); $s->execute(); return $s; }
     public function beginTransaction(): bool { $this->snapshot = [$this->domains, $this->revision, $this->mediaObjects, $this->resourceReceiptLedger]; return true; }
     public function inTransaction(): bool { return $this->snapshot !== null; }
-    public function commit(): bool { $this->snapshot = null; return true; }
-    public function rollBack(): bool { [$this->domains, $this->revision, $this->mediaObjects, $this->resourceReceiptLedger] = $this->snapshot; $this->snapshot = null; return true; }
+    public function commit(): bool { $this->snapshot = null; $this->strikeSavepoint = null; return true; }
+    public function rollBack(): bool { [$this->domains, $this->revision, $this->mediaObjects, $this->resourceReceiptLedger] = $this->snapshot; $this->snapshot = null; $this->strikeSavepoint = null; return true; }
     public function executeSql(string $sql, array $params): array
     {
         if ($sql === 'SELECT payload FROM application_resource_receipts WHERE request_id=? AND expires_at>?') {

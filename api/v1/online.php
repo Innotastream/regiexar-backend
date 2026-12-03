@@ -27,6 +27,7 @@ require_once __DIR__ . '/area-cast-authority.php';
 require_once __DIR__.'/targeted-attack-authority.php';
 require_once __DIR__.'/total-opposition.php';
 require_once __DIR__.'/attack-series.php';
+require_once __DIR__.'/planned-strikes.php';
 require_once __DIR__.'/monster-reinforcement.php';
 
 const XAR_CONNECTION_SECONDS = 45;
@@ -2927,6 +2928,9 @@ function onlineRollFormulaWithMode(
 
 function rejectOnlineCommand(PDO $connection, int $status, string $message, string $code, array $details = []): never
 {
+    if (onlineStagingPlannedStrike($connection)) {
+        throw new OnlinePlannedStrikeRejection($status, $message, $code, $details);
+    }
     if ($connection->inTransaction()) {
         $connection->rollBack();
     }
@@ -6584,6 +6588,7 @@ function onlineGroupedDiceDiscord(string $command, array $arguments, array $resu
 {
     return $compactComplex || match ($command) {
         'roll.reveal' => array_key_exists('rollIds', $arguments),
+        'ability.complex' => ($arguments['action'] ?? '') === 'planned-strikes',
         'token.attack.area.oppose', 'token.attack.area.resolve', 'rest.recover', 'token.attack.series' => true,
         'token.attack.resolve' => array_key_exists('attackIds', $arguments),
         'token.attack' => count(array_filter($result['areaAttacks'] ?? [],
@@ -7059,6 +7064,28 @@ function onlinePerformAreaOppositions(
     return ['attacks' => $attacks, 'deduplicated' => $deduplicated, 'discordContent' => implode("\n\n", $notifications)];
 }
 
+function onlineDispatchTargetAttack(
+    PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments, bool $isGm, array $context
+): array {
+    $result=onlinePerformTargetAttack($connection,$records,$pending,$table,$identity,$arguments,$isGm,$context);
+    $total = onlineWantsTotalOpposition($arguments);
+    if ($total && $isGm && !empty($result['pendingAreaGate']) && empty($result['deduplicated'])
+        && onlineTotalAreaLaunchCanResolve($result['attack']['areaGate'] ?? [])) {
+        try {
+            $resolution = onlineResolveAreaCastGate($connection, $records, $pending, $identity, [
+                'attackId'=>$result['attack']['id'], 'confirmed'=>true, 'decision'=>'approve', 'oppositionMode'=>'total',
+            ], true);
+        } catch (RuntimeException $error) {
+            rejectOnlineCommand($connection, in_array($error->getCode(), [400,403,404,409,429], true) ? $error->getCode() : 400, $error->getMessage(), 'area_gate_refused');
+        }
+        $result = [...$result, ...$resolution, 'pendingAreaGate'=>false];
+    }
+    if ($total || !empty($arguments['complexExecutionId'])) {
+        $result = onlineResolveTotalOppositionResults($connection, $records, $pending, $result, $isGm, $total);
+    }
+    return $result;
+}
+
 function commandOnlineState(PDO $connection, array $configuration): never
 {
     onlineResetContactUndoExclusions($connection);
@@ -7067,6 +7094,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
     $command = trim((string) ($body['command'] ?? ''));
     $arguments = is_array($body['payload'] ?? null) ? $body['payload'] : [];
     $automaticRevealBatch = $command === 'roll.reveal' && array_key_exists('rollIds', $arguments);
+    $plannedStrikes = $command === 'ability.complex' && ($arguments['action'] ?? '') === 'planned-strikes';
     $accountId = (string) $identity['id'];
     $isGm = (string) $identity['effective_mode'] === 'gm' && (string) $identity['permanent_role'] === 'gm';
     ensureDomainStoreInitialized($connection);
@@ -7758,6 +7786,9 @@ function commandOnlineState(PDO $connection, array $configuration): never
             $result = onlineUseAbility($connection, $records, $pending, $table, $identity, $arguments, $isGm);
         } elseif ($command === 'ability.check.respond') {
             $result = onlineRespondStatCheck($connection, $records, $pending, $table, $identity, $arguments, $isGm);
+        } elseif ($plannedStrikes) {
+            $result = onlineExecutePlannedStrikes($connection, $records, $pending, $table, $identity, $arguments, $isGm);
+            $commandActionAlreadyLogged = true;
         } elseif ($command === 'ability.complex') {
             $result = onlineUseComplexAbility($connection, $records, $pending, $table, $identity, $arguments, $isGm);
         } elseif ($command === 'token.resource.adjust') {
@@ -7852,22 +7883,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 $result['deduplicated'] = false;
             }
         } elseif ($command === 'token.attack') {
-            $result=onlinePerformTargetAttack($connection,$records,$pending,$table,$identity,$arguments,$isGm,['sceneId'=>$sceneId,'mechanicsApplied'=>$mechanicsApplied,'mechanicsAbility'=>$mechanicsAbility,'mechanicsStrikePosition'=>$mechanicsStrikePosition]);
-            $total = onlineWantsTotalOpposition($arguments);
-            if ($total && $isGm && !empty($result['pendingAreaGate']) && empty($result['deduplicated'])
-                && onlineTotalAreaLaunchCanResolve($result['attack']['areaGate'] ?? [])) {
-                try {
-                    $resolution = onlineResolveAreaCastGate($connection, $records, $pending, $identity, [
-                        'attackId'=>$result['attack']['id'], 'confirmed'=>true, 'decision'=>'approve', 'oppositionMode'=>'total',
-                    ], true);
-                } catch (RuntimeException $error) {
-                    rejectOnlineCommand($connection, in_array($error->getCode(), [400,403,404,409,429], true) ? $error->getCode() : 400, $error->getMessage(), 'area_gate_refused');
-                }
-                $result = [...$result, ...$resolution, 'pendingAreaGate'=>false];
-            }
-            if ($total || !empty($arguments['complexExecutionId'])) {
-                $result = onlineResolveTotalOppositionResults($connection, $records, $pending, $result, $isGm, $total);
-            }
+            $result = onlineDispatchTargetAttack($connection, $records, $pending, $table, $identity, $arguments, $isGm,
+                ['sceneId'=>$sceneId,'mechanicsApplied'=>$mechanicsApplied,'mechanicsAbility'=>$mechanicsAbility,'mechanicsStrikePosition'=>$mechanicsStrikePosition]);
         } elseif ($command === 'token.attack.area.resolve') {
             try {
                 $result = onlineResolveAreaCastGate($connection, $records, $pending, $identity, $arguments, $isGm);
@@ -8684,7 +8701,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             onlineDeviceRememberResult($records, $pending, $mechanicsArguments['arguments']['requestId'], $result);
         }
         $compactComplex = false;
-        $complexExecutionId = $automaticRevealBatch || ($command === 'token.attack.series' && !empty($result['deduplicated']))
+        $complexExecutionId = $automaticRevealBatch || (($command === 'token.attack.series' || $plannedStrikes) && !empty($result['deduplicated']))
             ? '' : trim((string) ($arguments['complexExecutionId'] ?? $arguments['executionId'] ?? $result['execution']['id'] ?? ''));
         if ($complexExecutionId === '' && in_array($command, ['token.attack.oppose', 'token.attack.resolve'], true)) {
             $resolvedAttackId = (string) ($arguments['attackId'] ?? $result['attack']['id'] ?? '');
@@ -8767,7 +8784,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
         $publicResultRolls = applicationPublicResultRolls($result);
-        if (!$automaticRevealBatch && !$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond'], true) && ($result['check']['status']??'')!=='awaiting-validation' && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
+        if (!$automaticRevealBatch && !$plannedStrikes && !$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond'], true) && ($result['check']['status']??'')!=='awaiting-validation' && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
             $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', onlineDiscordResultRollContent($result));
             $result['discordPosted'] = $discord['posted'];
             $result['discordError'] = $discord['error'];

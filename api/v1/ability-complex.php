@@ -92,10 +92,12 @@ function onlineComplexAbilitySceneTokens(
     array $map,
     string $accountId,
     bool $isGm,
-    array $pending = []
+    array $pending = [],
+    bool $recordsLoaded = false
 ): array {
-    $records = array_replace($records, applicationDomainRecords($connection));
+    if (!$recordsLoaded) $records = array_replace($records, applicationDomainRecords($connection));
     $enhancementState = onlineAttackEnhancementState($connection, $records, $pending, $sceneId);
+    $equipmentState = onlineEquipmentState($connection, $records, $recordsLoaded ? $pending : [], $sceneId, $map);
     $tokens = [];
     foreach ($records as $key => $_record) {
         if (!str_starts_with($key, 'token:' . $sceneId . ':')) continue;
@@ -112,7 +114,7 @@ function onlineComplexAbilitySceneTokens(
         $sheet = unitUsesCharacterSheet($token) && $character !== [] ? $character : null;
         $token['stats'] = applicationEnhancedStatRows($token, $enhancementState, $sceneId, $sheet);
         $token = applicationElementalResistanceTarget($token, $enhancementState, $sceneId, $sheet);
-        $token['weaponAttacks']=abilityEquipmentAttackRows($token['weaponAttacks']??[],$token,onlineEquipmentState($connection,$records,[],$sceneId,$map));
+        $token['weaponAttacks']=abilityEquipmentAttackRows($token['weaponAttacks']??[],$token,$equipmentState);
         $tokens[] = $token;
     }
     return $tokens;
@@ -359,11 +361,12 @@ function onlineUseComplexAbility(
     if (preg_match('/^[A-Za-z0-9_-]{16,80}$/D', $requestId) !== 1) {
         rejectOnlineCommand($connection, 400, 'Actualisez le client pour sécuriser cette compétence complexe.', 'invalid_complex_ability_request');
     }
+    $plannedChild = ($authority['plannedStrikeChild'] ?? false) === true;
     $signature = onlineComplexAbilityRequestSignature($arguments);
     $defenseApproval=$authority['defenseApproval']??$continuation['plan']['defenseApproval']??null;
-    $records=array_replace($records,applicationDomainRecords($connection,['activity']));
+    if (!$plannedChild) $records=array_replace($records,applicationDomainRecords($connection,['activity']));
     $deferredActivity=$pending['activity']['payload']??applicationDomainPayload($records,'activity');
-    $receipt=applicationAttackReceiptByRequest($connection,$deferredActivity,$requestId,applicationResourceReceiptClock());
+    $receipt=$plannedChild ? null : applicationAttackReceiptByRequest($connection,$deferredActivity,$requestId,applicationResourceReceiptClock());
     if(($receipt['attack']['areaGate']['kind']??'')==='complex-start'){
         if(($receipt['accountId']??'')!==$accountId)rejectOnlineCommand($connection,403,'Cette demande appartient à un autre intervenant.','defense_receipt_forbidden');
         if($receipt['requestSignature']!==$signature)rejectOnlineCommand($connection,409,'Cette référence désigne une autre préparation.','defense_receipt_mismatch');
@@ -371,7 +374,7 @@ function onlineUseComplexAbility(
         $result=['attack'=>$isGm?$attack:publicOnlineAttackResult($attack,true,false),'pendingAreaGate'=>$attack['status']==='pending','execution'=>$execution,'deduplicated'=>true,'rolls'=>[]];
         return onlineComplexAbilityReceiptResult($connection,$records,$table,$accountId,$arguments,$result,$isGm,(string)($attack['attackerRole']??''));
     }
-    $receiptContext = $continuation === null ? onlinePersistentCommandReceipt(
+    $receiptContext = $continuation === null && !$plannedChild ? onlinePersistentCommandReceipt(
         $connection, $records, 'ability-workflow', $requestId, $accountId, $signature, 'complex_ability'
     ) : [];
     if (is_array($receiptContext['receipt'] ?? null)) {
@@ -379,7 +382,7 @@ function onlineUseComplexAbility(
             $receiptContext['receipt']['result'], $isGm, (string) ($receiptContext['receipt']['authoritySignature'] ?? ''));
         return [...$result, 'deduplicated' => true];
     }
-    $records = array_replace($records, applicationDomainRecords($connection));
+    if (!$plannedChild) $records = array_replace($records, applicationDomainRecords($connection));
     $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
     $activity['abilityExecutions'] = trimApplicationComplexAbilityExecutions($activity['abilityExecutions'] ?? []);
     $action = ($arguments['action'] ?? '') === 'start' ? 'start' : 'command';
@@ -602,7 +605,7 @@ function onlineUseComplexAbility(
     $bodyCharge=applicationIsBodyCharge($current);
     $staged=count(array_filter($current['workflow']['steps'],static fn($s)=>!empty($s['charge']['staged'])||!empty($s['pathStrike']['staged'])))>0;
     $sourceSight=$staged&&($bodyCharge||($current['sourceSight']??false)===true);
-    $tokens = onlineComplexAbilitySceneTokens($connection,$records,$sceneId,$map,$accountId,$sourceSight||$isGm,$pending);
+    $tokens = onlineComplexAbilitySceneTokens($connection,$records,$sceneId,$map,$accountId,$sourceSight||$isGm,$pending,$plannedChild);
     if($sourceSight){
         $source=applicationComplexAbilityTokenById($tokens,$current['sourceTokenId']);
         if($source!==null)[$tokens,$map]=onlineAbilitySourceMovementView($connection,$records,$pending,$sceneId,$map,$tokens,$source);
@@ -891,7 +894,7 @@ function onlineUseComplexAbility(
     $result = ['effect' => 'complex', 'execution' => $projected,
         'rolls' => $counterRolls === [] ? $responseRolls : applicationUniqueRolls([...$responseRolls, ...$counterRolls]),
         'chargeEffect' => $effectResult === null ? null : array_diff_key($effectResult, ['health' => true])];
-    onlineStorePersistentCommandReceipt($records, $pending, $receiptContext, 'ability-workflow', $requestId,
+    if (!$plannedChild) onlineStorePersistentCommandReceipt($records, $pending, $receiptContext, 'ability-workflow', $requestId,
         $accountId, $actionEntry['id'], $executionId, $signature, $result, $isGm ? 'gm' : 'player');
     foreach(array_filter([$chargeTravel,$pathTravel,$finalPathTravel])as$travel)foreach($travel['moves']as$move){$moved=$pending[onlineTokenDomainKey($sceneId,$move['tokenId'])]['payload']??null;if($moved!==null)onlineContactZoneMovement($connection,$records,$pending,$identity,$sceneId,$moved,$travel['from'],$travel['to'],$travel['path']??[$travel['from'],$travel['to']]);}
     return [...$result, 'deduplicated' => false];

@@ -152,6 +152,7 @@ jobs:
           php tests/area-gate-position-recovery.php
           php tests/total-opposition.php
           php tests/attack-series.php
+          php tests/planned-strikes.php
           php tests/pending-attack-lifecycle.php
           php tests/pending-attack-removal.php
           php tests/map-scale-defaults.php
