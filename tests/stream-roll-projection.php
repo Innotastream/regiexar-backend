@@ -117,7 +117,8 @@ $activity = $batchDb->payload('activity');
 $first = [
     'id'=>'batch-first','label'=>'Agilité','characterName'=>'Premier jet de recette','formula'=>'1d100','total'=>26,'breakdown'=>'[26]',
     'visibility'=>'gm','revealed'=>false,'createdAt'=>gmdate('c'),'sourceTokenId'=>'unseen-actor','sourceSceneId'=>'scene-one',
-    'outcome'=>classifyOnlineD100Outcome(26,35),'mapEvent'=>['kind'=>'roll','sceneId'=>'scene-one','layerId'=>'ground','tokenId'=>'unseen-actor']
+    'outcome'=>classifyOnlineD100Outcome(26,35),'mapEvent'=>['kind'=>'roll','sceneId'=>'scene-one','layerId'=>'ground','tokenId'=>'unseen-actor',
+        'targetName'=>'Cible privée', 'duel'=>[...$expectedDuel,'defenseFace'=>26,'defenseResult'=>26]]
 ];
 $old = [...$first, 'id'=>'batch-old','characterName'=>'Déjà publié','revealed'=>true,'gmRevealed'=>true,'revealedAt'=>'2026-09-07T10:00:00+00:00'];
 $activity['rolls'] = [
@@ -149,6 +150,8 @@ requireTactical($post->status===200 && $post->body['revision']===$beforeRevision
 requireTactical($rolls[1]['revealedAt']===$old['revealedAt'] && $rolls[0]['revealedAt']===$rolls[2]['revealedAt']
     && !isset($rolls[2]['sourceTokenId'])&&!isset($rolls[2]['mapEvent']['tokenId'])&&!isset($rolls[2]['outcome']['threshold']),
     'Previously revealed rows keep their timestamp and the response removes private source and threshold.');
+requireTactical($rolls[2]['total']===26 && !array_key_exists('duel', $rolls[2]['mapEvent']) && !array_key_exists('targetName', $rolls[2]['mapEvent']),
+    'Revealing one die of a private duel does not publish the companion result or target name.');
 $history=$batchDb->payload('activity');
 requireTactical(count($history['rollRevelations'])===3
     && count(array_filter($history['playerActions'],static fn($action)=>$action['kind']==='roll-reveal'))===1,
@@ -164,6 +167,9 @@ foreach([false,true] as $stream){
     $projectedIds=array_column($projected['rolls'],'id');
     requireTactical(in_array('batch-first',$projectedIds,true)&&!in_array('batch-other-scene',$projectedIds,true)
         && !in_array('batch-unapplied',$projectedIds,true),'Player and Stream see only the authorized sanitized revelation.');
+    $item = array_column($projected['rolls'], null, 'id')['batch-first'];
+    requireTactical($item['total']===26 && !array_key_exists('duel',$item['mapEvent']) && !array_key_exists('targetName',$item['mapEvent']),
+        'Player and Stream expose only the selected result of an explicitly revealed die.');
 }
 foreach([[],array_fill(0,101,'batch-first'),[12],[str_repeat('a',181)]] as $invalid){
     $rejected=runCommand($batchDb,'roll.reveal',[...$batch,'rollIds'=>$invalid],true,'account-gm');

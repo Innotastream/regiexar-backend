@@ -133,8 +133,9 @@ function onlineCaptureEndedDots(PDO $connection, array &$records, array &$pendin
 }
 
 function onlinePublicRevealedRoll(array $roll): array {
+    if (is_array($roll['mapEvent'] ?? null)) unset($roll['mapEvent']['duel'], $roll['mapEvent']['targetName']);
     $public = publicOnlineAttackRoll($roll, false, ($roll['mapEvent']['kind'] ?? '') === 'damage' ? 'damage' : 'roll');
-    unset($public['sourceTokenId'], $public['sourceSceneId'], $public['statId'], $public['statLabel']);
+    unset($public['sourceTokenId'], $public['sourceSceneId'], $public['statId'], $public['statLabel'], $public['defenderName']);
     if (isset($public['mapEvent'])) foreach (['tokenId', 'anchorTokenId', 'sourceTokenId', 'targetTokenId', 'attackId'] as $key) unset($public['mapEvent'][$key]);
     if(($roll['outcome']['joker']??false)===true && isset($public['mapEvent']))unset($public['mapEvent']['sceneId'],$public['mapEvent']['layerId']);
     return [...$public, 'visibility' => 'public', 'revealed' => true, 'gmRevealed' => true, 'revealedAt' => $roll['revealedAt'] ?? ''];
