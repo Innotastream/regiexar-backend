@@ -44,6 +44,54 @@ foreach ([false,true] as $streamPov) {
     $sample['rolls'][0]['mapEvent']['sceneId']='scene-two';
     requireTactical($project($sample)['rolls']===[], 'Explicit revelation does not leak another scene.');
 }
+
+$attackFaceOutcome = classifyOnlineD100Outcome(35, 40, 0, -10);
+$defenseFaceOutcome = classifyOnlineD100Outcome(70, 75, 0, -50);
+$duelAttack = [
+    'id'=>'duel-regression', 'status'=>'defended', 'resolvedAt'=>1796300000000,
+    'hit'=>['outcome'=>$attackFaceOutcome], 'opposition'=>['outcome'=>$defenseFaceOutcome],
+    'oppositionRoll'=>[
+        'id'=>'duel-regression-defense', 'visibility'=>'public', 'revealed'=>true, 'rollerRole'=>'gm',
+        'outcome'=>$defenseFaceOutcome, 'mapEvent'=>[
+            'attackId'=>'duel-regression', 'kind'=>'roll', 'label'=>'Jet OPP', 'sceneId'=>'scene-one', 'layerId'=>'ground',
+            'sourceTokenId'=>'token-monster', 'targetTokenId'=>'token-player', 'tokenId'=>'token-monster',
+        ],
+    ],
+];
+$duelRoll = onlineAttackRollBundle($duelAttack)['oppositionRoll'];
+$expectedDuel = ['attackFace'=>35,'defenseFace'=>70,'result'=>'defended','resolvedAt'=>1796300000000,'attackResult'=>25,'defenseResult'=>20];
+requireTactical($duelRoll['mapEvent']['duel']===$expectedDuel, 'The opposed duel keeps both raw faces and yields the adjusted 35 → 25 and 70 → 20.');
+$publicDuel = onlineAttackResponseRollFields($duelAttack,false)['oppositionRoll'];
+requireTactical($publicDuel['mapEvent']['duel']===$expectedDuel&&!array_key_exists('threshold',$publicDuel['outcome']),
+    'The public command response includes the resolved duel without the threshold.');
+foreach ([false,true] as $streamPov) {
+    $duelState = $state;
+    $duelState['rolls'] = [$duelRoll];
+    $identity = ['id'=>'account-player','display_name'=>'Joueur fictif'];
+    $visibleDuel = publicPlayerState($duelState,$identity,[],$streamPov)['rolls'][0]['mapEvent']['duel']??null;
+    requireTactical($visibleDuel===$expectedDuel,'Player and Stream receive the same resolved dice values.');
+    $duelState['rolls'][0] = [...$duelRoll,'visibility'=>'gm','revealed'=>false];
+    requireTactical(publicPlayerState($duelState,$identity,[],$streamPov)['rolls']===[],'Unrevealed private dice keep both faces and results private.');
+    $duelState['rolls'][0] = $duelRoll;
+    foreach ($duelState['map']['tokens'] as &$unit) if ($unit['id'] === 'token-monster') $unit['hidden'] = true;
+    unset($unit);
+    requireTactical(!isset(publicPlayerState($duelState,$identity,[],$streamPov)['rolls'][0]['mapEvent']['duel']),
+        'Hiding a unit removes the entire paired dice display in Player and Stream.');
+}
+$legacyDuel = array_diff_key($expectedDuel,['attackResult'=>true,'defenseResult'=>true]);
+requireTactical(onlineNormalizeAttackDuel($legacyDuel)===$legacyDuel,'Earlier histories keep the same duel fields.');
+requireTactical(onlineNormalizeAttackDuel([...$legacyDuel,'attackFace'=>1,'defenseFace'=>100,'attackResult'=>-99,'defenseResult'=>200])
+    ===[...$legacyDuel,'attackFace'=>1,'defenseFace'=>100,'attackResult'=>-99,'defenseResult'=>200], 'Extreme permitted offsets are preserved.');
+requireTactical(onlineNormalizeAttackDuel([...$legacyDuel,'attackResult'=>136,'defenseResult'=>'20','threshold'=>40])===$legacyDuel,
+    'A string, an offset beyond one hundred, and an extraneous threshold are discarded.');
+requireTactical(onlineNormalizeAttackDuel([...$legacyDuel,'attackFace'=>'Auto','defenseFace'=>'Joker','attackResult'=>1,'defenseResult'=>1])
+    ===[...$legacyDuel,'attackFace'=>'Auto','defenseFace'=>'Joker'], 'Automatic hits and Jokers have no displayed numeric adjustment.');
+requireTactical(onlineAppliedAttackD100Result(['raw'=>35,'result'=>25,'modifier'=>-10])===null
+    && onlineAppliedAttackD100Result(['raw'=>35,'result'=>25,'resultCustomized'=>true,'resultModifierApplied'=>false])===null
+    && onlineAppliedAttackD100Result(['raw'=>35,'result'=>35,'resultCustomized'=>true])===null
+    && onlineAppliedAttackD100Result(['raw'=>35,'result'=>25,'resultCustomized'=>true])===25,
+    'Only an applied or custom result with a different value can accompany the raw face.');
+
 $batchDb = fixture();
 $batchTable = $batchDb->payload('table');
 $activity = $batchDb->payload('activity');

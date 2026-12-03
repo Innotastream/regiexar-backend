@@ -4578,6 +4578,21 @@ function publicOnlineAttackProjectionFields(array $source, array $fields): array
     return array_intersect_key($source, array_fill_keys($fields, true));
 }
 
+function onlineAdjustedAttackD100Value(mixed $raw, mixed $result): ?int
+{
+    return is_int($raw) && $raw >= 1 && $raw <= 100 && is_int($result)
+        && $result !== $raw && $result >= $raw - 100 && $result <= $raw + 100 ? $result : null;
+}
+
+function onlineAppliedAttackD100Result(mixed $outcome): ?int
+{
+    if (!is_array($outcome)) return null;
+    $applied = $outcome['resultModifierApplied'] ?? null;
+    if (($outcome['joker'] ?? false) === true || ($outcome['automatic'] ?? false) === true || $applied === false
+        || ($applied !== true && ($outcome['resultCustomized'] ?? false) !== true)) return null;
+    return onlineAdjustedAttackD100Value($outcome['raw'] ?? null, $outcome['result'] ?? null);
+}
+
 function onlineNormalizeAttackDuel(mixed $value): ?array
 {
     if (!is_array($value) || !in_array($value['result'] ?? '', ['hit', 'defended'], true)
@@ -4586,7 +4601,12 @@ function onlineNormalizeAttackDuel(mixed $value): ?array
         $face = $value[$key] ?? null;
         if ($face !== 'Joker' && !($key === 'attackFace' && $face === 'Auto') && !(is_int($face) && $face >= 1 && $face <= 100)) return null;
     }
-    return publicOnlineAttackProjectionFields($value, ['attackFace', 'defenseFace', 'result', 'resolvedAt']);
+    $duel = publicOnlineAttackProjectionFields($value, ['attackFace', 'defenseFace', 'result', 'resolvedAt']);
+    $attackResult = onlineAdjustedAttackD100Value($duel['attackFace'], $value['attackResult'] ?? null);
+    $defenseResult = onlineAdjustedAttackD100Value($duel['defenseFace'], $value['defenseResult'] ?? null);
+    if ($attackResult !== null) $duel['attackResult'] = $attackResult;
+    if ($defenseResult !== null) $duel['defenseResult'] = $defenseResult;
+    return $duel;
 }
 
 function onlineNormalizeAttackSeriesId(mixed $value): ?string
@@ -5626,6 +5646,8 @@ function onlineAttackRollBundle(array $attack): array
         $duel = onlineNormalizeAttackDuel([
             'attackFace' => ($attack['hit']['outcome']['automatic'] ?? false) === true ? 'Auto' : $face($attack['hit'] ?? []),
             'defenseFace' => $face($attack['opposition'] ?? []),
+            'attackResult' => onlineAppliedAttackD100Result($attack['hit']['outcome'] ?? []),
+            'defenseResult' => onlineAppliedAttackD100Result($attack['opposition']['outcome'] ?? []),
             'result' => $attack['status'] === 'defended' ? 'defended' : 'hit',
             'resolvedAt' => $attack['resolvedAt'] ?? null,
         ]);
