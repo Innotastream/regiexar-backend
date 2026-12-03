@@ -6,8 +6,7 @@ const XAR_API_HOST = 'regie-xar-tsaroth.fr';
 const XAR_BACKEND_VERSION = '0.19.34';
 const XAR_BACKEND_BUILD = 'client-4-5-0-empreinte-zones-20261203-1';
 const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.0';
-// Les versions déjà autorisées restent accessibles pendant la distribution sur le Store.
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.5.0'];
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.0'];
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 29;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
@@ -150,7 +149,7 @@ function clientPolicy(array $configuration): array
     $announcedVersion = XAR_RELEASE_ANNOUNCEMENT_VERSION;
     $allowedVersions = XAR_RELEASE_ALLOWED_CLIENT_VERSIONS;
     if (preg_match('/^\d+\.\d+\.\d+$/D', $announcedVersion) !== 1
-        || !is_array($allowedVersions) || $allowedVersions === [] || count($allowedVersions) > 6
+        || !is_array($allowedVersions) || $allowedVersions === [] || count($allowedVersions) > 5
         || count(array_unique($allowedVersions, SORT_STRING)) !== count($allowedVersions)
         || !in_array($announcedVersion, $allowedVersions, true)) {
         sendError(503, 'La politique de version cliente est invalide.', 'client_policy_invalid');

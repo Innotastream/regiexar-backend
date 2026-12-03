@@ -3,11 +3,6 @@
   "backendVersion": "0.19.34",
   "announcedApplicationVersion": "4.5.0",
   "allowedApplicationVersions": [
-    "4.4.5",
-    "4.4.6",
-    "4.4.7",
-    "4.4.8",
-    "4.4.9",
     "4.5.0"
   ],
   "apiVersion": "v1",
@@ -16,7 +11,7 @@
   "privateConfigDirectory": "regie-private",
   "applicationIntegration": "revisioned-domains",
   "databaseSchemaVersion": 29,
-  "minimumApplicationVersion": "4.4.5",
+  "minimumApplicationVersion": "4.5.0",
   "imageStudioMinimumApplicationVersion": "2.1.0",
   "abilityAssistantMinimumApplicationVersion": "3.3.5"
 }

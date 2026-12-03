@@ -30,14 +30,15 @@ function checkPolicy(bool $condition, string $message): void
 }
 
 $currentVersion = '4.5.0';
-$allowedVersions = ['4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', $currentVersion];
+$allowedVersions = [$currentVersion];
 $policy = clientPolicy(['client' => ['enforce' => false, 'minimumVersion' => '1.0.0', 'latestVersion' => '99.0.0']]);
-checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === false, 'La connexion vérifie les versions de la transition.');
-checkPolicy($policy['allowedVersions'] === $allowedVersions, 'Les versions 4.4.5 à 4.4.9 et 4.5.0 constituent la liste exacte des clients admis.');
-checkPolicy($policy['minimumVersion'] === $allowedVersions[0] && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.0 et maintient la transition depuis la 4.4.5.');
+checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === true, 'La connexion exige la version exacte du client.');
+checkPolicy($policy['allowedVersions'] === $allowedVersions, 'La 4.5.0 est la seule version admise.');
+checkPolicy($policy['minimumVersion'] === $currentVersion && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.0 comme minimum et dernière version.');
 checkPolicy($policy['storeId'] === '9N5N5M67N704', 'Le Store reste inchangé.');
 $manifest = json_decode(file_get_contents(__DIR__ . '/../manifest.json'), true, 512, JSON_THROW_ON_ERROR);
 checkPolicy($manifest['allowedApplicationVersions'] === $policy['allowedVersions'], 'Le manifeste et la politique concordent.');
+checkPolicy($manifest['minimumApplicationVersion'] === $policy['minimumVersion'], 'Le manifeste et la politique annoncent la même version minimale.');
 checkPolicy($manifest['announcedApplicationVersion'] === $policy['latestVersion'] && $manifest['backendVersion'] === XAR_BACKEND_VERSION, 'Les versions annoncées concordent.');
 checkPolicy($manifest['databaseSchemaVersion'] === XAR_DATABASE_SCHEMA_VERSION, 'Le manifeste correspond à la version réelle du schéma SQL.');
 $connection = new PolicyConnection();
@@ -56,7 +57,7 @@ foreach (['gm', 'player'] as $mode) {
         requireSupportedClient($connection, []);
         checkPolicy(true, "$mode $version atteint la vérification des identifiants.");
     }
-    foreach (['4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.10', '4.5.0-beta', '4.5.1'] as $version) {
+    foreach (['4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0-beta', '4.5.1'] as $version) {
         $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
         try { requireSupportedClient($connection, []); throw new RuntimeException("Version admise à tort : $version"); }
         catch (PolicyResponse $response) { checkPolicy($response->status === 426, "$mode $version doit être refusé."); }
@@ -68,7 +69,7 @@ foreach (['gm', 'player'] as $mode) {
             checkPolicy($response->status === 426, "$mode $version doit être refusé.");
             checkPolicy($response->body['allowedVersions'] === $allowedVersions
                 && $response->body['latestVersion'] === $currentVersion
-                && $response->body['exactVersion'] === false
+                && $response->body['exactVersion'] === true
                 && $response->body['code'] === 'client_update_required', 'Le refus décrit la mise à jour requise sans bloquer la santé publique.');
         }
     }

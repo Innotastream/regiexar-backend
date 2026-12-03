@@ -367,14 +367,14 @@ test("la commande ciblée déplace les tokens MJ et Joueur sans élargir les dro
   assert.match(domains, /\$allowed !== true/);
 });
 
-test("la santé reste publique et la transition Store admet précisément les versions autorisées", async () => {
+test("la santé reste publique et la politique Store admet uniquement le client attendu", async () => {
   const [index, readme, manifestSource, workflow] = await Promise.all([
     read("api/v1/index.php"), read("README.md"), read("manifest.json"), read(".github/workflows/backend-check.yml")
   ]);
   const manifest = JSON.parse(manifestSource);
   assert.equal(manifest.announcedApplicationVersion, "4.5.0");
-  assert.deepEqual(manifest.allowedApplicationVersions, ["4.4.5", "4.4.6", "4.4.7", "4.4.8", "4.4.9", "4.5.0"]);
-  assert.equal(manifest.minimumApplicationVersion, "4.4.5");
+  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.0"]);
+  assert.equal(manifest.minimumApplicationVersion, "4.5.0");
   const policy = index.slice(index.indexOf("function clientPolicy"), index.indexOf("function drainingBackendSession"));
   const enforcement = index.slice(index.indexOf("function requireSupportedClient"), index.indexOf("function databaseConnection"));
   assert.match(policy, /'enforce' => true/);
