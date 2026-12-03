@@ -82,11 +82,12 @@ function applicationAdvanceSpellFields(array &$state,array $previous,array $cont
 }
 function applicationMixtureFieldTargets(array $state, array $field, array $tokens): array
 {
- $map = [...$state['map'], ...($state['map']['layers'][$field['layerId']] ?? [])];
+ $map = $state['map'];
+ $center = ['x'=>$field['x'], 'y'=>$field['y'], 'layerId'=>$field['layerId']];
  $targets = [];
  foreach ($tokens as $token) {
   if (applicationIsNonCombatant($token) || ($token['layerId'] ?? 'ground') !== $field['layerId']
-      || dsDistance($field, $token, $map) > $field['radiusCells'] + 1e-9) continue;
+      || applicationMapDistanceInCells($center, $token, $map, false, true) > $field['radiusCells'] + 1e-9) continue;
   $id = unitIdForToken($token);
   if (isset($targets[$id])) continue;
   $unit = unitById($state, $id, false);

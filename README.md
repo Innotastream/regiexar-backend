@@ -1,3 +1,9 @@
+## Candidat backend 0.19.34 pour le client 4.5.0 — 3 décembre 2026
+
+Le build `client-4-5-0-empreinte-zones-20261203-1` utilise la grille de l’étage concerné pour les zones carrées et coniques. Le Feu grégeois, la Brume réparatrice et l’Irradiation tiennent compte du bord du pion ou de sa monture dans leurs zones persistantes.
+
+La politique de connexion annonce **4.5.0** et admet les six versions **4.4.5**, **4.4.6**, **4.4.7**, **4.4.8**, **4.4.9** et **4.5.0**. Le schéma SQL **29** et le drainage des sessions de **30 secondes** restent ceux de la 0.19.33.
+
 ## Backend 0.19.18 — client 4.3.1 — 21 novembre 2026
 
 Le build `client-4-3-1-validation-vision-diagnostics-20261121-1` ajoute au journal MJ un regroupement ponctuel des mesures locales de connexion. L’annulation d’une action reste disponible après la libération de sa recharge et préserve les utilisations ultérieures. Les schémas SQL, session, domaines et fiches restent 24/22/1/10.

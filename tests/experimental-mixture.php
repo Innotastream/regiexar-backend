@@ -580,6 +580,31 @@ requireTactical($discardOld->status === 200 && $discardOld->body['discarded'] ==
     && array_column($discardDb->payload($discardKey)['experimentalMixtureCharges'], 'id') === [$discardRetained],
     'A GM can clear a former controller charge on a defeated source with no ability, without advancing combat');
 
+foreach (['alchemical-blast', 'restoration-field'] as $outcomeId) {
+    $db = mixtureFixture();
+    $map = $db->payload('map:scene-one');
+    $center = ['x'=>25,'y'=>50];
+    $size = 80;
+    $edgeX = $center['x'] + (4 * $map['gridSize'] + $size / 2) * 100 / $map['naturalWidth'];
+    $edgeKey = 'token:scene-one:token-monster';
+    $outsideKey = 'token:scene-one:token-monster-two';
+    foreach ([$edgeKey=>$edgeX, $outsideKey=>$edgeX + 0.01] as $key=>$x) {
+        $db->put($key, [...$db->payload($key),'x'=>$x,'y'=>$center['y'],'size'=>$size,'hp'=>100,'maxHp'=>200]);
+    }
+
+    $resolve = mixtureCommand($db, ['action'=>'resolve','mixtureId'=>mixtureSeedPending($db, $outcomeId),'targetPoint'=>$center]);
+    $hpAtImpact = $db->payload($edgeKey)['hp'];
+    $isFire = $outcomeId === 'alchemical-blast';
+    requireTactical($resolve->status === 200 && ($isFire ? $hpAtImpact < 100 : $hpAtImpact === 100)
+        && $db->payload($outsideKey)['hp'] === 100, 'Fire hits the contact edge at impact, restoration waits, and the next pawn stays outside');
+
+    $advance = runCommand($db, 'mechanics.command', ['sceneId'=>'scene-one','command'=>'scene.advance',
+        'arguments'=>['requestId'=>'mixture-field-footprint-'.$outcomeId]], true);
+    $hpAfterTurn = $db->payload($edgeKey)['hp'];
+    requireTactical($advance->status === 200 && ($isFire ? $hpAfterTurn < $hpAtImpact : $hpAfterTurn > $hpAtImpact)
+        && $db->payload($outsideKey)['hp'] === 100, 'A field also uses the visible pawn edge on subsequent turns');
+}
+
 foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixture-explosion','mixture-irradiation']) as $outcomeId) {
     $db = mixtureFixture();
     $mixtureId = mixtureSeedPending($db, $outcomeId);
@@ -1543,9 +1568,9 @@ $pulseIndex = $combatDb->payload('token-index:scene-one');
 $pulseTarget = $combatDb->payload('token:scene-one:token-monster');
 $pulseCaster = $combatDb->payload('token:scene-one:token-player');
 $pulseMap = $combatDb->payload('map:scene-one');
-$boundaryX = $pulseCaster['x'] + 3 * $pulseMap['gridSize'] * 100 / $pulseMap['naturalWidth'];
+$boundaryX = $pulseCaster['x'] + (3 * $pulseMap['gridSize'] + ($pulseTarget['size'] ?? 40) / 2) * 100 / $pulseMap['naturalWidth'];
 $boundaryKey = 'token:scene-one:token-monster-two';
-$combatDb->put($boundaryKey,[...$combatDb->payload($boundaryKey),'x'=>$boundaryX,'y'=>$pulseCaster['y']]);
+$combatDb->put($boundaryKey,[...$combatDb->payload($boundaryKey),'x'=>$boundaryX,'y'=>$pulseCaster['y'],'size'=>$pulseTarget['size'] ?? 40]);
 $outsideId = 'token-irradiation-outside';
 $combatDb->put('token:scene-one:'.$outsideId,[...$pulseTarget,'id'=>$outsideId,'x'=>$boundaryX+0.01,'y'=>$pulseCaster['y']]);
 $pulseIndex['order'][] = $outsideId;
@@ -1586,7 +1611,7 @@ foreach ($pulseLosses as $id=>[$maxHp,$loss]) {
 }
 requireTactical($pulseLosses['token-monster-two'][1]>0 && !isset($pulseRolls[$outsideId])
     && $combatDb->payload('token:scene-one:'.$outsideId)['hp']===$enemyMaximum,
-    'A pawn exactly three cells away takes damage while the next pawn just outside the radius is spared');
+    'The pulse hits a pawn whose edge just touches the three-cell circle and spares the pawn just outside');
 requireTactical($pulseRolls['token-irradiation-ko']['visibility']==='gm', 'The hidden irradiation victim cannot leak to players');
 $replayPulse = mixtureNativePatch($combatDb,['initiative:scene-one'=>$other]);
 requireTactical($replayPulse->status===200 && $combatDb->payload('activity')['rolls']===$historyAfterPulse,
