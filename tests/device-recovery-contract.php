@@ -113,6 +113,72 @@ $approvedShot=runCommand($clearShotDb,'token.attack.resolve',$decision,true,'acc
 requireDevice($approvedShot->status===200&&$clearShotDb->payload('token:scene-one:token-monster')['hp']<100
     &&$clearShotDb->payload('character:character-player')['resources']['mana']===95,'Once visible again the same shot resolves with no new cost.');
 
+// Upgrade only the actual owner's sheet after the device has already been placed.
+$infusionDb = new MemoryConnection(array_map(static fn(array $entry): array => $entry['payload'], $sightDb->domains));
+$deviceBeforeInfusion = $infusionDb->payload('devices')['devices'][0];
+requireDevice($deviceBeforeInfusion['status'] === 'active' && $deviceBeforeInfusion['definition']['infusion']['ratio'] === 1,
+    'An existing launcher retains its ordinary base ratio.');
+$leihr = $infusionDb->payload('character:character-player');
+$leihr['name'] = 'Leihr fictif';
+$leihr['passiveAbilities'] = [['version'=>1,'id'=>'fixture-mana-efficient','kind'=>'infusion-efficiency','enabled'=>true,'ratio'=>2]];
+$infusionDb->put('character:character-player', $leihr);
+$sourceKey = 'token:scene-one:token-player';
+$staleSource = $infusionDb->payload($sourceKey);
+$staleSource['passiveAbilities'] = [[...$leihr['passiveAbilities'][0], 'ratio'=>4]];
+$infusionDb->put($sourceKey, $staleSource);
+$otherSheet = [...$leihr, 'id'=>'character-unrelated-infusion', 'name'=>'Autre fiche fictive',
+    'passiveAbilities'=>[[...$leihr['passiveAbilities'][0], 'ratio'=>6]]];
+$infusionDb->put('character:character-unrelated-infusion', $otherSheet);
+$roster = $infusionDb->payload('roster');
+$roster['characterOrder'][] = 'character-unrelated-infusion';
+$infusionDb->put('roster', $roster);
+$infusionDb->put('token:scene-one:token-unrelated-infusion', [...$staleSource,
+    'id'=>'token-unrelated-infusion','name'=>'Autre pion fictif','characterId'=>'character-unrelated-infusion','x'=>26]);
+$index = $infusionDb->payload('token-index:scene-one');
+$index['order'][] = 'token-unrelated-infusion';
+$infusionDb->put('token-index:scene-one', $index);
+$targetKey = 'token:scene-one:token-monster';
+$infusionDb->put($targetKey, [...$infusionDb->payload($targetKey), 'armorCategory'=>'special','armor'=>50]);
+$infusionFire = [...$sightFire, 'requestId'=>'fixture-leihr-infusion-shot-01'];
+$beforeWrong = $infusionDb->domains;
+$wrong = deviceCommand($infusionDb,'launcher.fire',[...$infusionFire,'characterId'=>'character-unrelated-infusion','sourceTokenId'=>'token-unrelated-infusion']);
+requireDevice($wrong->status === 403 && $infusionDb->domains === $beforeWrong,
+    'Even another sheet owned by the same account cannot borrow the already placed personal launcher or spend its ammunition: ' . $wrong->getMessage());
+$placedPayloads = array_map(static fn(array $entry): array => $entry['payload'], $infusionDb->domains);
+$successful = [];
+for ($attempt = 0; $attempt < 160 && count($successful) < 2; $attempt++) {
+    $candidate = new MemoryConnection($placedPayloads);
+    $response = deviceCommand($candidate, 'launcher.fire', $infusionFire);
+    if ($response->status !== 200) throw new RuntimeException($response->getMessage());
+    $activity = $candidate->payload('activity');
+    $trial = array_column(array_column($activity['attackReceipts'], 'attack'), null, 'id')[$response->body['attack']['id']] ?? [];
+    if (($trial['status'] ?? '') !== 'pending' || empty($trial['hit']['outcome']['success'])) continue;
+    $kind = empty($trial['deferredAbilityCast']) ? 'ordinary' : 'remarkable';
+    $successful[$kind] ??= [$candidate, $trial];
+}
+requireDevice(count($successful) === 2, 'The same persisted launcher produces ordinary and remarkable successful shots.');
+foreach ($successful as $kind => [$firedDb, $shot]) {
+    $components = $shot['damage']['components'];
+    $physical = array_values(array_filter($components, static fn(array $component): bool => $component['type'] === 'physical'));
+    $pure = array_values(array_filter($components, static fn(array $component): bool => $component['type'] === 'ignore'));
+    requireDevice($shot['sourceTokenId'] === 'token-player' && count($physical) === 1 && count($pure) === 1
+        && $physical[0]['armorPercent'] === 50 && $pure[0]['armorPercent'] === 0
+        && $pure[0]['rawDamage'] === 10 && $pure[0]['finalDamage'] === 10
+        && $shot['finalDamage'] === $physical[0]['finalDamage'] + 10,
+        'Exactly ten pure points are added to the physical roll by the owner\'s current sheet, including ' . $kind . ' shots.');
+    $afterFire = $firedDb->domains;
+    $retry = deviceCommand($firedDb, 'launcher.fire', $infusionFire);
+    requireDevice($retry->status === 200 && !empty($retry->body['deduplicated']) && $firedDb->domains === $afterFire,
+        'The original shot receipt is recovered without another payment or roll.');
+    $pendingHp = $firedDb->payload($targetKey)['hp'];
+    $settled = runCommand($firedDb,'token.attack.resolve',['attackId'=>$shot['id'],'decision'=>'approve','confirmed'=>true],true,'account-gm');
+    requireDevice($settled->status === 200 && $firedDb->payload($targetKey)['hp'] === $pendingHp - $physical[0]['finalDamage'] - 10
+        && $firedDb->payload('character:character-player')['resources']['mana'] === 95
+        && $firedDb->payload('character:character-unrelated-infusion')['resources']['mana'] === 100
+        && $firedDb->payload('items')['instances'][0]['location']['kind'] === 'consumed',
+        'Approval applies physical plus pure damage exactly once and only the owner pays five mana and one bolt: ' . $settled->getMessage());
+}
+
 $beam=['id'=>'hidden-beam','name'=>'Rayon fictif','revision'=>1,'status'=>'active','creatorCharacterId'=>'creator','sceneId'=>'private-scene','layerId'=>'upper','x'=>73,'y'=>22,'mark'=>['x'=>90,'y'=>22],'mana'=>88,'waitingForConsent'=>true,'definition'=>dsDefinition(['kind'=>'beam']),'participants'=>[['characterId'=>'creator','status'=>'approved','mana'=>88],['characterId'=>'guest','status'=>'pending']]];
 $characters=[['id'=>'creator','ownerPlayerId'=>'one'],['id'=>'guest','ownerPlayerId'=>'two']];
 $projection=publicDeviceStore(['devices'=>[$beam]],['id'=>'two'],$characters,['sceneId'=>'scene-one','layerId'=>'ground'],static fn()=>false);
