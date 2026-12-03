@@ -6181,6 +6181,18 @@ function onlineDiscordRevealedRollsContent(array $rolls): string
     return $message;
 }
 
+function onlineGroupedDiceDiscord(string $command, array $arguments, array $result, bool $compactComplex): bool
+{
+    return $compactComplex || match ($command) {
+        'roll.reveal' => array_key_exists('rollIds', $arguments),
+        'token.attack.area.oppose', 'token.attack.area.resolve' => true,
+        'token.attack.resolve' => array_key_exists('attackIds', $arguments),
+        'token.attack' => count(array_filter($result['areaAttacks'] ?? [],
+            static fn(array $attack): bool => empty($attack['areaAnchorOnly']))) > 1,
+        default => false,
+    };
+}
+
 function tryPostOnlineDiscordText(PDO $connection, array $configuration, string $target, string $content): array
 {
     try {
@@ -8581,16 +8593,19 @@ function commandOnlineState(PDO $connection, array $configuration): never
         if (is_string($result['discordContent'] ?? null) && $result['discordContent'] !== '') {
             $content = $result['discordContent'];
             unset($result['discordContent']);
-            if ($automaticRevealBatch && function_exists('fastcgi_finish_request')) {
-                register_shutdown_function(static function () use ($connection, $configuration, $content): void {
+            $groupedDiscord = onlineGroupedDiceDiscord($command, $arguments, $result, $compactComplex);
+            $replaying = ($result['deduplicated'] ?? false) === true;
+            if ($groupedDiscord && !$replaying && function_exists('fastcgi_finish_request')) {
+                $diagnosticCode = $automaticRevealBatch ? 'roll_reveal_discord_failed' : 'grouped_attack_discord_failed';
+                register_shutdown_function(static function () use ($connection, $configuration, $content, $diagnosticCode): void {
                     ignore_user_abort(true);
                     fastcgi_finish_request();
                     $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
                     if ($discord['error'] !== '' && function_exists('recordBackendDiagnostic')) {
-                        recordBackendDiagnostic(['source' => 'php-discord', 'code' => 'roll_reveal_discord_failed', 'message' => $discord['error']]);
+                        recordBackendDiagnostic(['source' => 'php-discord', 'code' => $diagnosticCode, 'message' => $discord['error']]);
                     }
                 });
-            } else {
+            } elseif (!$groupedDiscord || !$replaying) {
                 $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
                 $result['discordPosted'] = $discord['posted'];
                 $result['discordError'] = $discord['error'];

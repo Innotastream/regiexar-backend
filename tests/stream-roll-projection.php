@@ -125,4 +125,25 @@ $rich=onlineDiscordRevealedRollsContent(array_fill(0,100,[...$first,'characterNa
 requireTactical(strlen($rich)<=1900 && preg_match('//u',$rich)===1 && str_contains($rich,'**100 jets révélés**')
     && str_contains($rich,'autre(s) jet(s) dans le journal'),'A capped Discord message remains valid UTF-8 and accounts for omitted lines.');
 
+foreach ([
+    ['roll.reveal',['rollIds'=>['r']],[],false],
+    ['token.attack.area.oppose',[],[],false],
+    ['token.attack.area.resolve',[],[],false],
+    ['token.attack.resolve',['attackIds'=>['a','b']],[],false],
+    ['token.attack',[],['areaAttacks'=>[[],[]]],false],
+    ['ability.complex',[],[],true],
+    ['token.attack.oppose',[],[],true],
+] as $grouped) {
+    requireTactical(onlineGroupedDiceDiscord(...$grouped),'Grouped public results may announce after responding.');
+}
+foreach ([
+    ['roll.reveal',['rollId'=>'r'],[],false],
+    ['token.roll',[],[],false],
+    ['token.attack.resolve',['attackId'=>'a'],[],false],
+    ['token.attack.oppose',[],[],false],
+    ['token.attack',[],['areaAttacks'=>[[],['areaAnchorOnly'=>true]]],false],
+] as $manual) {
+    requireTactical(!onlineGroupedDiceDiscord(...$manual),'Manual results preserve synchronous Discord feedback.');
+}
+
 echo json_encode(['ok'=>true,'checks'=>$GLOBALS['checks'],'views'=>$views], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES), "\n";
