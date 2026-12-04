@@ -26,6 +26,7 @@ function normalizeActiveItem(mixed $v):?array {
   if($kind==='heal-max-die'){if(!activeItemInt($e['percent']??null,1,100))itemFailure('Pourcentage de soin invalide.');$bonus=$e['bonusFormula']??'';if(!is_string($bonus)||trim($bonus)!==''&&!validEffectFormula($bonus))itemFailure('Le complément de soin doit être un calcul valide.');$effects[]=['kind'=>$kind,'percent'=>$e['percent'],...(trim($bonus)!==''?['bonusFormula'=>normalizeEffectFormula($bonus)]:[])];}
   elseif($kind==='cleanse'){if(!is_array($e['families']??null)||count($e['families'])<1||count($e['families'])>10||array_filter($e['families'],static fn($f)=>!activeItemTag($f)))itemFailure('Familles d’effets invalides.');$effects[]=['kind'=>$kind,'families'=>array_values(array_unique($e['families']))];}
   elseif($kind==='immunity'){if(!activeItemTag($e['family']??null)||!activeItemInt($e['turns']??null,1,999))itemFailure('Durée ou famille d’immunité invalide.');$effects[]=['kind'=>$kind,'family'=>$e['family'],'turns'=>$e['turns']];}
+  elseif($kind==='rest-marker')$effects[]=['kind'=>'rest-marker'];
   elseif($kind==='stats'){
    if(!is_array($e['bonuses']??null))itemFailure('Statistiques invalides.');$bonuses=[];foreach($e['bonuses'] as $k=>$n){if(!in_array($k,activeItemStats(),true)||!activeItemInt($n,-100,100))itemFailure('Bonus de statistique invalide.');if($n!==0)$bonuses[$k]=$n;}if(!$bonuses)itemFailure('Renseignez au moins un bonus.');$d=$e['duration']??[];
    if(($d['kind']??'')==='rounds'&&activeItemInt($d['turns']??null,1,999))$duration=['kind'=>'rounds','turns'=>$d['turns']];
@@ -36,10 +37,31 @@ function normalizeActiveItem(mixed $v):?array {
   elseif($kind==='message'){if(!is_string($e['text']??null)||trim($e['text'])===''||count(preg_split('//u',$e['text'],-1,PREG_SPLIT_NO_EMPTY))>240||!activeItemInt($e['durationMs']??null,500,30000)||!in_array($e['theme']??'',['neutral','poison','divine','verdant-metal','infernal'],true))itemFailure('Message invalide.');$effects[]=['kind'=>$kind,'text'=>trim($e['text']),'durationMs'=>$e['durationMs'],'theme'=>$e['theme']];}
   else itemFailure('Cet effet d’objet n’est pas pris en charge.');
  }
+ $markerOnly=$effects===[['kind'=>'rest-marker']];
+ if($markerOnly&&(isset($v['targeting'])||isset($v['trap'])))itemFailure('Cet objet s’utilise directement depuis le stock.');
  if(!empty($v['ingredientTag'])&&!activeItemTag($v['ingredientTag']))itemFailure('Catégorie d’ingrédient invalide.');
  foreach($effects as $effect)if((($effect['kind']??'')==='arbitration-zone'||($effect['kind']??'')==='armor-reduction'&&$effect['scope']==='zone')&&($v['targeting']['mode']??'')!=='area')itemFailure('Une réduction d’armure en zone nécessite une cible de type zone circulaire.');
- return ['version'=>1,'useLabel'=>itemText($v['useLabel']??'Utiliser',40),'authority'=>($v['authority']??'')==='gm'?'gm':'owner','effects'=>$effects,...(isset($v['targeting'])?['targeting'=>normalizeItemTargeting($v['targeting'])]:[]),...(isset($v['trap'])?['trap'=>normalizeItemTrap($v['trap'])]:[]),...(($v['reusable']??false)===true?['reusable'=>true]:[]),...(!empty($v['ingredientTag'])?['ingredientTag'=>$v['ingredientTag']]:[])];
+ return ['version'=>1,'useLabel'=>itemText($v['useLabel']??($markerOnly?'Consommer':'Utiliser'),40),'authority'=>($v['authority']??'')==='gm'?'gm':'owner','effects'=>$effects,...(isset($v['targeting'])?['targeting'=>normalizeItemTargeting($v['targeting'])]:[]),...(isset($v['trap'])?['trap'=>normalizeItemTrap($v['trap'])]:[]),...(($v['reusable']??false)===true?['reusable'=>true]:[]),...(!empty($v['ingredientTag'])?['ingredientTag'=>$v['ingredientTag']]:[])];
 }
+function applicationDefaultConsumableMarker(array $template, array $item, array $unit): array
+{
+    if (($template['kind'] ?? '') !== 'object' || isset($template['active']) || isset($template['equipment'])
+        || isset($item['equipment']) || isset($template['document']) || !empty($template['potionVessel'])
+        || isset($item['vesselRequest']) || isset($item['vesselContentTemplateId'])
+        || isset($template['sourceAbilityId']) || !empty($template['stockBindings'])
+        || in_array($template['category'] ?? '', ['ability','reading','equipment'], true)) return $template;
+
+    $id = $template['id'];
+    foreach ($unit['abilities'] ?? [] as $ability) {
+        if (($ability['itemRequirement']['templateId'] ?? null) === $id
+            || ($ability['device']['ammoTemplateId'] ?? null) === $id) return $template;
+    }
+    $name = itemNameKey(str_replace('’', "'", $template['name']));
+    if (!in_array($name, ['rations', "bouteille d'alcool", 'aphrodisiaque', 'somnifere'], true)
+        && preg_match('/^(?:cachets?|comprimes?|gelules?|pilules?|pastilles?)(?: |$)/D', $name) !== 1) return $template;
+    return [...$template, 'active'=>['version'=>1,'useLabel'=>'Consommer','authority'=>'owner','effects'=>[['kind'=>'rest-marker']]]];
+}
+
 function applicationEffectFamily(mixed $v):string {
  if(is_array($v)){
   $family=$v['family']??$v['effectFamily']??'';
@@ -105,7 +127,7 @@ function applicationCleanseUnitEffects(array &$state,array &$unit,array $familie
  $cleanMap($state['map']);foreach($state['scenes']??[] as $i=>$scene)if(isset($scene['combat']['map'])){$cleanMap($scene['combat']['map']);$state['scenes'][$i]=$scene;}
  foreach(['damageOverTime','pendingDotResolutions'] as $key)$state[$key]=array_values(array_filter($state[$key]??[],static fn($e)=>!in_array($e['targetTokenId']??'',$ids,true)||$clean($e)));
  $holder=($unit['unitKind']??'')==='token'?'token:'.$unit['unitTokenId']:'character:'.$unit['id'];
- $state['attackEnhancements']=array_values(array_filter($state['attackEnhancements']??[],static fn($e)=>($e['holder']??'')!==$holder||$clean($e)
+ $state['attackEnhancements']=array_values(array_filter($state['attackEnhancements']??[],static fn($e)=>($e['holder']??'')!==$holder||($e['mode']??'')==='rest-marker'||$clean($e)
      || (in_array(applicationEffectFamily($e),['poison','bleeding'],true)&&applicationBeneficialPoisonEnhancement($e))));
  if(isset($state['devices'])){$state['devices']['timedConditions']=array_values(array_filter($state['devices']['timedConditions']??[],static fn($e)=>!in_array($e['targetTokenId']??'',$ids,true)||$clean($e)));$state['devices']['pendingRolls']=array_values(array_filter($state['devices']['pendingRolls']??[],static fn($p)=>!in_array($p['effect']['targetTokenId']??'',$ids,true)||$clean($p['effect']['rider']??$p['effect']??[])));}
  foreach($state['abilityExecutions']??[] as $i=>$e)if(($e['status']??'')==='active'&&in_array($e['sourceTokenId']??'',$ids,true)
@@ -124,10 +146,12 @@ function applicationApplyActiveItem(array &$state,array $template,array &$unit,?
   if($a['kind']==='stackable-effect')applicationApplyStackableItemEffect($state,$a,$token,$context);
   if($a['kind']==='cleanse')applicationCleanseUnitEffects($state,$unit,$a['families']);
   elseif($a['kind']==='heal-max-die'){$sides=max(1,(int)floor(($unit['resources']['maxHp']??0)*$a['percent']/100));$roll=($context['rollDie'])($sides,$template['name'],$unit['name']);$result['rolls'][]=$roll;$healing=$roll['total'];if(!empty($a['bonusFormula'])){$bonus=($context['rollFormula'])($a['bonusFormula'],$template['name'].' · complément de soin',$unit['name']);$result['rolls'][]=$bonus;$healing+=$bonus['total'];}$old=$unit['resources']['hp'];$unit['resources']['hp']=min($unit['resources']['maxHp'],$old+max(0,$healing)*($context['itemEnhancement']['multipliers']['healing']??1));$result['healing']+=$unit['resources']['hp']-$old;}
-  elseif(in_array($a['kind'],['stats','immunity','armor-reduction'],true)){
+  elseif(in_array($a['kind'],['stats','immunity','armor-reduction','rest-marker'],true)){
    if($a['kind']==='armor-reduction'&&$a['scope']==='zone')itemFailure('Une zone doit être créée depuis la carte.',409);
-   $d=$a['kind']==='stats'?$a['duration']:['kind'=>'rounds','turns'=>$a['turns']];$mode=$a['kind']==='immunity'?'immunity':'stats';
-   $e=['id'=>($context['id'])('item-effect'),'abilityId'=>'item-'.$template['id'],'holder'=>$holder,'label'=>$template['name'],'sceneId'=>$sceneId,'targetTokenId'=>$token['id']??'','casterTokenId'=>$token['id']??'','abilityImage'=>$template['image']??'','combatId'=>!empty($clock['active'])&&$d['kind']==='rounds'?($clock['combatId']??''):'','lastTurnSerial'=>$clock['turnSerial']??0,'mode'=>$mode,'turns'=>$d['turns']??1,'remainingTurns'=>$d['turns']??1,'stackGroup'=>'item-'.$template['id'],'effectIndex'=>$index,...($mode==='stats'?['bonuses'=>$a['kind']==='armor-reduction'?applicationArmorReductionBonuses($a):$a['bonuses']]:['family'=>$a['family']]),...($d['kind']==='rests'?['expiry'=>'rests','remainingShortRests'=>$d['shortRests']]:[])];
+   $d=match($a['kind']){'stats'=>$a['duration'],'rest-marker'=>['kind'=>'rests','shortRests'=>1],default=>['kind'=>'rounds','turns'=>$a['turns']]};
+   $mode=match($a['kind']){'immunity','rest-marker'=>$a['kind'],default=>'stats'};
+   $label=$mode==='rest-marker'?($context['restMarkerLabel']??$template['name']):$template['name'];
+   $e=['id'=>($context['id'])('item-effect'),'abilityId'=>'item-'.$template['id'],'holder'=>$holder,'label'=>$label,'sceneId'=>$sceneId,'targetTokenId'=>$token['id']??'','casterTokenId'=>$token['id']??'','abilityImage'=>$template['image']??'','combatId'=>!empty($clock['active'])&&$d['kind']==='rounds'?($clock['combatId']??''):'','lastTurnSerial'=>$clock['turnSerial']??0,'mode'=>$mode,'turns'=>$d['turns']??1,'remainingTurns'=>$d['turns']??1,'stackGroup'=>'item-'.$template['id'],'effectIndex'=>$index,...($mode==='stats'?['bonuses'=>$a['kind']==='armor-reduction'?applicationArmorReductionBonuses($a):$a['bonuses']]:($mode==='immunity'?['family'=>$a['family']]:[])),...($d['kind']==='rests'?['expiry'=>'rests','remainingShortRests'=>$d['shortRests']]:[])];
    if ($d['kind'] === 'rounds') $e += applicationDotPlacementRound($clock, $e['targetTokenId']);
    $effects=array_values(array_filter($state['attackEnhancements']??[],static fn($old)=>($old['holder']??'')!==$holder||($old['stackGroup']??'')!==$e['stackGroup']||($old['mode']??'')!==$mode||($old['effectIndex']??$index)!==$index));if(count($effects)>=100)itemFailure('Trop d’effets actifs.',409);$effects[]=$e;$state['attackEnhancements']=$effects;
   }

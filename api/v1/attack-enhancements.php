@@ -173,6 +173,12 @@ function applicationTransferAttackEnhancements(array $effects, array $source, st
 }
 
 function applicationAttackEnhancement(mixed $value): ?array {
+    if (is_array($value) && ($value['mode'] ?? '') === 'rest-marker') {
+        return ($value['turns'] ?? null) === 1 && ($value['remainingTurns'] ?? null) === 1
+            && ($value['expiry'] ?? '') === 'rests' && ($value['remainingShortRests'] ?? null) === 1
+            && !array_intersect_key($value, array_flip(['bonuses','family','aura','fixedArea','criticalFailureAsFailure','trigger']))
+            ? ['mode'=>'rest-marker','turns'=>1] : null;
+    }
     if(is_array($value))$value=applicationConfiguredAttackEnhancement((string)($value['abilityId']??''),$value);
     $definition=applicationAttackEnhancementDefinition($value);if($definition===null)return null;
     if(isset($value['bonuses'])&&($definition['mode']??'')!=='stats'){

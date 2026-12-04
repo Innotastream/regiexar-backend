@@ -473,7 +473,7 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
             $token = $tokenFor($source['id']);
             $item['location'] = ['kind' => 'ground', 'sceneId' => $state['activeSceneId'], 'layerId' => $token['layerId'] ?? $state['map']['activeLayerId'] ?? 'ground', 'x' => $token['x'], 'y' => $token['y']];
         } elseif ($command === 'item.consume') {
-            $template = effectivePotionVesselTemplate($items['templates'][array_search($item['templateId'], array_column($items['templates'], 'id'), true)],$item,$items);
+            $template = applicationDefaultConsumableMarker(effectivePotionVesselTemplate($template, $item, $items), $item, $source);
             if(isset($template['active'])&&(isset($template['active']['targeting'])||isset($template['active']['trap'])||array_filter($template['active']['effects'],static fn($e)=>in_array($e['kind'],['damage','dot','condition','summon','armor-reduction'],true)))){$result=applyItemUseCommand($state,$items,$identity,'item.activate',$args,$context);return ['items'=>normalizeItemStore($items),'result'=>$result,'activeState'=>$state];}
             $recipient = $source; $recipientToken = null;
             if (!empty($args['targetTokenId']) && $args['targetTokenId'] !== ($args['tokenId'] ?? null)) {
@@ -490,12 +490,15 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
                     $recipient = $character(unitIdForToken($target));
                 }
             }
-            $itemEnhancement=applicationItemUseEnhancement($state,$template,$source['id']);applicationAssertExpectedItemEnhancement($args,$itemEnhancement);applicationPreflightItemEnhancement($template['active']??null,$itemEnhancement);
+            $markerOnly = array_column($template['active']['effects'] ?? [], 'kind') === ['rest-marker'];
+            $markerLabel = ($item['name'] ?? '') ?: $template['name'];
+            if ($markerOnly) $template['name'] = $markerLabel;
+            $itemEnhancement=$markerOnly?null:applicationItemUseEnhancement($state,$template,$source['id']);applicationAssertExpectedItemEnhancement($args,$itemEnhancement);applicationPreflightItemEnhancement($template['active']??null,$itemEnhancement);
             if(isset($template['active'])){
                 if(!empty($state['tacticalSync']['paused'])&&!$isGm)itemFailure('La table est temporairement verrouillée par le MJ.',423);
                 if(($args['sceneId']??'')!==$state['activeSceneId'])itemFailure('La scène a changé.',409);$token=null;foreach($state['map']['tokens']??[] as $t)if(unitIdForToken($t)===$source['id']&&(!isset($args['tokenId'])||$args['tokenId']===$t['id'])&&($t['layerId']??'ground')===($state['map']['activeLayerId']??'ground')){$token=$t;break;}
-                $result=applicationApplyActiveItem($state,$template,$recipient,$recipientToken??$token,$identity,[...$context,'itemEnhancement'=>$itemEnhancement,'sourceTokenId'=>$args['tokenId']??'']);applicationConsumeItemUseEnhancement($state,$itemEnhancement);if(!emptyPotionVessel($item,$template))$item['location']=['kind'=>'consumed','characterId'=>$source['id']];$item['revision']++;$items['instances'][$index]=$item;
-                return ['items'=>normalizeItemStore($items),'result'=>['item'=>$item,...$result],'characterPatch'=>['id'=>$recipient['id'],'resources'=>$recipient['resources'],'fatigue'=>$recipient['fatigue']??['current'=>0,'max'=>150],'conditions'=>$recipient['conditions']??[]],'activeState'=>$state];
+                $result=applicationApplyActiveItem($state,$template,$recipient,$recipientToken??$token,$identity,[...$context,'itemEnhancement'=>$itemEnhancement,'sourceTokenId'=>$args['tokenId']??'','restMarkerLabel'=>$markerLabel]);applicationConsumeItemUseEnhancement($state,$itemEnhancement);if(!emptyPotionVessel($item,$template))$item['location']=['kind'=>'consumed','characterId'=>$source['id']];$item['revision']++;$items['instances'][$index]=$item;
+                return ['items'=>normalizeItemStore($items),'result'=>['item'=>$item,...$result],...($markerOnly?[]:['characterPatch'=>['id'=>$recipient['id'],'resources'=>$recipient['resources'],'fatigue'=>$recipient['fatigue']??['current'=>0,'max'=>150],'conditions'=>$recipient['conditions']??[]]]),'activeState'=>$state];
             }
             if ($template['kind'] !== 'potion') itemFailure('Cet objet n’est pas une potion.');
             $resources = $recipient['resources'] ?? [];

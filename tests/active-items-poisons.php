@@ -141,4 +141,92 @@ specialCheck($turns() === [4,4,5,5], 'A paw strike applies a new charge in the r
 $changeClock(['currentIndex'=>1,'turnSerial'=>12]);
 specialCheck($turns() === [3,3,4,4], 'Each charge ticks on the victim’s next combat turn.');
 
+$db = specialFixture();
+$autoMarker = ['id'=>'v370-template-c3881af35354b01f05d50006','name'=>'Cachet baie','kind'=>'object','image'=>'/assets/item-art/cachet-baie-sans-halo.png'];
+$champi = ['id'=>'v370-template-29b440469f4830c3dc5ac158','name'=>'Cachet champi','kind'=>'object'];
+$manualMarker = ['id'=>'marker-manual-fixture','name'=>'Biscuit fictif','kind'=>'object',
+    'active'=>['version'=>1,'effects'=>[['kind'=>'rest-marker']]]];
+$configured = ['id'=>'boramole-marker-fixture','name'=>'Cachet de Boramole','kind'=>'object',
+    'active'=>itemActive([['kind'=>'stats','bonuses'=>['mentalResistance'=>70],'duration'=>['kind'=>'rests','shortRests'=>2,'longRest'=>true]]])];
+$stock = ['id'=>'marker-linked-fixture','name'=>'Cachet de réserve','kind'=>'object'];
+$db->put('items',['version'=>1,'templates'=>[$autoMarker,$champi,$manualMarker,$configured,$stock],'instances'=>array_map(
+    static fn(array $entry): array => ['id'=>$entry[0],'templateId'=>$entry[1],'revision'=>1,
+        'location'=>['kind'=>'inventory','characterId'=>'character-player'], ...($entry[2] ? ['name'=>$entry[2]] : [])],
+    [['baie-packet-one',$autoMarker['id'],'Cachet baie de recette'],['baie-packet-two',$autoMarker['id'],''],
+        ['champi-packet',$champi['id'],''],['manual-marker-packet',$manualMarker['id'],''],['boramole-packet',$configured['id'],''],
+        ['stock-cachet-packet',$stock['id'],'']])]);
+$character = $db->payload('character:character-player');
+$character['abilities'][] = ['id'=>'fixture-supplied-ability','name'=>'Pouvoir fictif','effect'=>'damage','formula'=>'1','damageType'=>'physical',
+    'itemRequirement'=>['templateId'=>$stock['id'],'quantity'=>1,'consumeOn'=>'attempt']];
+$db->put('character:character-player', $character);
+$before = normalizeItemStore($db->payload('items'));
+specialCheck($before['templates'][2]['active']['useLabel']==='Consommer', 'An explicitly configured marker defaults to the Consommer action.');
+$consume = ['characterId'=>'character-player','tokenId'=>'token-player','expectedItemRevision'=>1];
+$locked = itemCommandTest($db,'item.consume',[...$consume,'itemId'=>'stock-cachet-packet'],false);
+specialCheck($locked->status===400 && $db->payload('items')['instances'][5]['location']['kind']==='inventory',
+    'A statically linked ability component cannot be consumed as a cosmetic item.');
+$first = [...$consume,'itemId'=>'baie-packet-one','requestId'=>'cachet-baie-marker-01'];
+$used = itemCommandTest($db,'item.consume',$first,false);
+$stored = $db->payload('items');
+$marker = $db->payload('activity')['attackEnhancements'][0] ?? [];
+specialCheck($used->status===200 && ($used->body['itemName']??'')==='Cachet baie de recette'
+    && $stored['templates']===$before['templates'] && $stored['instances'][0]['location']['kind']==='consumed'
+    && $stored['instances'][1]['location']['kind']==='inventory' && $stored['instances'][0]['revision']===2
+    && ($used->body['rolls']??null)===[], 'Consumption spends one unit, uses the effective name and keeps the model unchanged: '.$used->getMessage());
+specialCheck(($marker['mode']??'')==='rest-marker' && $marker['label']==='Cachet baie de recette'
+    && $marker['holder']==='character:character-player' && $marker['expiry']==='rests' && $marker['remainingShortRests']===1
+    && $marker['abilityImage']===$autoMarker['image'] && !isset($marker['bonuses']) && !isset($marker['family'])
+    && $db->payload('character:character-player')['resources']===$character['resources'],
+    'The ordinary consumable creates only its named one-rest effect, without a bonus, roll or resource change.');
+$savedRevision = $db->revision;
+$again = itemCommandTest($db,'item.consume',$first,false);
+specialCheck($again->status===200 && $again->body['deduplicated'] && $db->revision===$savedRevision
+    && $db->payload('activity')['attackEnhancements']===[ $marker ], 'A replay neither consumes another unit nor creates another marker.');
+$state = domainsToApplicationState($db->domains,0);
+$projection = publicPlayerState($state,['id'=>'account-player'],[]);
+$token = array_column($projection['map']['tokens'],null,'id')['token-player'];
+specialCheck(in_array($marker['label'],array_column($token['buffVisuals'] ?? [],'label'),true),
+    'The player can see the effect name on the correct pawn.');
+$copy = $db->payload('token:scene-two:token-copy');
+specialCheck(in_array($marker['label'],array_column(applicationTokenBuffVisuals($copy,$state,'scene-two'),'label'),true),
+    'The same sheet keeps its rest marker across scenes.');
+$ended = applicationFinishCombatRounds($state,'scene-one',$state['initiative']);
+specialCheck(in_array($marker, $ended['attackEnhancements'], true), 'Combat ending does not remove a rest marker.');
+$otherRest = itemCommandTest($db,'item.effects.rest',['unitIds'=>['unit_token-monster'],'kind'=>'short']);
+specialCheck($otherRest->status===200 && $otherRest->body['expired']===0 &&
+    $db->payload('activity')['attackEnhancements'][0]['id']===$marker['id'], 'A rest on another unit does not remove this marker.');
+foreach (['champi-packet','manual-marker-packet','boramole-packet'] as $itemId) {
+    $use = itemCommandTest($db,'item.consume',[...$consume,'itemId'=>$itemId],false);
+    specialCheck($use->status===200, 'The same native action accepts the ordinary or explicit configured model: '.$use->getMessage());
+}
+$markers = $db->payload('activity')['attackEnhancements'];
+$boramole = array_column($markers,null,'label')['Cachet de Boramole'];
+specialCheck($boramole['mode']==='stats' && $boramole['bonuses']===['mentalResistance'=>70] && $boramole['remainingShortRests']===2,
+    'The configured Boramole bonus and duration remain authoritative.');
+$short = itemCommandTest($db,'item.effects.rest',['unitIds'=>['character-player'],'kind'=>'short']);
+$remaining = $db->payload('activity')['attackEnhancements'];
+specialCheck($short->status===200 && $short->body['expired']===3 && count($remaining)===1
+    && $remaining[0]['label']==='Cachet de Boramole' && $remaining[0]['remainingShortRests']===1,
+    'A single short rest expires all three markers and advances Boramole independently.');
+$used = itemCommandTest($db,'item.consume',[...$consume,'itemId'=>'baie-packet-two'],false);
+$long = itemCommandTest($db,'item.effects.rest',['unitIds'=>['character-player'],'kind'=>'long']);
+specialCheck($used->status===200 && $long->status===200 && $long->body['expired']===2
+    && $db->payload('activity')['attackEnhancements']===[], 'An ordinary long rest also expires an unused one-rest marker.');
+
+foreach (['Rations','Bouteille d’alcool','Aphrodisiaque','Somnifère','COMPRIMÉ de réserve','Gélule','Pilules','Pastilles','Cachets décoratifs'] as $name) {
+    $effect = applicationDefaultConsumableMarker([...$autoMarker,'name'=>$name], [], [])['active']['effects'] ?? [];
+    specialCheck($effect===[['kind'=>'rest-marker']], 'An approved consumable name gets the cosmetic effect: '.$name);
+}
+foreach ([
+    [...$autoMarker,'category'=>'ability'],
+    [...$autoMarker,'active'=>itemActive([])],
+    [...$autoMarker,'name'=>'Cacheture de signature'],
+    [...$autoMarker,'potionVessel'=>true],
+    [...$autoMarker,'stockBindings'=>[['characterId'=>'character-player','abilityId'=>'reserve']]],
+    [...$autoMarker,'document'=>['blocks'=>[]]],
+] as $protected) {
+    specialCheck(applicationDefaultConsumableMarker($protected, [], [])===$protected,
+        'An explicit definition or unrelated name is preserved.');
+}
+
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");
