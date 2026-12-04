@@ -59,7 +59,7 @@ try {
         expires_at DATETIME(3) NOT NULL, last_seen_at DATETIME(3) NOT NULL,
         KEY account_generation (account_id, backend_version)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE live_connections (id VARCHAR(128) PRIMARY KEY, session_token_hash BINARY(32) NOT NULL) ENGINE=InnoDB');
-    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.34', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
+    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.35', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
     $account = $db->prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, NULL)');
     $session = $db->prepare("INSERT INTO auth_sessions VALUES (?, ?, ?, 1, ?, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
         DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 45 SECOND))");
@@ -67,41 +67,39 @@ try {
 
     $sessions = [
         ['a', 'gm', 'gm', '0.19.34'],
-        ['b', 'player', 'player', '0.19.34'],
+        ['b', 'player', 'player', '0.19.35'],
         ['c', 'old', 'gm', '0.19.33'],
         ['d', 'gm', 'gm', '0.19.33'],
-        ['e', 'new', 'gm', '0.19.35'],
+        ['e', 'new', 'gm', '0.19.36'],
+        ['f', 'new', 'gm', '0.19.35'],
     ];
     foreach ($sessions as [$letter, $id, $mode, $generation]) {
-        if ($letter !== 'd') $account->execute([$id, $id, $id, $mode, $mode === 'gm' ? 1 : 0]);
+        if (!in_array($letter, ['d', 'f'], true)) $account->execute([$id, $id, $id, $mode, $mode === 'gm' ? 1 : 0]);
         $hash = tokenHash(str_repeat($letter, 43));
         $session->execute([$hash, $id, $mode, $generation]);
         $stream->execute([$letter, $hash]);
     }
 
     synchronizeBackendRelease($db);
-    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.35.');
-    foreach (['a' => 'gm', 'b' => 'player'] as $letter => $mode) {
+    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.36.');
+    foreach (['a' => '0.19.34', 'b' => '0.19.35', 'c' => '0.19.33', 'd' => '0.19.33'] as $letter => $generation) {
         $identity = resolveSession($db, str_repeat($letter, 43));
-        sessionCheck($identity['effective_mode'] === $mode && $identity['takeover_requested_at'] === null
-            && $identity['session_backend_version'] === '0.19.34' && !backendSessionNeedsHandoff($identity),
-            "La session $mode conserve son jeton, sa génération et son flux sans demande de relève.");
+        sessionCheck($identity['session_backend_version'] === $generation && $identity['takeover_requested_at'] !== null
+            && backendSessionNeedsHandoff($identity), "La session $generation reçoit la demande de relève.");
     }
-    $oldIdentity = resolveSession($db, str_repeat('c', 43));
-    sessionCheck($oldIdentity['takeover_requested_at'] !== null && backendSessionNeedsHandoff($oldIdentity),
-        'La session obsolète distincte reçoit la relève de génération.');
-    sessionCheck(backendSessionNeedsHandoff(resolveSession($db, str_repeat('d', 43))), 'La session obsolète du même compte reçoit la relève à sa prochaine lecture.');
+    $currentIdentity = resolveSession($db, str_repeat('e', 43));
+    sessionCheck($currentIdentity['takeover_requested_at'] === null && !backendSessionNeedsHandoff($currentIdentity),
+        'Une session de la génération courante ne reçoit pas de relève à cause d’un ancien jeton du même compte.');
+    sessionCheck(backendSessionNeedsHandoff(resolveSession($db, str_repeat('f', 43))), 'L’ancien jeton du même compte reçoit sa propre relève.');
 
-    foreach (['a', 'c'] as $letter) {
+    foreach (['a', 'b', 'e'] as $letter) {
         $_SERVER['HTTP_X_XAR_SESSION'] = str_repeat($letter, 43);
-        foreach (['4.5.0', '4.5.1'] as $version) {
-            $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
-            requireSupportedClient($db, []);
-        }
-        foreach (['4.4.9', '4.5.2', '', '4.5.1-beta'] as $version) {
+        $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.5.2';
+        requireSupportedClient([]);
+        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.3', '', '4.5.2-beta'] as $version) {
             $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
             try {
-                requireSupportedClient($db, []);
+                requireSupportedClient([]);
                 throw new RuntimeException('Version hors liste admise par le drainage.');
             } catch (SessionPolicyResponse $response) {
                 sessionCheck($response->status === 426 && $response->payload['code'] === 'client_update_required',
@@ -113,14 +111,12 @@ try {
     $db->exec('UPDATE backend_release_state SET activated_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 31 SECOND)');
     synchronizeBackendRelease($db);
     sessionCheck(backendReleaseState($db)['drain_completed_at'] !== null, 'Le drainage des anciennes générations s’achève.');
-    sessionCheck($db->query('SELECT id FROM live_connections ORDER BY id')->fetchAll(PDO::FETCH_COLUMN) === ['a', 'b', 'e'],
-        'Les flux 0.19.34 et 0.19.35 survivent au drainage.');
-    foreach (['a' => '0.19.34', 'b' => '0.19.34', 'e' => '0.19.35'] as $letter => $generation) {
-        $identity = resolveSession($db, str_repeat($letter, 43), false);
-        sessionCheck($identity['session_backend_version'] === $generation && !backendSessionNeedsHandoff($identity),
-            "Le jeton $letter reste utilisable après la fin du drainage.");
-    }
-    foreach (['c', 'd'] as $letter) {
+    sessionCheck($db->query('SELECT id FROM live_connections ORDER BY id')->fetchAll(PDO::FETCH_COLUMN) === ['e'],
+        'Seul le flux de la génération courante survit au drainage.');
+    $identity = resolveSession($db, str_repeat('e', 43), false);
+    sessionCheck($identity['session_backend_version'] === XAR_BACKEND_VERSION && !backendSessionNeedsHandoff($identity),
+        'Le jeton de la génération courante reste utilisable après le drainage.');
+    foreach (['a', 'b', 'c', 'd', 'f'] as $letter) {
         sessionCheck(resolveSession($db, str_repeat($letter, 43), false) === null, "Le jeton obsolète $letter est révoqué.");
     }
     $state = backendReleaseState($db);

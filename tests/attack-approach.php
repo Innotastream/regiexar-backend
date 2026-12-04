@@ -14,10 +14,15 @@ $db=approachFixture();$initiative=$db->payload('initiative:scene-one');$initiati
 $target=$db->payload('token:scene-one:token-monster');$target['x']=95;$db->put('token:scene-one:token-monster',$target);$approve=runCommand($db,'token.attack.resolve',['attackId'=>$pending->body['attack']['id'],'decision'=>'approve','confirmed'=>true],true);specialCheck($approve->status===409,'Moved target revalidated before resolution');specialCheck($db->payload('token:scene-one:token-monster')['hp']===500&&$db->payload('token:scene-one:token-player')['x']===20,'Failed late validation applies neither movement nor damage');specialCheck(count($db->payload('activity')['pendingAttacks'])===1,'Failed resolution preserves pending action for MJ');
 foreach(['approve','reject'] as $decision){
     $db=approachFixture();
+    $character=$db->payload('character:character-player');
+    $sound=['url'=>'/media/abcdefghijklmnopqrstuvwx','name'=>'Foudre de recette.wav','contentType'=>'audio/wav','byteSize'=>2400,'durationMs'=>120];
+    $db->mediaObjects[basename($sound['url'])]=['content_type'=>'audio/wav','byte_size'=>2400,'duration_ms'=>120,'pending_delete_at'=>null];
+    $character['abilities'][0]['completionCue']=normalizeApplicationAbilityCompletionCue(['sound'=>$sound]);
+    $db->put('character:character-player',$character);
     $initiative=$db->payload('initiative:scene-one');$initiative['active']=false;$db->put('initiative:scene-one',$initiative);
     $pending=runCommand($db,'token.attack',approachAttack(['requestId'=>'approach-cue-pending-'.randomToken(16)]));
-    specialCheck($pending->body['attack']['status']==='pending'&&empty($db->payload('activity')['abilityCueEvents']),
-        'The out-of-combat approach retains its movement and visual until a GM decides.');
+    specialCheck($pending->status===200&&($pending->body['attack']['status']??'')==='pending'&&empty($db->payload('activity')['abilityCueEvents']),
+        'The out-of-combat approach retains its movement and audiovisual cue until a GM decides: '.json_encode($pending->body));
     $attackId=$pending->body['attack']['id'];
     $args=['attackId'=>$attackId,'decision'=>$decision,'confirmed'=>true];
     $resolved=runCommand($db,'token.attack.resolve',$args,true,'account-gm');
@@ -29,13 +34,18 @@ foreach(['approve','reject'] as $decision){
             && ($spell['presetId']??'')==='ethereal-dash-cross'&&$spell['source']['x']===74
             && $spell['movementDash']['source']['x']===20&&$db->payload('token:scene-one:token-monster')['hp']===493,
             'Approval applies damage and sends one visual with the same authoritative departure and arrival: '.json_encode([$events,$db->payload('token:scene-one:token-monster')['hp'],$resolved->body['attack']['approachApplied']??null]));
+        specialCheck($events[0]['completionCue']['sound']===$sound,'Approval binds the configured sound to the same event as the visual.');
         $snapshot=domainsToApplicationState(applicationDomainRecords($db),$db->revision);
         $visible=publicPlayerState($snapshot,['id'=>'account-player'],[]);
         specialCheck(in_array($events[0]['id'],array_column($visible['abilityCueEvents'],'id'),true),'A visible strike is projected to the Player.');
+        specialCheck(($visible['abilityCueEvents'][0]['completionCue']['sound']??null)===$sound,'Player projection keeps sound with the visible strike.');
         foreach($snapshot['map']['tokens'] as &$point)if($point['id']==='token-monster')$point['hidden']=true;
         unset($point);
         $hidden=publicPlayerState($snapshot,['id'=>'account-player'],[]);
-        specialCheck(!in_array($events[0]['id'],array_column($hidden['abilityCueEvents'],'id'),true),'It does not disclose a hidden target through the Player visual.');
+        specialCheck(!in_array($events[0]['id'],array_column($hidden['abilityCueEvents'],'id'),true),'Neither sound nor visual discloses a hidden target.');
+        $snapshot['abilityCueEvents'][]=[...$events[0],'id'=>'standalone-sound','completionCue'=>normalizeApplicationAbilityCompletionCue(['sound'=>$sound])];
+        $hidden=publicPlayerState($snapshot,['id'=>'account-player'],[]);
+        specialCheck(array_column($hidden['abilityCueEvents'],'id')===['standalone-sound'],'Explicit sound-only cues remain available.');
     }else{
         specialCheck($events===[]&&$db->payload('token:scene-one:token-player')['x']===20
             && $db->payload('token:scene-one:token-monster')['hp']===500,'Refusal sends no visual and keeps both units in their prior state.');

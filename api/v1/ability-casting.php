@@ -366,6 +366,13 @@ function applicationAttackVisualWaitsForDamage(array $activity,array $attack): b
     return applicationMeleeVisualWaitsForDamage($attack,applicationMeleeVisualBindings()['abilities'][$abilityId]??null)
         ||!empty(applicationSpellVisualBindings()[$abilityId]['onResolvedDamage']);
 }
+function applicationAttackSpellVisual(array $attack,array $map,array $items,array $devices=[],string $abilityId='',int $strikeIndex=0,bool $approved=false,bool $deferredOnly=false,bool $enemyOnly=false): ?array {
+    $spell=applicationTrustedMeleeVisual($attack,['map'=>$map,'items'=>$items,'abilityId'=>$abilityId,
+        'strikeIndex'=>$strikeIndex,'approved'=>$approved,'deferredOnly'=>$deferredOnly])
+        ??applicationTrustedDamageSpellVisual($attack,['map'=>$map,'devices'=>$devices,'approved'=>$approved]);
+    if ($enemyOnly && $spell !== null) return null;
+    return $spell ?? applicationTrustedEnemyAttackVisual($attack,['map'=>$map,'approved'=>$approved,'abilityId'=>$abilityId]);
+}
 function appendApplicationAttackVisualEvent(array &$activity,array $attack,array $map,array $items,array $alternatives=[],bool $approved=false,bool $deferredOnly=false,array $devices=[],bool $enemyOnly=false): void {
     $execution=null;foreach($activity['abilityExecutions']??[] as $entry)if(($entry['id']??'')===($attack['complexExecutionId']??null)){$execution=$entry;break;}
     $step=$execution['workflow']['steps'][$execution['currentStepIndex']??-1]??null;
@@ -382,16 +389,13 @@ function appendApplicationAttackVisualEvent(array &$activity,array $attack,array
     $candidates=$weaponChildren!==[]?[$attack,...$weaponChildren]:[$candidate];$seen=[];
     foreach($candidates as $index=>$candidate){
         if($candidate===null||isset($seen[$candidate['id']??'']))continue;$seen[$candidate['id']??'']=true;
-        $abilityId=$execution['abilityId']??$candidate['attackId']??'';
-        $spell=applicationTrustedMeleeVisual($candidate,['map'=>$map,'items'=>$items,
-            'abilityId'=>$execution['abilityId']??(($attack['attackKind']??'')==='ability'?($attack['attackId']??''):''),
-            'strikeIndex'=>$strikeIndex+$index,'approved'=>$approved,'deferredOnly'=>$deferredOnly])
-            ??applicationTrustedDamageSpellVisual($candidate,['map'=>$map,'devices'=>$devices,'approved'=>$approved]);
-        if ($enemyOnly && $spell !== null) continue;
-        $spell ??= applicationTrustedEnemyAttackVisual($candidate,['map'=>$map,'approved'=>$approved,'abilityId'=>$abilityId]);
-        if($spell!==null)appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['spell'=>$spell]),
+        $abilityId=$execution['abilityId']??(($attack['attackKind']??'')==='ability'?($attack['attackId']??''):'');
+        $spell=applicationAttackSpellVisual($candidate,$map,$items,$devices,$abilityId,$strikeIndex+$index,$approved,$deferredOnly,$enemyOnly);
+        if($spell===null)continue;
+        $sound=$candidate['id']===$attack['id']||!empty($attack['areaAnchorOnly'])?($attack['deferredCompletionSound']??null):null;
+        appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['spell'=>$spell,'sound'=>$sound]),
             $attack['sceneId'],$attack['layerId'],$spell['presetId']==='stationary-blue-bolt'?$candidate['attackId']:$attack['sourceTokenId'],$candidate['visibility']??$attack['visibility']??'public',
-            $weaponChildren!==[]||!empty($candidate['weaponAttackParentId'])||isset($candidate['attackApproach'])||$spell['presetId']==='stationary-blue-bolt'
+            $sound!==null||$weaponChildren!==[]||!empty($candidate['weaponAttackParentId'])||isset($candidate['attackApproach'])||$spell['presetId']==='stationary-blue-bolt'
             ||str_starts_with($spell['presetId'],'enemy-')?'attack-visual-'.$candidate['id']:'');
     }
 }
@@ -462,7 +466,7 @@ function onlineRefundAbilityFatigue(PDO $connection, array &$records, array &$pe
     return $before - $owner['fatigue']['current'];
 }
 
-function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pending, array $plan, array $cast, array $source, array $identity, bool $recordRoll = true, bool $payCosts = true, bool $applyRecharge = true): array {
+function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pending, array $plan, array $cast, array $source, array $identity, bool $recordRoll = true, bool $payCosts = true, bool $applyRecharge = true, ?array &$deferredSound = null): array {
     if(!empty($plan['persistentArea'])&&empty($cast['spellFieldId']))$cast['spellFieldId']='field-'.randomToken(24);
     $clockKey='initiative:'.$plan['sceneId'];
     if(!isset($pending[$clockKey])&&!isset($records[$clockKey]))$records=array_replace(applicationDomainRecords($connection,[$clockKey]),$records);
@@ -630,6 +634,11 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
     if(($cast['success']??false)===true&&empty($plan['deferCue'])
         &&(empty($plan['persistentArea'])||($plan['persistentArea']['kind']??'')==='lunar-light')
         &&applicationSpellVisual($plan['spellVisual']??null)!==null)$completionCue['spell']=applicationSpellVisual($plan['spellVisual']);
+    if(($plan['soundOnAttackVisual']??false)===true&&($cast['success']??false)===true
+        &&empty($plan['deferCue'])&&empty($completionCue['spell'])&&is_array($completionCue['sound']??null)){
+        $deferredSound=$completionCue['sound'];
+        $completionCue['sound']=null;
+    }
     $cueEventId = empty($plan['deferCue'])&&(is_array($completionCue['sound']??null)||($completionCue['visual']['kind']??'')==='message'||applicationAbilityIcon($completionCue['icon']??null)!==null||applicationSpellVisual($completionCue['spell']??null)!==null)
         ? appendApplicationAbilityCueEvent($activity, $completionCue, (string) $plan['sceneId'],
             (string) ($cast['roll']['mapEvent']['layerId'] ?? $source['layerId'] ?? 'ground'), (string) ($source['id'] ?? ''),

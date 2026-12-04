@@ -824,7 +824,15 @@ if (is_array($deduplicatedAttack)) {
         queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
         $cast = ['success' => ($hitOutcome['success'] ?? false) === true, 'statId' => $castingPlan['statId'], 'statLabel' => $castingPlan['statLabel'], 'outcome' => $hasCastingCheck ? $hitOutcome : null, 'roll' => $hasCastingCheck ? $hitRoll : null];
         $deferRecharge = ($hitOutcome['requiresGmValidation'] ?? false) === true || $projectileGate['pending'];
-        $cast = onlineCommitAbilityCasting($connection, $records, $pending, $castingPlan, $cast, $source, $identity, false, true, !$deferRecharge);
+        if($cast['success']&&is_array($castingPlan['completionCue']['sound']??null)&&empty($castingPlan['spellVisual'])){
+            // Test the visual binding without requiring this attack to have already dealt damage.
+            $settled=[...$attack,'status'=>'applied'];unset($settled['attackApproach'],$settled['projectileGate']);
+            $castingPlan['soundOnAttackVisual']=applicationAttackSpellVisual($settled,$map,$equipmentState['items']??[],
+                $equipmentState['devices']['devices']??[],(string)$castingPlan['abilityId'],0,true)!==null;
+        }
+        $deferredSound=null;
+        $cast = onlineCommitAbilityCasting($connection, $records, $pending, $castingPlan, $cast, $source, $identity, false, true, !$deferRecharge, $deferredSound);
+        if($deferredSound!==null)$attack['deferredCompletionSound']=$deferredSound;
         if ($deferRecharge) $attack['deferredAbilityCast'] = [
             'ability' => $abilities[$abilityIndex], 'characterId' => $castingPlan['characterId'], 'plan' => $castingPlan,
             ...(!empty($arguments['areaVariantId'])?['areaVariantId'=>$arguments['areaVariantId']]:[]),
@@ -885,7 +893,7 @@ if (is_array($deduplicatedAttack)) {
             if (onlineResourceNumber($areaTarget['maxHp'] ?? 0) <= 0 || onlineTokenIsDead($areaTarget, $areaController !== '')) continue;
             $areaAttack = $attack;
             unset($areaAttack['drowCoating']);
-            foreach (['damage', 'damageRoll', 'cast', 'deferredAbilityCast', 'resolvedAt', 'appliedDamage', 'previousHp', 'currentHp', 'maximumHp', 'validationKind', 'provisionalStatus', 'effectsApplied', 'dotApplied', 'weaponDotApplied', 'reflection', 'guardPercent', 'guardPreventedDamage', 'passivePercent', 'passivePreventedDamage', 'resourcePulse', 'characterId', 'areaAnchorOnly', 'terrainBarrier', 'terrainCreated', 'structureContactProcessed', 'poisonStacksProcessed', 'poisonApplications','attackApproach','approachPoint','approachApplied','mountedMovement', 'riderApplied', 'opposition', 'projectileGate', 'echoDefinitions', 'echoProcessed', 'echoAttacks'] as $field) unset($areaAttack[$field]);
+            foreach (['damage', 'damageRoll', 'cast', 'deferredAbilityCast', 'deferredCompletionSound', 'resolvedAt', 'appliedDamage', 'previousHp', 'currentHp', 'maximumHp', 'validationKind', 'provisionalStatus', 'effectsApplied', 'dotApplied', 'weaponDotApplied', 'reflection', 'guardPercent', 'guardPreventedDamage', 'passivePercent', 'passivePreventedDamage', 'resourcePulse', 'characterId', 'areaAnchorOnly', 'terrainBarrier', 'terrainCreated', 'structureContactProcessed', 'poisonStacksProcessed', 'poisonApplications','attackApproach','approachPoint','approachApplied','mountedMovement', 'riderApplied', 'opposition', 'projectileGate', 'echoDefinitions', 'echoProcessed', 'echoAttacks'] as $field) unset($areaAttack[$field]);
             $areaAttack['id'] = 'attack-' . randomToken(12);
             $areaAttack['requestId'] = 'area-' . randomToken(12);
             $areaAttack['targetTokenId'] = $areaId;

@@ -1,3 +1,9 @@
+## Candidat backend 0.19.36 pour le client 4.5.2 — 4 décembre 2026
+
+Le build `client-4-5-2-cinematiques-20261204-1` associe le son de la compétence au même événement que l’animation d’une attaque. Une frappe masquée conserve la confidentialité de son animation et du son associé. Les sons autonomes restent disponibles.
+
+La connexion exige le client **4.5.2** dès l’activation du backend. Le délai de drainage de **30 secondes** clôture les flux déjà ouverts et purge les anciennes générations de sessions. Le client **4.5.2** demande une reconnexion pour ouvrir une session de la nouvelle génération. Le schéma SQL reste **29**.
+
 ## Candidat backend 0.19.35 pour les clients 4.5.0 et 4.5.1 — 3 décembre 2026
 
 Le build `client-4-5-1-belier-position-20261203-1` accompagne le correctif Windows du déplacement après Bélier. La connexion admet uniquement les clients **4.5.0** et **4.5.1**. Le minimum est **4.5.0** et la version annoncée est **4.5.1**.

@@ -1512,7 +1512,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             || !validApplicationAbilityCompletionCue($event['completionCue'] ?? null)
             || !is_array($event['completionCue']['sound'] ?? null)&&($event['completionCue']['visual']['kind']??'')!=='message'&&applicationAbilityIcon($event['completionCue']['icon']??null)===null&&applicationSpellVisual($event['completionCue']['spell']??null)===null) continue;
         $cue=normalizeApplicationAbilityCompletionCue($event['completionCue']);
-        if(isset($cue['spell'])){$spell=applicationPublicSpellVisual($cue['spell'],['sceneId'=>$visibleSceneId,'layerId'=>$visibleLayerId,'sourceTokenId'=>$event['sourceTokenId']??'','visibleTokenIds'=>$visibleAttackTokenIds,'visible'=>static fn($x,$y)=>!$strictPointIsHidden($x,$y),'paused'=>$paused]);unset($cue['spell']);if($spell!==null)$cue['spell']=$spell;}
+        if(isset($cue['spell'])){$spell=applicationPublicSpellVisual($cue['spell'],['sceneId'=>$visibleSceneId,'layerId'=>$visibleLayerId,'sourceTokenId'=>$event['sourceTokenId']??'','visibleTokenIds'=>$visibleAttackTokenIds,'visible'=>static fn($x,$y)=>!$strictPointIsHidden($x,$y),'paused'=>$paused]);if($spell!==null)$cue['spell']=$spell;else{unset($cue['spell']);$cue['sound']=null;}}
         if(!is_array($cue['sound']??null)&&($cue['visual']['kind']??'')!=='message'&&applicationAbilityIcon($cue['icon']??null)===null&&applicationSpellVisual($cue['spell']??null)===null)continue;
         $visibleAbilityCueEvents[]=[...array_intersect_key($event,array_flip(['id','sceneId','layerId','sourceTokenId','visibility','createdAt','expiresAt'])),'completionCue'=>$cue];
     }
@@ -3805,7 +3805,9 @@ function onlineResolvePendingAttackDecision(PDO $connection, array &$records, ar
             }
             queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
             $plan = onlineResumedAbilityPlan($saved['plan'], applicationDomainPayload($records, 'initiative:' . $attack['sceneId']), $activity);
-            $attack['cast'] = onlineCommitAbilityCasting($connection, $records, $pending, $plan, $attack['cast'], $source, $saved['identity'], false, false);
+            $deferredSound=null;
+            $attack['cast'] = onlineCommitAbilityCasting($connection, $records, $pending, $plan, $attack['cast'], $source, $saved['identity'], false, false, true, $deferredSound);
+            if($deferredSound!==null)$attack['deferredCompletionSound']=$deferredSound;
             $activity = $pending['activity']['payload'];
         }
         $projectileWasPending = ($attack['projectileGate']['pending'] ?? false) === true;

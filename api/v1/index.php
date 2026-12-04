@@ -3,11 +3,11 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.35';
-const XAR_BACKEND_BUILD = 'client-4-5-1-belier-position-20261203-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.1';
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.0', '4.5.1'];
-const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0.19.34';
+const XAR_BACKEND_VERSION = '0.19.36';
+const XAR_BACKEND_BUILD = 'client-4-5-2-cinematiques-20261204-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.2';
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.2'];
+const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = null;
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 29;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
@@ -172,38 +172,11 @@ function clientPolicy(array $configuration): array
     ];
 }
 
-function drainingBackendSession(PDO $connection): bool
-{
-    // The compatible release retains its sessions, but every request still
-    // has to present one of the two explicitly allowed application versions.
-    if (XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION !== null) {
-        return false;
-    }
-    $token = requestSessionToken();
-    if ($token === '') {
-        return false;
-    }
-    $statement = $connection->prepare(
-        'SELECT 1 FROM auth_sessions s JOIN backend_release_state r ON r.singleton_id = 1 '
-        . 'WHERE s.token_hash = :token_hash AND s.expires_at > UTC_TIMESTAMP(3) '
-        . 'AND s.backend_version <> :backend_version '
-        . 'AND DATE_ADD(r.activated_at, INTERVAL ' . XAR_BACKEND_SESSION_DRAIN_SECONDS . ' SECOND) > UTC_TIMESTAMP(3) '
-        . 'LIMIT 1'
-    );
-    $statement->bindValue(':token_hash', tokenHash($token), PDO::PARAM_LOB);
-    $statement->bindValue(':backend_version', XAR_BACKEND_VERSION);
-    $statement->execute();
-    return $statement->fetchColumn() !== false;
-}
-
-function requireSupportedClient(PDO $connection, array $configuration): void
+function requireSupportedClient(array $configuration): void
 {
     $policy = clientPolicy($configuration);
     $provided = trim((string) ($_SERVER['HTTP_X_XAR_CLIENT_VERSION'] ?? ''));
     if (in_array($provided, $policy['allowedVersions'], true)) {
-        return;
-    }
-    if (drainingBackendSession($connection)) {
         return;
     }
     sendJson(426, [
@@ -2307,7 +2280,7 @@ try {
         exit;
     }
     if (routeRequiresSupportedClient($route)) {
-        requireSupportedClient($connection, $configuration);
+        requireSupportedClient($configuration);
     }
     cleanupAuthentication($connection);
 
