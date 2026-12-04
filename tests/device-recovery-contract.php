@@ -97,9 +97,10 @@ for($attempt=0;$attempt<32;$attempt++){
     $clearShotDb=new MemoryConnection($readyToFire);
     $clearShot=deviceCommand($clearShotDb,'launcher.fire',$sightFire);
     requireDevice($clearShot->status===200,'The player can fire while the target is clearly visible.');
-    if(($clearShot->body['attack']['status']??'')==='pending')break;
+    if(($clearShot->body['attack']['status']??'')==='pending'&&($clearShot->body['attack']['hit']['outcome']['success']??false)===true)break;
 }
-requireDevice(($clearShot->body['attack']['status']??'')==='pending','An actual shot awaits damage approval outside combat.');
+requireDevice(($clearShot->body['attack']['status']??'')==='pending'&&($clearShot->body['attack']['hit']['outcome']['success']??false)===true,
+    'A successful shot awaits damage approval outside combat.');
 requireDevice($clearShotDb->payload('character:character-player')['resources']['mana']===95
     && $clearShotDb->payload('items')['instances'][0]['location']['kind']==='consumed','A clear shot pays its five mana and one exact bolt.');
 $decision=['attackId'=>$clearShot->body['attack']['id'],'decision'=>'approve','confirmed'=>true];
