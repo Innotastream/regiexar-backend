@@ -77,10 +77,10 @@ function applicationSacredCircleDescription(array $effect): string
     ]));
 }
 function applicationConfiguredElementalBreath(array $source): array {
-    if (($source['id']??'')!=='ability-mania-elemental-breath' || ($source['effect']??'')!=='damage') return $source;
-    if (in_array($source['itemRequirement']['templateId']??'', ['',XAR_ELEMENTAL_POTION_ALIAS_ID,'potion-catalog-elemental-component'],true)) {
+    $source=applicationElementalPotionAbilityReference($source);
+    if (($source['id']??'')!==XAR_ELEMENTAL_BREATH_ABILITY_ID || ($source['effect']??'damage')!=='damage') return $source;
+    if (($source['itemRequirement']['templateId']??'')==='') {
         $source['itemRequirement']=['templateId'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID,'quantity'=>1,'consumeOn'=>'attempt'];
-        if(is_string($source['description']??null))$source['description']=preg_replace('/Potion infus[ée]e/iu','Potion élémentaire',$source['description']);
     }
     if(is_string($source['description']??null))$source['description']=str_replace(
         'Le jet de Chance est résolu avant le souffle : seul un échec critique le bloque, sans rendre les coûts, la potion ni l’utilisation. Le MJ arbitre les réussites critiques et autres effets de Chance.',

@@ -72,6 +72,90 @@ $result=runCommand($db,'token.attack.area.resolve',$selection,true,'account-gm')
 $snapshot=$db->domains;$replay=runCommand($db,'token.attack.area.resolve',$selection,true,'account-gm');breathCheck($replay->status===200&&($replay->body['deduplicated']??false)===true&&$db->domains===$snapshot,'GM replay must not pay, roll or damage twice');
 $forged=runCommand($db,'token.attack.area.resolve',[...$selection,'defenseTokenIds'=>['unrelated-token']],true,'account-gm');breathCheck($forged->status===400,'Defense table cannot add or remove units');
 
+// Exercise the real read, cast, receipt and public inventory paths for both
+// published model IDs and for saves that still hold only the old model.
+foreach([XAR_ELEMENTAL_POTION_TEMPLATE_ID,XAR_ELEMENTAL_POTION_CATALOG_ID,null] as $modelId){
+ $targetId=$modelId??XAR_ELEMENTAL_POTION_TEMPLATE_ID;
+ $db=breathFixture();
+ $character=$db->payload('character:character-player');
+ unset($character['abilities'][0]['effect']);
+ $character['abilities'][0]['itemRequirement']=['templateId'=>$modelId??XAR_ELEMENTAL_POTION_ALIAS_ID,'quantity'=>2,'consumeOn'=>'attempt'];
+ $db->put('character:character-player',$character);
+ $migration= [
+  'version'=>1,
+  'templates'=>[
+   ['id'=>XAR_ELEMENTAL_POTION_ALIAS_ID,'name'=>'Potion infusée','kind'=>'object','category'=>'ability',
+    'description'=>XAR_ELEMENTAL_POTION_LEGACY_DESCRIPTION,'image'=>'','size'=>40,
+    'permissions'=>['read'=>true,'pickup'=>true,'destroy'=>false,'transfer'=>true,'boundToCarrier'=>false],
+    'sourceAbilityId'=>XAR_ELEMENTAL_BREATH_ABILITY_ID,
+    'active'=>['version'=>1,'authority'=>'owner','ingredientTag'=>'elemental-infusion','effects'=>[]]],
+   ['id'=>'fixture-useful-homonym','name'=>'Potion élémentaire','kind'=>'potion','potion'=>['hp'=>5]],
+  ],
+  'instances'=>[
+   ['id'=>'original-flask','templateId'=>XAR_ELEMENTAL_POTION_ALIAS_ID,'name'=>'Potion infusée',
+    'description'=>XAR_ELEMENTAL_POTION_LEGACY_DESCRIPTION,'revision'=>7,'location'=>['kind'=>'inventory','characterId'=>'character-player']],
+  ],
+ ];
+ if($modelId!==null)$migration['templates'][]=['id'=>$modelId,'name'=>'Potion élémentaire','kind'=>'object','category'=>'utility'];
+ for($i=1;$i<=3;$i++)$migration['instances'][]=[
+  'id'=>'catalog-flask-'.$i,'templateId'=>$modelId??XAR_ELEMENTAL_POTION_ALIAS_ID,'revision'=>1,
+  'location'=>['kind'=>'inventory','characterId'=>'character-player'],
+  ...($modelId===null&&$i===3?['description'=>'Note de recette personnelle']:[]),
+ ];
+ $db->put('items',$migration);
+ $read=applicationDomainReadResponse($db,0,'');
+ $domains=array_column($read['domains'],'payload','key');
+ $items=$domains['items'];
+ $templates=array_column($items['templates'],null,'id');
+ breathCheck($db->payload('items')===$migration&&$read['reset'],'Full domain read projects the migration without writing.');
+ breathCheck($domains['character:character-player']['abilities'][0]['itemRequirement']===
+    ['templateId'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID,'quantity'=>2,'consumeOn'=>'attempt'],'Read maps the requirement and keeps its quantity even without effect.');
+ breathCheck(array_column($items['instances'],'templateId')===array_fill(0,4,$targetId)
+    && $items['instances'][0]===['id'=>'original-flask','templateId'=>$targetId,'revision'=>7,'location'=>['kind'=>'inventory','characterId'=>'character-player']]
+    && isset($templates['fixture-useful-homonym'])&&$templates['fixture-useful-homonym']['potion']['hp']===5
+    && !isset($templates[XAR_ELEMENTAL_POTION_ALIAS_ID]),'Four physical copies converge without merging the unrelated homonym or keeping historical overrides.');
+ breathCheck($templates[$targetId]['category']==='ability'&&$templates[$targetId]['image']!==''
+    && $templates[$targetId]['active']['ingredientTag']==='elemental-potion'
+    && mergeKnownItemTemplateAliases($items)===$items,'Migration sets the linked category, artwork and ingredient exactly once.');
+ $normalizedItems=normalizeItemStore($migration);
+ $normalizedTemplates=array_column($normalizedItems['templates'],null,'id');
+ breathCheck($normalizedTemplates['fixture-useful-homonym']['kind']==='potion'
+    && $normalizedTemplates['fixture-useful-homonym']['potion']['hp']===5
+    && empty($normalizedTemplates['fixture-useful-homonym']['active']),'The catalogue normalizer preserves the unrelated same-name healing potion.');
+ $source=$db->payload('token:scene-one:token-player');
+ breathCheck(applicationExperimentalMixturePotion($items,$source,'original-flask')['label']==='Potion élémentaire'
+    && ($modelId!==null||$items['instances'][3]['description']==='Note de recette personnelle'),'Mixture sees the mapped component and custom notes survive.');
+ $reserved=$migration;
+ $reserved['pendingUses']=[['itemId'=>'another-flask','itemIds'=>['another-flask','original-flask']]];
+ $reservation=mergeKnownItemTemplateAliases($reserved);
+ breathCheck($reservation['instances']===$reserved['instances']&&$reservation['pendingUses']===$reserved['pendingUses'],'A reserved group is not rewritten.');
+ $orphan=$migration;
+ array_shift($orphan['templates']);
+ breathCheck(mergeKnownItemTemplateAliases($orphan)===$items,'Same result with live instance references and no historical model row.');
+ $request=[...$nativeRequest,'requestId'=>'migration-component-0001'];
+ for($i=0;$i<20;$i++){
+  $db=breathFixture();
+  $db->put('character:character-player',$character);
+  $db->put('items',$migration);
+  $cast=runCommand($db,'token.attack',$request);
+  if(empty($cast->body['chanceCastCriticalFailure']))break;
+ }
+ $stock=$db->payload('items');
+ breathCheck($cast->status===200&&($cast->body['cast']['consumedItemIds']??[])===['original-flask','catalog-flask-1']
+    && array_column(array_column($stock['instances'],'location'),'kind')===['consumed','consumed','inventory','inventory']
+    && array_column($stock['instances'],'templateId')===array_fill(0,4,$targetId)
+    && array_column($stock['instances'],'revision')===[8,2,1,1],'Real cast atomically persists the migration and charges exactly two components.');
+ $state=$db->domains;
+ $replay=runCommand($db,'token.attack',$request);
+ breathCheck($replay->status===200&&($replay->body['deduplicated']??false)&&$db->domains===$state,'Same receipt leaves inventory and resources unchanged.');
+ $zero=$stock;
+ foreach($zero['instances']as&$copy)$copy['location']['kind']='consumed';
+ unset($copy);
+ $projection=publicItemStore($zero,[$character],['id'=>$character['ownerPlayerId']],[],static fn()=>false);
+ breathCheck($projection['instances']===[]&&array_column($projection['templates'],'id')===[$targetId]
+    && $projection['templates'][0]['category']==='ability','Owner still sees a linked model with zero copies and no foreign homonym.');
+}
+
 $cloneDb=breathFixture();
 $cloneDb->put('luck',['characters'=>['character-player'=>['rollCount'=>1,'rawTotal'=>95,'startedAt'=>'2026-10-01T00:00:00Z','updatedAt'=>'2026-10-01T00:00:00Z']]]);
 $clone=runCommand($cloneDb,'token.clone',['sceneId'=>'scene-one','tokenId'=>'token-player','requestId'=>'elemental-breath-clone-0001'],true,'account-gm');
@@ -156,7 +240,8 @@ foreach([['fire',70],['ice',70],['lightning',70],['acid',70],['acid',55],['fire'
    breathCheck($restored->status===200&&$restored->body['chanceCastCriticalFailure']&&$restored->body['attack']['status']==='missed'
       && $restored->body['attack']['cast']['refundedItemIds']===['infusion-one'] && empty($db->payload('activity')['pendingAttacks'])
       && $restoredStock['instances'][0]['location']===['kind'=>'inventory','characterId'=>'character-player']
-      && $restoredStock['instances'][0]['revision']===3 && $restoredStock['instances'][1]===$stock['instances'][1],
+      && $restoredStock['instances'][0]['revision']===3
+      && $restoredStock['instances'][1]===[...$stock['instances'][1],'templateId'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID],
       'Closing an older staged critical failure restores only the matching consumed instance to its original owner');
    $beforeRetry=$db->domains;$retry=runCommand($db,'token.attack.area.resolve',$refuse,true,'account-gm');
    breathCheck($retry->status===200&&$retry->body['deduplicated']&&$retry->body['chanceCastCriticalFailure']
@@ -164,4 +249,50 @@ foreach([['fire',70],['ice',70],['lightning',70],['acid',70],['acid',55],['fire'
   }
  }else breathCheck($pending['items']['payload']['instances'][0]['location']['kind']==='consumed','A viable breath consumes its potion');
 }
+$pendingLabelStore = [
+    'version'=>1,
+    'templates'=>[
+        ['id'=>XAR_ELEMENTAL_POTION_ALIAS_ID,'kind'=>'object','name'=>'PoTiOn infusée','description'=>XAR_ELEMENTAL_POTION_LEGACY_DESCRIPTION],
+        ['id'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID,'kind'=>'object','name'=>'Potion élémentaire'],
+    ],
+    'instances'=>[['id'=>'still-reserved-flask','templateId'=>XAR_ELEMENTAL_POTION_ALIAS_ID,'revision'=>7,
+        'name'=>'Potion INFUSEE','description'=>'Notes sur les potions infusées.','location'=>['kind'=>'inventory','characterId'=>'character-player']]],
+    'pendingUses'=>[['id'=>'still-reserved-use','itemId'=>'still-reserved-flask','itemRevision'=>7,
+        'phase'=>'opposition','name'=>'Potion infusée','sceneId'=>'scene-one','layerId'=>'ground',
+        'targets'=>[['tokenId'=>'token-monster','status'=>'pending']]]],
+];
+$storeLabels = normalizeItemStore($pendingLabelStore);
+$pendingModels = array_column($storeLabels['templates'], null, 'id');
+$aliasModel = $pendingModels[XAR_ELEMENTAL_POTION_ALIAS_ID];
+$stableInstance = $storeLabels['instances'][0];
+$stableUse = $storeLabels['pendingUses'][0];
+breathCheck($aliasModel['name']==='Potion élémentaire' && $aliasModel['description']!==XAR_ELEMENTAL_POTION_LEGACY_DESCRIPTION
+    && empty($aliasModel['active']) && $aliasModel['kind']==='object'
+    && $stableInstance['name']==='Potion élémentaire' && $stableInstance['description']==='Notes sur les Potions élémentaires.'
+    && $stableInstance['templateId']===XAR_ELEMENTAL_POTION_ALIAS_ID && $stableInstance['revision']===7
+    && $stableUse['name']==='Potion élémentaire' && $stableUse['itemId']==='still-reserved-flask'
+    && $stableUse['itemRevision']===7, 'A pending use keeps its IDs and reservation while model, inventory and pending labels adopt the new name.');
+breathCheck(normalizeItemStore($storeLabels)===$storeLabels, 'Reopening a reservation cannot auto-upgrade the retained historical model.');
+unset($storeLabels['pendingUses']);
+$resumed = normalizeItemStore($storeLabels);
+breathCheck($resumed['instances'][0]['templateId']===XAR_ELEMENTAL_POTION_TEMPLATE_ID && $resumed['instances'][0]['revision']===7
+    && !in_array(XAR_ELEMENTAL_POTION_ALIAS_ID,array_column($resumed['templates'],'id'),true),
+    'The renamed historical alias can still merge afterward without modifying the physical copy.');
+$labelDb=breathFixture();
+$labelDb->put('items',$pendingLabelStore);
+$sourceAbility=$labelDb->payload('character:character-player');
+$sourceAbility['abilities'][0]['description']='Dépense une potion élémentaire infusée.';
+$sourceAbility['abilities'][0]['itemRequirement']=['templateId'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID,'quantity'=>2,'consumeOn'=>'attempt'];
+$labelDb->put('character:character-player',$sourceAbility);
+$labelRead = array_column(applicationDomainReadResponse($labelDb,0,'')['domains'],'payload','key');
+breathCheck($labelRead['items']['pendingUses'][0]['name']==='Potion élémentaire'
+    && $labelRead['items']['templates'][0]['name']==='Potion élémentaire'
+    && $labelRead['character:character-player']['abilities'][0]['description']==='Dépense une Potion élémentaire.'
+    && $labelRead['character:character-player']['abilities'][0]['itemRequirement']['quantity']===2
+    && $labelDb->payload('items')===$pendingLabelStore,
+    'A raw state read normalizes visible wording and the already canonical ability, leaving rules and storage intact.');
+breathCheck(applicationElementalPotionText('Ex. POTIONS INFUSEES et potion infusée, mais pas des potions infusionnées.')
+    ==='Ex. Potions élémentaires et Potion élémentaire, mais pas des potions infusionnées.',
+    'Complete phrases preserve number and clean case and accent variants without substring mistakes.');
+
 echo 'Souffle élémentaire PHP : '.$checks." contrôles réussis\n";

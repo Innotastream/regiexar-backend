@@ -38,12 +38,12 @@ function itemImage(mixed $value): string {
 
 function normalizeItemTemplate(array $value): array {
     if (!itemId($value['id'] ?? null) || !in_array($value['kind'] ?? '', ['letter', 'book', 'potion', 'object'], true)) itemFailure('Le modèle d’objet est invalide.');
-    $name = trim(itemText($value['name'] ?? '', 120));
+    $name = trim(itemText(applicationElementalPotionText($value['name'] ?? ''), 120));
     if (array_key_exists('maxHp', $value) && !itemPermissions($value)['destroy']) itemFailure('Activez le droit Détruire avant d’ajouter des PV à l’objet.');
     if ($name === '') itemFailure('Donnez un nom à l’objet.');
     $image = itemImage($value['image'] ?? '') ?: bundledItemArtwork([...$value,'name'=>$name]);
     if (($value['image'] ?? '') !== '' && $image === '') itemFailure('L’image de l’objet est invalide.');
-    $result = ['id' => $value['id'], 'kind' => $value['kind'], 'name' => $name, 'description' => itemText($value['description'] ?? '', 4000), 'image' => $image,...potionVesselTemplateFields([...$value,'name'=>$name])];
+    $result = ['id' => $value['id'], 'kind' => $value['kind'], 'name' => $name, 'description' => itemText(applicationElementalPotionItemDescription($value, $value['description'] ?? ''), 4000), 'image' => $image,...potionVesselTemplateFields([...$value,'name'=>$name])];
     if(array_key_exists('category',$value)){if(!in_array($value['category'],['ability','usable','reading','equipment','utility','quick'],true)&&!customItemCategoryId($value['category']))itemFailure('La catégorie d’objet est invalide.');$result['category']=$value['category'];}
     if(is_int($value['weaponCatalogRevision']??null)&&$value['weaponCatalogRevision']>0)$result['weaponCatalogRevision']=$value['weaponCatalogRevision'];
     if(is_int($value['potionCatalogRevision']??null)&&$value['potionCatalogRevision']>0)$result['potionCatalogRevision']=$value['potionCatalogRevision'];
@@ -139,8 +139,8 @@ function normalizeItemStore(?array $value): array {
             && is_finite((float)$location['x']) && is_finite((float)$location['y']) && $location['x'] >= 0 && $location['x'] <= 100 && $location['y'] >= 0 && $location['y'] <= 100) $clean = ['kind' => 'ground', 'sceneId' => $location['sceneId'], 'layerId' => $location['layerId'], 'x' => $location['x'], 'y' => $location['y']];
         else itemFailure('L’emplacement d’un objet est invalide.');
         $normalized = ['id' => $item['id'], 'templateId' => $item['templateId'], 'revision' => $item['revision'], 'location' => $clean];
-        if(array_key_exists('name',$item))$normalized['name']=trim(itemText($item['name'],120));
-        if(array_key_exists('description',$item))$normalized['description']=itemText($item['description'],4000);
+        if(array_key_exists('name',$item))$normalized['name']=trim(itemText(applicationElementalPotionText($item['name']),120));
+        if(array_key_exists('description',$item))$normalized['description']=itemText(applicationElementalPotionItemDescription($templates[$ids[$item['templateId']]], $item['description']),4000);
         if(isset($item['equipment']))$normalized['equipment']=normalizeEquipment($item['equipment']);
         if (array_key_exists('size', $item)) $normalized['size'] = normalizeItemSize($item['size']);
         if (array_key_exists('health', $item)) {
@@ -265,14 +265,14 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
     if(str_starts_with($command,'item.equipment.'))return applyEquipmentCommand($state,$items,$identity,$command,$args,$owned);
     if($command==='item.quick.create'){
         if(!$isGm&&reservedPotionVesselTemplateId($args['templateId']??''))itemFailure('Ce modèle spécial doit être créé par le MJ.',403);
-        $unit=$owned($args['characterId']??'');$name=trim(itemText($args['name']??'',120));$quantity=$args['quantity']??1;$ids=$args['itemIds']??null;
+        $unit=$owned($args['characterId']??'');$name=trim(itemText(applicationElementalPotionText($args['name']??''),120));$quantity=$args['quantity']??1;$ids=$args['itemIds']??null;
         if($name===''||!is_int($quantity)||$quantity<1||$quantity>50||!itemId($args['templateId']??null)||!is_array($ids)||!array_is_list($ids)||count($ids)!==$quantity||count(array_unique($ids))!==$quantity)itemFailure('Indiquez un nom et une quantité de 1 à 50.');
         foreach($ids as $id)if(!itemId($id))itemFailure('Indiquez un nom et une quantité de 1 à 50.');
         $existing=namedItemTemplate($items,$name);
         if($existing&&($existing['kind']!=='object'||($existing['category']??'')!=='quick'||!empty($existing['potionVessel'])||($existing['description']??'')!==''||isset($existing['active'])||isset($existing['equipment'])||isset($existing['document'])||isset($existing['sourceAbilityId'])||!empty($existing['stockBindings'])||isset($existing['maxHp'])||itemPermissions($existing)!==itemPermissions([])))itemFailure('Ce nom appartient déjà à un modèle de la bibliothèque. Choisissez un autre nom pour cet objet rapide.',409);
         if((!$existing&&count($items['templates'])>=200)||count($items['instances'])+$quantity>2000)itemFailure('La collection d’objets est pleine.',429);
         if(in_array($args['templateId'],array_column($items['templates'],'id'),true)||array_intersect($ids,array_column($items['instances'],'id'))!==[])itemFailure('Cet ajout existe déjà.',409);
-        $description=itemText($args['description']??'',4000);$template=$existing??['id'=>$args['templateId'],'kind'=>'object','name'=>$name,'description'=>'','image'=>'','category'=>'quick'];if(!$existing)$items['templates'][]=$template;$created=[];
+        $description=itemText(applicationElementalPotionText($args['description']??''),4000);$template=$existing??['id'=>$args['templateId'],'kind'=>'object','name'=>$name,'description'=>'','image'=>'','category'=>'quick'];if(!$existing)$items['templates'][]=$template;$created=[];
         foreach($ids as $id)$created[]=['id'=>$id,'templateId'=>$template['id'],'revision'=>1,'description'=>$description,'location'=>['kind'=>'inventory','characterId'=>$unit['id']]];
         $items['instances']=[...$items['instances'],...$created];return ['items'=>$items,'result'=>['items'=>$created,'template'=>$template]];
     }
@@ -525,26 +525,33 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
 }
 
 function linkedItemTemplateIds(array $character, array $templates = []): array {
-    $ids = []; $abilityIds = [];
+    $ids = []; $abilityIds = []; $usesElementalPotion = false;
     foreach ($character['abilities'] ?? [] as $ability) {
         $abilityIds[(string) ($ability['id'] ?? '')] = true;
         if (($ability['device']['kind'] ?? '') === 'launcher' && itemId($ability['device']['ammoTemplateId'] ?? null)) $ids[$ability['device']['ammoTemplateId']] = true;
+        if (applicationAbilityUsesElementalPotion($ability)) $usesElementalPotion = true;
     }
     foreach ($templates as $template) if (($template['creatorCharacterId'] ?? null) === ($character['id'] ?? false)
         && isset($abilityIds[$template['sourceAbilityId'] ?? ''])) $ids[$template['id']] = true;
     foreach($templates as $template)foreach($template['stockBindings']??[] as $link)if($link['characterId']===($character['id']??'')&&isset($abilityIds[$link['abilityId']]))$ids[$template['id']]=true;
     return array_values(array_map(static fn(array $template): string => $template['id'], array_filter($templates,
-        static fn(array $template): bool => $template['kind'] === 'object' && isset($ids[$template['id']]))));
+        static fn(array $template): bool => $template['kind'] === 'object' && isset($ids[$template['id']])
+            || $usesElementalPotion && applicationRecognizedElementalPotion($template))));
 }
 
 function rememberLinkedItemStock(array &$store, ?array $character, string $templateId): void {
-    $sourceAbilityId='';foreach($store['templates'] as $entry)if($entry['id']===$templateId)$sourceAbilityId=$entry['sourceAbilityId']??'';
+    $sourceAbilityId='';$elemental=false;
+    foreach($store['templates'] as $entry)if($entry['id']===$templateId){
+        $sourceAbilityId=$entry['sourceAbilityId']??'';
+        $elemental=applicationRecognizedElementalPotion($entry);
+    }
     $ability = null;
     foreach ($character['abilities'] ?? [] as $entry) if (itemId($entry['id'] ?? null)&&(($entry['device']['kind'] ?? '') === 'launcher'
-        && ($entry['device']['ammoTemplateId'] ?? '') === $templateId || $sourceAbilityId===($entry['id']??''))) { $ability = $entry; break; }
+        && ($entry['device']['ammoTemplateId'] ?? '') === $templateId || $sourceAbilityId===($entry['id']??'')
+        || $elemental&&applicationAbilityUsesElementalPotion($entry))) { $ability = $entry; break; }
     if ($ability === null) return;
     foreach ($store['templates'] as &$template) {
-        if ($template['id'] !== $templateId || $template['kind'] !== 'object') continue;
+        if ($template['id'] !== $templateId || $template['kind'] !== 'object' && !$elemental) continue;
         $bindings = $template['stockBindings'] ?? [];
         foreach ($bindings as $link) if ($link['characterId'] === $character['id'] && $link['abilityId'] === $ability['id']) return;
         if (count($bindings) >= 1000) itemFailure('Le stock atteint sa limite de liens.', 409);

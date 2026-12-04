@@ -4,11 +4,13 @@ require_once __DIR__.'/item-use-schema.php';
 require_once __DIR__.'/item-use-enhancements.php';
 require_once __DIR__.'/armor-reduction.php';
 require_once __DIR__.'/potion-vessels.php';
+require_once __DIR__.'/item-template-aliases.php';
 function itemDefinitionCanonical(mixed $v):mixed {if(!is_array($v))return $v;if(!array_is_list($v))ksort($v);return array_map('itemDefinitionCanonical',$v);}
 function sameItemDefinition(mixed $a,mixed $b):bool{return itemDefinitionCanonical($a)===itemDefinitionCanonical($b);}
 function normalizeItemUses(mixed $value=[]):array {
  if(!is_array($value)||!array_is_list($value)||count($value)>100)itemFailure('Trop d’activations d’objets en attente.',409);$seen=[];
  foreach($value as &$u){if(!is_array($u)||!itemId($u['id']??null)||isset($seen[$u['id']])||!itemId($u['itemId']??null)||!itemId($u['sceneId']??null)||!in_array($u['layerId']??'',['ground','upper','basement'],true)||!in_array($u['phase']??'',['trigger','defense-selection','opposition'],true)||!is_int($u['itemRevision']??null)||$u['itemRevision']<1||!is_array($u['targets']??null)||(count($u['targets'])<1&&!applicationHasArmorReductionZone(is_array($u['definition']??null)?$u['definition']:[]))||count($u['targets'])>100)itemFailure('Activation d’objet invalide.',409);
+ if(isset($u['name']))$u['name']=applicationElementalPotionText($u['name']);
  if(isset($u['itemEnhancement'])&&(!itemId($u['itemEnhancement']['id']??null)||applicationItemUseEnhancementDefinition($u['itemEnhancement'])===null))itemFailure('Préparation d’objet invalide.',409);
  $targets=[];foreach($u['targets'] as $t){if(!itemId($t['tokenId']??null)||isset($targets[$t['tokenId']])||!in_array($t['status']??'',['pending','validation','affected','defended'],true))itemFailure('Cible d’activation invalide.',409);$targets[$t['tokenId']]=true;}$seen[$u['id']]=true;if(isset($u['definition']))$u['definition']=normalizeActiveItem($u['definition']);if(applicationHasArmorReductionZone($u['definition']??[])&&($u['phase']!=='trigger'||isset($u['areaPoint']))){if(($u['areaPoint']['layerId']??'')!==$u['layerId']||($point=applicationAreaTargetPoint($u['areaPoint']??null,$u['layerId']))===null)itemFailure('Position de zone invalide.',409);$u['areaPoint']=$point;}}unset($u);return $value;
 }

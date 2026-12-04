@@ -3798,7 +3798,7 @@ function onlineResolvePendingAttackDecision(PDO $connection, array &$records, ar
             }
             $abilityIndex = findEntryIndex($abilities, (string) ($attack['attackId'] ?? ''));
             if($abilityIndex>=0&&!empty($abilities[$abilityIndex]['areaVariants']))$abilities[$abilityIndex]=applicationWithAreaVariant($abilities[$abilityIndex],$saved['areaVariantId']??null);
-            if ($abilityIndex < 0 || $abilities[$abilityIndex] != $saved['ability']
+            if ($abilityIndex < 0 || $abilities[$abilityIndex] != applicationElementalPotionAbilityReference($saved['ability'])
                 || ($source['characterId'] ?? '') !== ($saved['sourceCharacterId'] ?? $saved['characterId'])
                 || $parties['sourceController'] !== ($saved['controllerAccountId'] ?? '')) {
                 rejectOnlineCommand($connection, 409, 'La capacité ou son porteur a changé. Refusez cette attaque.', 'ability_validation_context_changed');
@@ -4584,7 +4584,7 @@ function onlineApplyOppositionAbility(PDO $connection, array &$records, array &$
         rejectOnlineCommand($connection, 409, 'Le défenseur a changé. Refusez cette attaque.', 'opposition_ability_context_changed');
     }
     $selected = onlineOppositionAbilitySelection($connection, $target, $selection);
-    if ($selected === null || $selected['ability'] !== ($selection['ability'] ?? null)) {
+    if ($selected === null || $selected['ability'] !== (is_array($selection['ability'] ?? null) ? applicationElementalPotionAbilityReference($selection['ability']) : null)) {
         rejectOnlineCommand($connection, 409, 'La compétence de parade a changé. Refusez cette attaque.', 'opposition_ability_context_changed');
     }
     $sceneId = (string) $attack['sceneId'];

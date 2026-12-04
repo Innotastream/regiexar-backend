@@ -30,7 +30,7 @@ function applicationDamageVariants(mixed $value, mixed $abilityId = null): array
 function applicationAbilityItemRequirement(mixed $value): ?array {
     if($value===null)return null;
     if(!is_array($value)||!is_string($value['templateId']??null)||preg_match('/^[A-Za-z0-9_-]{1,180}$/D',$value['templateId'])!==1||!is_int($value['quantity']??1)||($value['quantity']??1)<1||($value['quantity']??1)>10||($value['consumeOn']??'attempt')!=='attempt')throw new RuntimeException('Le composant requis est invalide.',400);
-    return ['templateId'=>$value['templateId'],'quantity'=>$value['quantity']??1,'consumeOn'=>'attempt'];
+    return ['templateId'=>applicationElementalPotionReference($value['templateId']),'quantity'=>$value['quantity']??1,'consumeOn'=>'attempt'];
 }
 function applicationSelectedDamageVariant(array $ability,mixed $id): ?array {
     $variants=applicationDamageVariants($ability['damageVariants']??null,$ability['id']??null);
@@ -43,20 +43,25 @@ function applicationSelectedDamageVariant(array $ability,mixed $id): ?array {
 }
 function applicationAbilityItemTemplateIds(array $store,string $templateId): array {
     $templates=[];
-    $elemental=$templateId===XAR_ELEMENTAL_POTION_TEMPLATE_ID;
+    $elemental=applicationElementalPotionReference($templateId)===XAR_ELEMENTAL_POTION_TEMPLATE_ID;
     foreach($store['templates']??[] as $row){
-        if(($row['id']??'')===$templateId || $elemental
-            && (($row['id']??'')==='potion-catalog-elemental-component'||applicationRecognizedElementalPotionAlias($row)))$templates[$row['id']]=true;
+        if(!is_array($row))continue;
+        if($elemental ? applicationRecognizedElementalPotion($row)||applicationRecognizedElementalPotionAlias($row)
+            : ($row['id']??'')===$templateId)$templates[$row['id']]=true;
     }
     return $templates;
 }
 function applicationRequiredAbilityItems(array $store,array $source,?array $requirement): array {
     if($requirement===null)return [];
+    $requirement=applicationAbilityItemRequirement($requirement);
     $elemental=$requirement['templateId']===XAR_ELEMENTAL_POTION_TEMPLATE_ID;
     $templates=applicationAbilityItemTemplateIds($store,$requirement['templateId']);
     if($templates===[])throw new RuntimeException($elemental?'La Potion élémentaire n’est pas dans le catalogue.':'Le modèle du composant requis n’existe plus.',409);
     $unitId=unitIdForToken($source);$reserved=[];
-    foreach($store['pendingUses']??[] as $use)foreach($use['itemIds']??[($use['itemId']??'')] as $id)$reserved[$id]=true;
+    foreach($store['pendingUses']??[] as $use){
+        if(is_string($use['itemId']??null))$reserved[$use['itemId']]=true;
+        foreach($use['itemIds']??[] as $id)$reserved[$id]=true;
+    }
     $ids=[];foreach($store['instances']??[] as $item)if(isset($templates[$item['templateId']??''])&&($item['location']['kind']??'')==='inventory'&&($item['location']['characterId']??'')===$unitId&&!isset($reserved[$item['id']]))$ids[]=$item['id'];
     if(count($ids)<$requirement['quantity'])throw new RuntimeException($elemental?'Ajoutez une Potion élémentaire à l’inventaire du lanceur.':'Le porteur ne possède pas assez de composants requis dans son inventaire.',409);
     return array_slice($ids,0,$requirement['quantity']);

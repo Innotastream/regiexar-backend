@@ -1979,6 +1979,11 @@ function applicationDomainFatiguePayload(string $key, array $payload): array
     } elseif (str_starts_with($key, 'token:') && array_key_exists('fatigue', $payload)) {
         $payload['fatigue'] = normalizeApplicationFatigue($payload['fatigue']);
     }
+    if ($key === 'items') return applicationElementalPotionStoreLabels(applicationResolveElementalPotionAlias($payload));
+    if ((str_starts_with($key, 'character:') || str_starts_with($key, 'token:')) && is_array($payload['abilities'] ?? null)) {
+        $payload['abilities'] = array_map(static fn($ability) => is_array($ability)
+            ? applicationElementalPotionAbilityReference($ability) : $ability, $payload['abilities']);
+    }
     if(str_starts_with($key,'token:')&&array_key_exists('stats',$payload))$payload['stats']=applicationUnitStatRows($payload['stats']);
     return $payload;
 }

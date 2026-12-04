@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/item-catalog.php';
+require_once __DIR__.'/item-template-aliases.php';
 function applicationPotionCatalogueKey(string $name):string{return str_replace(['’',"'"],' ',itemNameKey($name));}
 function applicationPotionCatalogueIndex(): array
 {
@@ -48,6 +49,16 @@ function applicationGenericExplosivePotion(array $template): array
     return $template;
 }
 
+function applicationCanConfigureElementalPotionPreset(array $template): bool
+{
+    $active = $template['active'] ?? [];
+    $potion = $template['potion'] ?? [];
+    return empty($template['document']) && empty($template['maxHp'])
+        && is_array($active) && ($active === [] || ($active['ingredientTag'] ?? '') === 'elemental-potion')
+        && empty($active['effects']) && empty($active['trap']) && empty($active['targeting']) && empty($active['reusable'])
+        && is_array($potion) && empty($potion['hp']) && empty($potion['mana']) && empty($potion['fatigue']);
+}
+
 function applicationPotionCatalogPresets(array $store): array
 {
     if (!is_array($store['templates'] ?? null) || !is_array($store['instances'] ?? null)) return $store;
@@ -70,7 +81,11 @@ function applicationPotionCatalogPresets(array $store): array
         if (!in_array($template['kind'] ?? '', ['object','potion'], true)
             || !empty($template['equipment']) || !empty($template['sourceAbilityId']) || !empty($template['potionVessel'])) continue;
         $key = applicationPotionCatalogueKey($template['name'] ?? '');
-        foreach ($names[$key] ?? [] as $ruleId => $_) $matches[$ruleId][$i] = true;
+        foreach ($names[$key] ?? [] as $ruleId => $_) {
+            if ($ruleId === 'potion-catalog-elemental-component'
+                && (($template['id'] ?? '') === XAR_ELEMENTAL_POTION_ALIAS_ID || !applicationCanConfigureElementalPotionPreset($template))) continue;
+            $matches[$ruleId][$i] = true;
+        }
     }
     $canUpgrade = static fn(array $template): bool => empty($template['potionCatalogRevision']) && !isset($pending[$template['id']]);
     foreach ($families as $family) {

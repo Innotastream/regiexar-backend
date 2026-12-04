@@ -136,7 +136,8 @@ function onlineValidateAbilityContinuation(PDO $connection, array $records, arra
     }
     $abilities = normalizeOnlineAbilities($rules['abilities'] ?? []);
     $index = findEntryIndex($abilities, $entry['abilityId']);
-    if ($controller !== ($private['controllerAccountId'] ?? '') || $index < 0 || $abilities[$index] != $private['ability']) {
+    if ($controller !== ($private['controllerAccountId'] ?? '') || $index < 0
+        || !is_array($private['ability']??null) || $abilities[$index] != applicationElementalPotionAbilityReference($private['ability'])) {
         rejectOnlineCommand($connection, 409, 'Le propriétaire ou la capacité a changé.', 'ability_validation_context_changed');
     }
     if (!empty($entry['targetTokenId'])) {
