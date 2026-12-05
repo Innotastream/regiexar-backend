@@ -390,13 +390,19 @@ function onlineUseComplexAbility(
 
     if ($action === 'start') {
         $sceneId = trim((string) ($arguments['sceneId'] ?? ''));
-        if ($sceneId === '' || $sceneId !== onlineActiveSceneId($table)) {
+        $published = $sceneId === onlineActiveSceneId($table);
+        $privateScene = $isGm && !$published;
+        if ($sceneId === '' || (!$isGm && !$published)
+            || ($privateScene && applicationDomainPayload($records, 'scene:' . $sceneId) === [])) {
             rejectOnlineCommand($connection, 409, 'La scène a changé. Rouvrez la compétence.', 'stale_scene');
         }
         if (!$isGm && ($table['tacticalSync']['paused'] ?? false) === true) {
             rejectOnlineCommand($connection, 423, 'La table est verrouillée.', 'table_locked');
         }
         $map = applicationDomainPayload($records, 'map:' . $sceneId);
+        if ($privateScene && $map === []) {
+            rejectOnlineCommand($connection, 409, 'La carte de cette scène n’est plus disponible.', 'stale_scene');
+        }
         $sourceKey = onlineTokenDomainKey($sceneId, $arguments['sourceTokenId'] ?? '');
         $source = applicationDomainPayload($records, $sourceKey);
         $controllerId = $source === [] ? '' : onlineTokenControllerIdFromRecords($connection, $records, $source);
@@ -494,7 +500,7 @@ function onlineUseComplexAbility(
                         $defenseApproval['defenseTokenIds']=array_values(array_intersect($defenseApproval['defenseTokenIds'],$currentIds));
                     }
                 }
-                elseif($preview['targets']!==[])return onlineQueueDeferredDefenseGate($connection,$records,$pending,$identity,$arguments,['kind'=>'complex-start','source'=>$source,'definition'=>$ability,'sceneId'=>$sceneId,'map'=>$map,'targets'=>$preview['targets'],'isGm'=>$isGm,'requestSignature'=>$signature,'sourceSight'=>$sourceSightPath,...(isset($preview['pathStrikeFingerprint'])?['pathStrikeFingerprint'=>$preview['pathStrikeFingerprint']]:[])]);
+                elseif($preview['targets']!==[])return onlineQueueDeferredDefenseGate($connection,$records,$pending,$identity,$arguments,['kind'=>'complex-start','source'=>$source,'definition'=>$ability,'sceneId'=>$sceneId,'map'=>$map,'targets'=>$preview['targets'],'isGm'=>$isGm,'visible'=>!$privateScene,'requestSignature'=>$signature,'sourceSight'=>$sourceSightPath,...(isset($preview['pathStrikeFingerprint'])?['pathStrikeFingerprint'=>$preview['pathStrikeFingerprint']]:[])]);
                 // Removing an allocated strike stop changes the computed route. The preview above
                 // still validates the saved destination, waypoints, remaining targets and distance.
                 if ($defenseApproval !== null && empty($defenseApproval['gate']['removedTargetTokenIds'])
@@ -508,6 +514,9 @@ function onlineUseComplexAbility(
         if($defenseApproval!==null)$plan['defenseApproval']=$defenseApproval;
         $sourceVisibleToPlayers = $isGm && onlineGmTokenVisibleToPlayers($connection, $records, $table, $source, $sceneId);
         $cast = $continuation['cast'] ?? onlineAbilityCastingRoll($plan, $rules, $identity, $arguments, onlineTokenLayerId($source, $map), $character, $sourceVisibleToPlayers, (string) ($source['id'] ?? ''));
+        if ($privateScene && is_array($cast['roll'] ?? null)) {
+            $cast['roll'] = onlinePrivateSceneRoll($cast['roll'], $sceneId);
+        }
         if ($continuation === null && ($cast['outcome']['requiresGmValidation'] ?? false) === true) {
             return onlineDeferAbilityCasting($connection, $records, $pending, 'ability.complex', $identity, $arguments, $isGm, $ability, $rules, $plan, $cast, $signature, [], $receiptContext);
         }
@@ -541,7 +550,7 @@ function onlineUseComplexAbility(
             ]);
             $visualMap=[...$map,'tokens'=>onlineSceneTokensForLights($connection,$records,$pending,$sceneId)];
             $activationVisual=applicationTrustedActivationSpellVisual($ability,['sceneId'=>$sceneId,'source'=>$source,'map'=>$visualMap]);
-            if($activationVisual!==null)appendApplicationAbilityCueEvent($currentActivity,normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$activationVisual]),$sceneId,$activationVisual['layerId'],(string)$source['id'],!empty($source['hidden'])||($cast['roll']['visibility']??'')==='gm'?'gm':'public','activation-'.$execution['id']);
+            if($activationVisual!==null)appendApplicationAbilityCueEvent($currentActivity,normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$activationVisual]),$sceneId,$activationVisual['layerId'],(string)$source['id'],$privateScene||!empty($source['hidden'])||($cast['roll']['visibility']??'')==='gm'?'gm':'public','activation-'.$execution['id']);
             queueOnlineDomainUpsert($pending, $records, 'activity', $currentActivity);
             if($defenseApproval!==null||$emptyPathSelection)$execution=onlineApplyApprovedComplexSelection($connection,$records,$pending,$table,$execution,$arguments,$defenseApproval??['defenseTokenIds'=>[],'gate'=>['targetTokenIds'=>[]],'gm'=>$identity]);
         }
@@ -587,14 +596,19 @@ function onlineUseComplexAbility(
         $participantTokenId = (string) ($currentStepState['pendingTargetTokenId'] ?? '');
     }
     $sceneId = (string) ($current['sceneId'] ?? '');
+    $published = $sceneId === onlineActiveSceneId($table);
+    $privateScene = $isGm && !$published;
     $workflowCommand = is_array($arguments['command'] ?? null) ? $arguments['command'] : [];
     $useJoker = applicationRequestsSpecialSuccess($workflowCommand);
     if ($useJoker && !applicationComplexStepAllowsSpecialSuccess($currentStep ?? [], $workflowAction)) rejectOnlineCommand($connection, 409, 'Le Joker remplace uniquement un jet de réussite de cette étape.', 'joker_step_invalid');
     $jokerRollCount = $workflowCommand['jokerRollCount'] ?? null;
     if (array_key_exists('jokerRollCount', $workflowCommand) && (!$useJoker || ($currentStep['resolutionMode'] ?? '') !== 'batch' || $workflowAction !== 'prepare-chain' || !is_int($jokerRollCount) || $jokerRollCount < 1 || $jokerRollCount > $currentStep['count'])) rejectOnlineCommand($connection, 400, 'Le nombre de Jokers de cette série est invalide.', 'joker_count_invalid');
     $map = applicationDomainPayload($records, 'map:' . $sceneId);
+    if (!$isGm && !$published) {
+        rejectOnlineCommand($connection, 409, 'La scène ou le niveau a changé. Revenez au contexte du sort ou arrêtez-le.', 'complex_ability_context_changed');
+    }
     if ($workflowAction !== 'cancel') {
-        if ($sceneId !== onlineActiveSceneId($table)
+        if ($sceneId === '' || ($privateScene && ($map === [] || applicationDomainPayload($records, 'scene:' . $sceneId) === []))
             || ($current['layerId'] ?? 'ground') !== onlineTokenLayerId([], $map)) {
             rejectOnlineCommand($connection, 409, 'La scène ou le niveau a changé. Revenez au contexte du sort ou arrêtez-le.', 'complex_ability_context_changed');
         }
@@ -783,29 +797,32 @@ function onlineUseComplexAbility(
                     $visualSource=applicationDomainPayload($records,onlineTokenDomainKey($sceneId,$next['sourceTokenId']));
                     $visualMap=[...$map,'tokens'=>onlineSceneTokensForLights($connection,$records,$pending,$sceneId)];
                     $spell=applicationTrustedSpellVisual(['id'=>$next['abilityId']],['sceneId'=>$sceneId,'map'=>$visualMap,'source'=>$visualSource,'targetPoint'=>$target,'variantId'=>'guard']);
-                    if($spell!==null){appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$spell]),$sceneId,$next['layerId'],$next['sourceTokenId'],!empty($visualSource['hidden'])?'gm':'public');queueOnlineDomainUpsert($pending,$records,'activity',$activity);}
+                    if($spell!==null){appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$spell]),$sceneId,$next['layerId'],$next['sourceTokenId'],$privateScene||!empty($visualSource['hidden'])?'gm':'public');queueOnlineDomainUpsert($pending,$records,'activity',$activity);}
                 }
             } else {
                 $counterUse = $use;
             }
         }
     }
+    $activity = $pending['activity']['payload'] ?? $activity;
     if (($current['status'] ?? '') === 'active' && ($next['status'] ?? '') === 'completed' && ($next['endedByFailure'] ?? false) !== true) {
         $hasNativeAttacks = ($current['workflow']['version'] ?? 1) >= 7
             && array_filter($current['workflow']['steps'], static fn(array $step): bool => in_array($step['type'], ['attack-chain', 'allocated-attacks'], true)) !== [];
-        if (!$hasNativeAttacks) applyOnlineAttackConditions($connection, $records, $pending, [
-            'status' => 'applied', 'sceneId' => $sceneId, 'targetTokenId' => $next['sourceTokenId'], 'onHitConditions' => $next['onHitConditions'] ?? [],
-        ]);
+        if (!$hasNativeAttacks) {
+            applyOnlineAttackConditions($connection, $records, $pending, [
+                'status' => 'applied', 'sceneId' => $sceneId, 'targetTokenId' => $next['sourceTokenId'], 'onHitConditions' => $next['onHitConditions'] ?? [],
+            ]);
+            $activity = $pending['activity']['payload'] ?? $activity;
+        }
         appendApplicationAbilityCueEvent($activity, $next['completionCue'] ?? null, $sceneId,
             (string) ($next['layerId'] ?? 'ground'), (string) ($next['sourceTokenId'] ?? ''),
-            (applicationDomainPayload($records, onlineTokenDomainKey($sceneId, $next['sourceTokenId'] ?? ''))['hidden'] ?? false) ? 'gm' : 'public');
+            $privateScene || (applicationDomainPayload($records, onlineTokenDomainKey($sceneId, $next['sourceTokenId'] ?? ''))['hidden'] ?? false) ? 'gm' : 'public');
     }
-    $activity = $pending['activity']['payload'] ?? $activity;
     if($workflowAction==='confirm-movement'&&($currentStep['type']??'')==='movement'){
         $movementSource=applicationDomainPayload($records,onlineTokenDomainKey($sceneId,$next['sourceTokenId']??''));
         $movementMap=[...$map,'tokens'=>onlineSceneTokensForLights($connection,$records,$pending,$sceneId)];
         $movementSpell=applicationTrustedMovementSpellVisual($next,['stepId'=>$currentStep['id'],'source'=>$movementSource,'map'=>$movementMap]);
-        if($movementSpell!==null)appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$movementSpell]),$sceneId,$next['layerId'],$next['sourceTokenId'],!empty($movementSource['hidden'])?'gm':'public');
+        if($movementSpell!==null)appendApplicationAbilityCueEvent($activity,normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$movementSpell]),$sceneId,$next['layerId'],$next['sourceTokenId'],$privateScene||!empty($movementSource['hidden'])?'gm':'public');
     }
     if (($current['status'] ?? '') === 'active' && ($next['status'] ?? '') !== 'active') {
         $activity['nextAttackGuards'] = array_values(array_filter(
@@ -868,9 +885,11 @@ function onlineUseComplexAbility(
                 'diceAppearance' => $roll['diceAppearance'], 'tone' => $gate['outcome']];
             onlineRecordCharacterLuckD100($connection, $records, $pending, $identity, $next['characterId'], $rolled);
         }
-        $responseRolls[] = !is_array($subject) || $subject === [] ? $roll : onlineAbilityRollVisibility($roll, $subject, $identity,
+        $roll = !is_array($subject) || $subject === [] ? $roll : onlineAbilityRollVisibility($roll, $subject, $identity,
             $isGm && onlineGmTokenVisibleToPlayers($connection, $records, $table, $subject, $sceneId), $sceneId);
-        onlineAppendAbilityEffectRoll($records, $pending, $responseRolls[count($responseRolls) - 1]);
+        if ($privateScene) $roll = onlinePrivateSceneRoll($roll, $sceneId);
+        $responseRolls[] = $roll;
+        onlineAppendAbilityEffectRoll($records, $pending, $roll);
     }
     if ($batch) {
         $latestActivity = $pending['activity']['payload'] ?? $activity;

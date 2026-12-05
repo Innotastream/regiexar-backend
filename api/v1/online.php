@@ -1431,11 +1431,32 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
         $visibleToken['buffVisuals'] = applicationTokenBuffVisuals($visibleToken, $fullState, $visibleSceneId, $resistanceForVisibleToken);
     unset($visibleToken);
     $visibleActionTimers = [];
+    $restUsesInOtherScenes = [];
     foreach (is_array($fullState['actionTimers'] ?? null) ? $fullState['actionTimers'] : [] as $timer) {
-        if (!is_array($timer) || (string) ($timer['sceneId'] ?? '') !== $visibleSceneId) {
+        if (!is_array($timer)) continue;
+        $owned = ($timer['ownerPlayerId'] ?? null) === $accountId;
+        $timerScene = (string) ($timer['sceneId'] ?? '');
+        if ($timerScene !== $visibleSceneId) {
+            $characterId = (string) ($timer['characterId'] ?? '');
+            $abilityId = (string) ($timer['abilityId'] ?? '');
+            $restRecharge = $timer['restRecharge'] ?? '';
+            if ($streamPov || !$owned || ($timer['visibility'] ?? '') === 'public'
+                || $characterId === '' || ($characterOwners[$characterId] ?? '') !== $accountId || $abilityId === ''
+                || !in_array($restRecharge, ['short', 'long'], true)) continue;
+            $restUseCount = (int) ($timer['restUseCount'] ?? 1);
+            $key = $timerScene . "\0" . $characterId . "\0" . $abilityId;
+            if ($restUseCount <= ($restUsesInOtherScenes[$key]['restUseCount'] ?? 0)) continue;
+            // Only the owner's rest quota crosses scenes; clocks and private scene identity stay local.
+            $restUsesInOtherScenes[$key] = [
+                'id' => $timer['id'] ?? null, 'characterId' => $characterId, 'abilityId' => $abilityId,
+                'tokenId' => '', 'sceneId' => '', 'restOnly' => true, 'restRecharge' => $restRecharge,
+                'restUseCount' => $restUseCount, 'restUseLimit' => $timer['restUseLimit'] ?? 1,
+                'ownedByYou' => true, 'visibility' => 'private', 'cooldownActive' => false,
+                'cooldown' => 0, 'usedRound' => 1, 'readyRound' => 1, 'turnKey' => '', 'useCount' => 0,
+                'reusableInTurn' => false,
+            ];
             continue;
         }
-        $owned = ($timer['ownerPlayerId'] ?? null) === $accountId;
         if (($timer['visibility'] ?? '') !== 'public' && !$owned) {
             continue;
         }
@@ -1452,6 +1473,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             ...($owned && !empty($timer['abilityId']) ? ['restRecharge' => $timer['restRecharge'] ?? 'none', 'restUseCount' => $timer['restUseCount'] ?? (in_array($timer['restRecharge'] ?? '', ['short', 'long'], true) ? 1 : 0), 'restUseLimit' => $timer['restUseLimit'] ?? 1, 'reusableInTurn' => ($timer['reusableInTurn'] ?? false) === true, 'turnKey' => $timer['turnKey'] ?? '', 'useCount' => $timer['useCount'] ?? 0, 'cooldownActive' => $timer['cooldownActive'] ?? true, 'abilityId' => $timer['abilityId'], 'characterId' => $timer['characterId'] ?? '', 'tokenId' => $timer['tokenId'] ?? '', 'sceneId' => $timer['sceneId'] ?? '',...((int)($timer['combatUseLimit']??0)>0?['combatId'=>$timer['combatId']??'','combatUseCount'=>(int)($timer['combatUseCount']??0),'combatUseLimit'=>(int)$timer['combatUseLimit']]:[])] : []),
         ];
     }
+    array_push($visibleActionTimers, ...array_values($restUsesInOtherScenes));
     $visibleAbilityValidations = [];
     if (!$streamPov) foreach ($fullState['pendingAbilityCasts'] ?? [] as $entry) {
         $author = $entry['_private']['identity']['id'] ?? '';
@@ -1603,6 +1625,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
     $movementEffectZones=$streamPov?[]:applicationPublicMovementEffectZones($fullState,[...$map,'tokens'=>array_values($sourceTokensById)],$tokens,$visibleSceneId,$visibleLayerId,static fn($x,$y)=>!$strictPointIsHidden($x,$y),$paused);
     return [
         'strategyBreak' => applicationStrategyBreakProjection($fullState['strategyBreak'] ?? null),
+        'chrono' => applicationChronoProjection($fullState['chrono'] ?? null),
         'tableTokens' => applicationTableTokensProjection($fullState['tableTokens'] ?? null, $identity),
         ...($streamPov?applicationStreamCombatDetails($fullState,[...$map,'tokens'=>array_values($sourceTokensById)],$fullState['initiative']??[],$map['tokens'],(string)($fullState['activeScene']['id']??'')):[]),
         'schemaVersion' => $fullState['schemaVersion'] ?? 1,
@@ -1729,6 +1752,7 @@ function readOnlineState(PDO $connection, bool $headOnly = false): never
     }
     $state = sanitizeStateImageReferences($record['state']);
     $state['revision'] = $record['revision'];
+    $state['chrono'] = applicationChronoProjection($state['chrono'] ?? null);
     $visible = $streamPov ? publicPlayerState($state, $identity, [], true) : ((string) $identity['effective_mode'] === 'gm' ? $state : publicPlayerState($state, $identity, $presence, false, true));
     sendJson(200, ['ok' => true, 'state' => $visible, 'revision' => $record['revision'], 'presence' => $presence], $headOnly);
 }
@@ -6828,6 +6852,9 @@ function onlinePerformAttackOpposition(
                 if (($attack['visibility'] ?? 'public') === 'gm') {
                     $defenseRoll['visibility'] = 'gm';
                     $defenseRoll['revealed'] = false;
+                    if ($isGm && $attackSceneId !== onlineActiveSceneId(applicationDomainPayload($records, 'table'))) {
+                        $defenseRoll = onlinePrivateSceneRoll($defenseRoll, $attackSceneId);
+                    }
                 }
                 onlineRecordCharacterLuckD100($connection, $records, $pending, $identity, $targetCharacterId, $rolled);
                 $defenseDice = onlineDiceAppearance($target, $defenderAccountId !== '', $targetCharacter ?? null);
@@ -7122,7 +7149,10 @@ function commandOnlineState(PDO $connection, array $configuration): never
         if ($mixtureFromGenericCommand) {
             rejectOnlineCommand($connection, 400, 'Ouvrez la Mixture expérimentale pour choisir ses composants.', 'experimental_mixture_required');
         }
-        if (!$isGm && $command !== 'ensure-player' && applicationStrategyBreakActive($table['strategyBreak'] ?? null)) rejectOnlineCommand($connection, 423, 'Point Strat en cours : les actions des joueurs sont en pause.', 'strategy_break_active');
+        if (!$isGm && !in_array($command, ['ensure-player', 'chrono'], true)
+            && applicationStrategyBreakActive($table['strategyBreak'] ?? null)) {
+            rejectOnlineCommand($connection, 423, 'Point Strat en cours : les actions des joueurs sont en pause.', 'strategy_break_active');
+        }
         $pending = [];
         $result = [];
         $commandActionAlreadyLogged = false;
@@ -7145,7 +7175,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($isGm && !in_array($command, ['strategy-break','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series'], true) && !in_array(
+        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series'], true) && !in_array(
             $command,
             ['timer.delete', 'luck.reset', 'unit.friendly-fire', 'mechanics.command', 'passage.create', 'passage.visibility', 'passage.edit', 'passage.link', 'passage.remove', 'passage.use', 'ensure-player', 'admin.character.delete', 'token.move', 'token.mount', 'door.interact', 'rest.announce', 'item.category.create', 'item.template.delete', 'item.quick.create', 'item.equipment.create', 'item.equipment.update', 'item.equipment.set', 'item.equipment.set.delete', 'item.equipment.equip', 'item.vessel.request','item.vessel.resolve','item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate','item.template.create', 'item.template.update', 'item.spawn', 'item.move', 'item.configure', 'item.transfer', 'item.drop', 'item.pickup', 'item.loot', 'item.favorite.set', 'item.consume', 'item.effects.rest', 'item.destroy', 'tokens.layers', 'tokens.transform', 'token.clone', 'token.reinforce', 'token.conditions.update', 'character.conditions.update', 'light.carry', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond', 'token.roll', 'roll.reveal', 'combat.effect.remove', 'combat.effect.stack', 'combat.effect.periodic-hp', 'combat.dot.resolve', 'action.undo', 'token.attack', 'token.attack.oppose', 'token.attack.area.oppose', 'token.attack.resolve', 'token.attack.area.resolve', 'ping'],
             true
@@ -7166,6 +7196,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
         } elseif ($command === 'strategy-break') {
             $result = onlineStrategyBreakCommand($connection, $records, $pending, $table, $identity, $arguments);
             $commandActionAlreadyLogged = true;
+        } elseif ($command === 'chrono') {
+            $result = onlineChronoCommand($connection, $records, $pending, $table, $identity, $arguments);
         } elseif ($command === 'luck.reset') {
             $result = onlineResetCharacterLuck($connection, $records, $pending, $identity, $arguments, $sceneId);
             $commandActionAlreadyLogged = true;

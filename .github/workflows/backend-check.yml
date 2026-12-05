@@ -68,6 +68,7 @@ jobs:
       - name: Ability casting costs and cooldowns
         run: |
           php tests/ability-casting-contract.php
+          php tests/ability-rest-scene.php
           php tests/ability-stat-check-contract.php
           php tests/spell-visuals.php
           php tests/melee-visuals.php
@@ -80,6 +81,7 @@ jobs:
           php tests/brute-force.php
           php tests/riposte.php
           php tests/blood-activation.php
+          php tests/complex-ability-scene-scope.php
           php tests/champion-blood.php
           php tests/emblem-caster.php
           php tests/emblem-visual.php
@@ -218,6 +220,7 @@ jobs:
           php tests/attack-echoes-lifecycle.php
           php tests/special-success-contract.php
           php tests/strategy-break-contract.php
+          php tests/chrono-contract.php
           php tests/table-comfort-contract.php
           php tests/morale-summary-contract.php
       - name: Combat movement, mist, venom and inventory regressions
@@ -268,6 +271,8 @@ jobs:
           grep -Fq 'Local MySQL device concurrency integration passed.' mysql-devices-concurrency.log
           php tests/mysql-domain-schema.php | tee mysql-domain-schema.log
           grep -Fq 'Local MySQL domain schema integration passed.' mysql-domain-schema.log
+          php tests/mysql-quest-book.php | tee mysql-quest-book.log
+          grep -Fq 'Local MySQL quest book integration passed.' mysql-quest-book.log
           php tests/mysql-domain-read-consistency.php | tee mysql-domain-read-consistency.log
           grep -Fq 'Local MySQL consistent domain read integration passed.' mysql-domain-read-consistency.log
           php tests/mysql-ability-stat-check.php | tee mysql-ability-stat-check.log

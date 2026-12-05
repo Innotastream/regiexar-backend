@@ -170,6 +170,17 @@ requireCasting(applicationAbilityCastingPlan($restAbility, $source, 'scene-one',
     'A repeat within the active turn remains possible even when the rest quota is reached');
 $turn['turnSerial'] = 4;
 rejectsCasting(fn() => applicationAbilityCastingPlan($restAbility, $source, 'scene-one', $turn, [$reusable]), 'ability_on_cooldown');
+$otherSceneRest = array_replace($restTimer, ['sceneId' => 'scene-two', 'restUseCount' => 1,
+    'readyRound' => 99, 'turnKey' => applicationAbilityTurnKey($turn), 'reusableInTurn' => true]);
+requireCasting(applicationAbilityCastingPlan($restAbility, $source, 'scene-one', $turn, [$otherSceneRest])['restUseCount'] === 1,
+    'Another scene contributes rest uses without importing its round clock or turn discount');
+rejectsCasting(fn() => applicationAbilityCastingPlan($restAbility, $source, 'scene-one', $turn, [$restTimer, $otherSceneRest]), 'ability_on_cooldown');
+$sameTurnReuse = array_replace($restTimer, ['turnKey' => applicationAbilityTurnKey($turn), 'reusableInTurn' => true]);
+requireCasting(applicationAbilityCastingPlan($restAbility, $source, 'scene-one', $turn, [$sameTurnReuse, $otherSceneRest])['restUseCount'] === 3,
+    'An existing local same-turn permission survives the aggregate rest quota');
+rejectsCasting(fn() => applicationAbilityCastingPlan([...$restAbility, 'restUseCost' => 2], $source, 'scene-one', $turn, [$restTimer]), 'ability_on_cooldown');
+requireCasting(applicationAbilityCastingPlan([...$restAbility, 'restRecharge' => 'none'], $source, 'scene-one', $turn,
+    [$restTimer, $otherSceneRest])['restUseCount'] === 0, 'Removing a rest quota still ignores stored uses');
 requireCasting(applicationAbilityCastingPlan($restAbility, $source, 'scene-one', $turn, [])['restUseCount'] === 0,
     'A confirmed rest removing its timer restores the complete quota');
 rejectsCasting(fn() => applicationAbilityCastingPlan($ability, array_replace($source, ['mana' => 100, 'maxMana' => 7]), 'scene-one', $initiative, []), 'ability_mana_insufficient');

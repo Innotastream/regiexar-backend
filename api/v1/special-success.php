@@ -50,7 +50,13 @@ function onlineConsumeSpecialSuccess(PDO $connection,array &$records,array &$pen
 }
 
 function applicationForcePublicJoker(array $roll): array {
-    if (($roll['rollOptionId'] ?? '') === 'concealment') return $roll;
+    if (($roll['rollOptionId'] ?? '') === 'concealment' || ($roll['privateScene'] ?? false) === true) return $roll;
     if (($roll['outcome']['joker']??false)===true||($roll['joker']??false)===true) { $roll['visibility']='public';$roll['revealed']=true;$roll['gmRevealed']=true; }
     return $roll;
+}
+
+function onlinePrivateSceneRoll(array $roll, string $sceneId): array
+{
+    return [...$roll, 'sourceSceneId' => $sceneId, 'privateScene' => true,
+        'visibility' => 'gm', 'revealed' => false, 'gmRevealed' => false];
 }

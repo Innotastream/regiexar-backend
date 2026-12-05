@@ -10,7 +10,7 @@ function assertSharedGmCommands(source) {
   const guard = source.match(/if \(\$isGm && !in_array\(\$command, \[([^\]]+)\], true\) && !in_array\(\s*\$command,\s*\[([^\]]+)\],\s*true\s*\)\)/);
   assert.ok(guard, "la liste commune doit rester sous le contrôle du mode MJ");
   const parseCommands = (list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1]).sort();
-  assert.deepEqual(parseCommands(guard[1]), ["ability.mixture", "map.animation", "map.time-weather", "rest.recover", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
+  assert.deepEqual(parseCommands(guard[1]), ["ability.mixture", "chrono", "map.animation", "map.time-weather", "rest.recover", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
   const actual = parseCommands(guard[2]);
   assert.equal(new Set(actual).size, actual.length, "aucune commande commune en double");
   assert.deepEqual(actual.sort(), [...expectedSharedGmCommands].sort());
@@ -31,6 +31,7 @@ PHP_SOURCES.push("api/v1/complex-movement.php", "tests/celestial-serpent-cases.p
 PHP_SOURCES.push("tests/mysql-history-retention.php", "tests/mysql-character-lore.php");
 PHP_SOURCES.push('api/v1/unit-authority.php','api/v1/device-items.php','api/v1/map-passages.php','api/v1/token-spacing.php','tests/unit-inventory-contract.php','tests/map-passages-contract.php');
 PHP_SOURCES.push('api/v1/attack-enhancements.php','api/v1/special-success.php','api/v1/strategy-break.php','tests/attack-enhancements-contract.php','tests/attack-enhancements-lifecycle.php','tests/special-success-contract.php','tests/strategy-break-contract.php','tests/fog-sight-contract.php');
+PHP_SOURCES.push('api/v1/chrono.php','tests/chrono-contract.php');
 PHP_SOURCES.push('api/v1/armor-reduction.php','tests/armor-reduction.php');
 PHP_SOURCES.push('api/v1/movement-effect-projection.php','tests/movement-effect-projection.php');
 PHP_SOURCES.push('api/v1/item-destruction.php','tests/item-destruction.php');
@@ -105,8 +106,8 @@ test("aucune source PHP ne redéclare une fonction de premier niveau", async () 
 
 test("le backend partage la file Codex, porte les nouveaux schémas et conserve le domaine chance", async () => {
   const [index, domains, manifest] = await Promise.all([read("api/v1/index.php"), read("api/v1/domains.php"), read("manifest.json")]);
-  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.36'/);
-  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-2-cinematiques-20261204-1'/);
+  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.37'/);
+  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-3-chrono-quetes-20261205-1'/);
   assert.match(index, /'build' => XAR_BACKEND_BUILD/);
   assert.match(index, /revisioned_domains_and_media_retention/);
   assert.match(index, /private_codex_image_studio/);
@@ -143,11 +144,26 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /readonly_luck_domain/);
   assert.match(domains, /\['table', 'roster', 'luck', 'items', 'devices', 'activity', 'audio'\]/);
   assert.match(domains, /if \(!\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
-  assert.equal(JSON.parse(manifest).backendVersion, "0.19.36");
-  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.2");
-  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 29);
+  assert.equal(JSON.parse(manifest).backendVersion, "0.19.37");
+  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.3");
+  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 30);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
+});
+
+test("le livre de quête dispose d’une route privée distincte des projections historiques", async () => {
+  const [index, quests, domains, online] = await Promise.all([
+    read("api/v1/index.php"),
+    read("api/v1/quest-book.php"),
+    read("api/v1/domains.php"),
+    read("api/v1/online.php"),
+  ]);
+  assert.match(index, /if \(\$route === '\/api\/v1\/session\/quests'\) \{\s+serveQuestBook/);
+  assert.match(quests, /function serveQuestBook[\s\S]*?requireIdentity\(\$connection\)/);
+  assert.match(quests, /CREATE TABLE IF NOT EXISTS quest_book_entries/);
+  for (const source of [domains, online]) {
+    assert.doesNotMatch(source, /quest_book_(?:entries|receipts)|questBook(?:View|Projection|ReadEntries)/);
+  }
 });
 
 test("les calques PV sont publics en lecture seule, stables et gérés uniquement par le MJ", async () => {
@@ -370,14 +386,14 @@ test("la commande ciblée déplace les tokens MJ et Joueur sans élargir les dro
   assert.match(domains, /\$allowed !== true/);
 });
 
-test("la santé reste publique et la politique Store admet uniquement 4.5.2", async () => {
+test("la santé reste publique et la politique Store admet uniquement 4.5.3", async () => {
   const [index, readme, manifestSource, workflow] = await Promise.all([
     read("api/v1/index.php"), read("README.md"), read("manifest.json"), read(".github/workflows/backend-check.yml")
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.announcedApplicationVersion, "4.5.2");
-  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.2"]);
-  assert.equal(manifest.minimumApplicationVersion, "4.5.2");
+  assert.equal(manifest.announcedApplicationVersion, "4.5.3");
+  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.3"]);
+  assert.equal(manifest.minimumApplicationVersion, "4.5.3");
   const policy = index.slice(index.indexOf("function clientPolicy"), index.indexOf("function requireSupportedClient"));
   const enforcement = index.slice(index.indexOf("function requireSupportedClient"), index.indexOf("function databaseConnection"));
   assert.match(policy, /'enforce' => true/);

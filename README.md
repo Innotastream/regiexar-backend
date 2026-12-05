@@ -1,3 +1,13 @@
+## Candidat backend 0.19.37 pour le client 4.5.3 — 5 décembre 2026
+
+Le build `client-4-5-3-chrono-quetes-20261205-1` synchronise le Chrono entre les vues MJ, Joueur et Stream. Le MJ fixe sa durée et peut l’annuler. Il expire à l’échéance et reste indépendant du Point Strat.
+
+Le Livre de Quête partage les récits avec les lecteurs désignés. Les annotations privées restent visibles par leur auteur. La migration SQL **30** crée un stockage dédié au livre, séparé des sauvegardes d’état et de la diffusion.
+
+Les charges par repos d’une fiche se cumulent entre les scènes, tandis que les délais en tours suivent le combat de la scène. Les pions indépendants conservent leurs propres compteurs. Les compétences préparées sur une scène de travail restent dans cette scène.
+
+La connexion admet uniquement le client **4.5.3**. Le drainage de **30 secondes** laisse les anciennes sessions se synchroniser avant leur révocation.
+
 ## Candidat backend 0.19.36 pour le client 4.5.2 — 4 décembre 2026
 
 Le build `client-4-5-2-cinematiques-20261204-1` associe le son de la compétence au même événement que l’animation d’une attaque. Une frappe masquée conserve la confidentialité de son animation et du son associé. Les sons autonomes restent disponibles.

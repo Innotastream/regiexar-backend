@@ -143,29 +143,50 @@ function applicationAbilityTurnKey(array $initiative): string {
     return ($initiative['active'] ?? false) === true ? ($initiative['turnSerial'] ?? 0) . ':' . ($initiative['round'] ?? 1) . ':' . ($initiative['order'][$initiative['currentIndex'] ?? 0] ?? '') : '';
 }
 
+function applicationAbilityTimerMatchesOwner(array $timer, array $owner): bool {
+    $characterId = $timer['characterId'] ?? '';
+    return $owner['characterId'] !== '' ? $characterId === $owner['characterId']
+        : $characterId === '' && ($timer['tokenId'] ?? '') === $owner['tokenId'];
+}
+
+function applicationAbilityRestUsesByScene(array $timers, string $abilityId, array $owner, string $sceneId): array {
+    $usesByScene = [];
+    foreach ($timers as $timer) {
+        if (!is_array($timer) || ($timer['abilityId'] ?? '') !== $abilityId
+            || !in_array($timer['restRecharge'] ?? '', ['short', 'long'], true)
+            || !applicationAbilityTimerMatchesOwner($timer, $owner)) continue;
+        $timerScene = (string) ($timer['sceneId'] ?? '');
+        if ($owner['characterId'] === '' && $timerScene !== $sceneId) continue;
+        $usesByScene[$timerScene] = max($usesByScene[$timerScene] ?? 0, (int) ($timer['restUseCount'] ?? 1));
+    }
+    return $usesByScene;
+}
+
 function applicationAbilityCastingPlan(array $ability, array $source, string $sceneId, array $initiative, array $timers, ?string $legacyStatId = null, float $manaMultiplier = 1): array {
     if (!validApplicationAbilityCastingFields($ability)) throw new RuntimeException('ability_cast_invalid');
     $owner = applicationAbilityCastingOwner($source);
     $round = max(1, (int) ($initiative['round'] ?? 1));
-    $remaining = 0; $useCount = 0; $restUseCount = 0; $turnKey = applicationAbilityTurnKey($initiative);
+    $remaining = 0; $useCount = 0; $reusableThisTurn = false; $turnKey = applicationAbilityTurnKey($initiative);
     $restUseLimit = (int) ($ability['usesPerRest'] ?? 1);
+    $restUseCount = ($ability['restRecharge'] ?? null) === 'none' ? 0
+        : array_sum(applicationAbilityRestUsesByScene($timers, (string) ($ability['id'] ?? ''), $owner, $sceneId));
     $combatUseLimit = (int) ($ability['usesPerCombat'] ?? 0); $combatUseCount = 0;
     $combatId = ($initiative['active'] ?? false) === true ? (string) ($initiative['combatId'] ?? '') : '';
     foreach ($timers as $timer) {
         if (!is_array($timer) || ($timer['sceneId'] ?? '') !== $sceneId || ($timer['abilityId'] ?? '') !== ($ability['id'] ?? '')) continue;
-        if ($owner['characterId'] !== '' ? ($timer['characterId'] ?? '') !== $owner['characterId'] : (($timer['characterId'] ?? '') !== '' || ($timer['tokenId'] ?? '') !== $owner['tokenId'])) continue;
+        if (!applicationAbilityTimerMatchesOwner($timer, $owner)) continue;
         if ($combatId !== '' && ($timer['combatId'] ?? '') === $combatId) $combatUseCount = max($combatUseCount, (int) ($timer['combatUseCount'] ?? 0));
         if ($combatUseLimit > 0 && $combatUseCount >= $combatUseLimit) throw new RuntimeException('ability_combat_exhausted');
         $sameTurn = $turnKey !== '' && ($timer['turnKey'] ?? '') === $turnKey;
         if ($sameTurn) $useCount = (int) ($timer['useCount'] ?? 0);
-        if (($ability['restRecharge']??null)!=='none' && in_array($timer['restRecharge'] ?? '', ['short', 'long'], true)) {
-            $restUseCount = max($restUseCount, (int) ($timer['restUseCount'] ?? 1));
+        if (($timer['reusableInTurn'] ?? false) && $sameTurn) {
+            $reusableThisTurn = true;
+            continue;
         }
-        if (($timer['reusableInTurn'] ?? false) && $sameTurn) continue;
         $roundDelay=($initiative['active']??false)===true&&($timer['cooldownActive']??true)!==false?max(0,(int)($timer['readyRound']??1)-$round):0;
-        $remaining = max($remaining, $restUseCount >= $restUseLimit ? 9999 : $roundDelay);
+        $remaining = max($remaining, $roundDelay);
     }
-    if ($remaining > 0) throw new RuntimeException('ability_on_cooldown');
+    if ($remaining > 0 || ($restUseCount >= $restUseLimit && !$reusableThisTurn)) throw new RuntimeException('ability_on_cooldown');
     $restUseCost=max(1,min(100,(int)($ability['restUseCost']??1)));
     if(isset($ability['restUseCost'])&&in_array($ability['restRecharge']??'',['short','long'],true)&&$restUseCount+$restUseCost>$restUseLimit)throw new RuntimeException('ability_on_cooldown');
     $manaCost = onlineResourceNumber((int) ($ability['manaCost'] ?? 0) * $manaMultiplier);
@@ -610,13 +631,18 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
         foreach ($timers as $i => $timer) if (($timer['sceneId'] ?? '') === $plan['sceneId'] && ($timer['abilityId'] ?? '') === $plan['abilityId'] && ($timer['characterId'] ?? '') === $plan['characterId'] && ($timer['tokenId'] ?? '') === $plan['tokenId']) { $index = $i; break; }
         if ($index === null && count($timers) >= 300) rejectOnlineCommand($connection, 409, 'La table a atteint sa limite de recharges.', 'timer_limit');
         $old = $index !== null ? $timers[$index] : [];
+        $oldRestRecharge = in_array($old['restRecharge'] ?? '', ['short', 'long'], true) ? $old['restRecharge'] : 'none';
+        $restUsesByScene = applicationAbilityRestUsesByScene($timers, (string) $plan['abilityId'], $plan, (string) $plan['sceneId']);
+        $localRestUseCount = max((int) ($old['restUseCount'] ?? ($oldRestRecharge !== 'none' ? 1 : 0)),
+            $restUsesByScene[$plan['sceneId']] ?? 0);
+        $usesRestQuota = $countsUse && in_array($plan['restRecharge'], ['short', 'long'], true);
         $retainCooldown = ($clock['active']??false)===true && !$countsUse && ($old['cooldownActive'] ?? false) && (($old['readyRound'] ?? 0) > $plan['usedRound'] || in_array($plan['restRecharge'] ?? '', ['short','long'],true)&&in_array($old['restRecharge'] ?? '', ['short', 'long'], true));
         if ($retainCooldown) $remaining = max($failedCooldown, ($old['readyRound'] ?? $plan['usedRound']) - $plan['usedRound']);
         $timer = ['id' => $index !== null ? $timers[$index]['id'] : 'timer-' . randomToken(9), 'sceneId' => $plan['sceneId'], 'abilityId' => $plan['abilityId'],
             'characterId' => $plan['characterId'], 'tokenId' => $plan['tokenId'], 'label' => $plan['label'], 'cooldown' => $retainCooldown ? max($old['cooldown'], $failedCooldown) : $remaining,
             'turnKey' => $plan['turnKey'], 'useCount' => $plan['useCount'], 'reusableInTurn' => $failedCooldown > 0 ? false : $plan['reusableInTurn'],
-            'restRecharge' => $retainCooldown ? $old['restRecharge'] : ($countsUse ? $plan['restRecharge'] : 'none'),
-            'restUseCount' => $countsUse && in_array($plan['restRecharge'], ['short', 'long'], true) ? (int) ($old['restUseCount'] ?? (in_array($old['restRecharge'] ?? '', ['short', 'long'], true) ? 1 : 0)) + ($plan['restUseCost']??1) : (int) ($old['restUseCount'] ?? (in_array($old['restRecharge'] ?? '', ['short', 'long'], true) ? 1 : 0)),
+            'restRecharge' => $countsUse ? $plan['restRecharge'] : $oldRestRecharge,
+            'restUseCount' => $localRestUseCount + ($usesRestQuota ? ($plan['restUseCost'] ?? 1) : 0),
             'combatId' => $plan['combatId'] ?? '', 'combatUseLimit' => $plan['combatUseLimit'] ?? 0,
             'combatUseCount' => ($plan['combatId'] ?? '') !== '' && ($plan['combatUseLimit'] ?? 0) > 0 ? ($plan['combatUseCount'] ?? 0) + ($countsUse ? 1 : 0) : 0,
             'restUseLimit' => $plan['restUseLimit'], 'cooldownActive' => $countsUse || $retainCooldown || $failedCooldown > 0,
@@ -644,9 +670,11 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
             (string) ($cast['roll']['mapEvent']['layerId'] ?? $source['layerId'] ?? 'ground'), (string) ($source['id'] ?? ''),
             ($source['hidden'] ?? false) || ($cast['roll']['visibility'] ?? '') === 'gm' ? 'gm' : 'public') : '';
     queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+    $restUseCount = ($plan['restRecharge'] ?? 'none') === 'none' ? 0
+        : array_sum(applicationAbilityRestUsesByScene($activity['actionTimers'] ?? [], (string) $plan['abilityId'], $plan, (string) $plan['sceneId']));
     return [...$cast, 'manaSpent' => $cost, 'hpSpent' => $plan['hpCost'] ?? 0, 'fatigueGained' => $plan['fatigueGained'] ?? 0, 'difficultyPenalty' => $plan['difficultyPenalty'] ?? 0,
         'restRecharge' => $failedCooldown > 0 && !$retainCooldown ? 'none' : ($retainCooldown ? ($old['restRecharge'] ?? 'none') : ($plan['restRecharge'] ?? 'none')),
-        'restUseCount' => $timer['restUseCount'] ?? 0, 'restUseLimit' => $plan['restUseLimit'], 'reusableInTurn' => $timer['reusableInTurn'] ?? false,
+        'restUseCount' => $restUseCount, 'restUseLimit' => $plan['restUseLimit'], 'reusableInTurn' => $timer['reusableInTurn'] ?? false,
         'cooldownRounds' => (int) $plan['cooldownRounds'], 'remainingRounds' => $remaining,
         ...($cueEventId !== '' ? ['completionCue' => $completionCue, 'completionCueEventId' => $cueEventId] : []),
         'reducedFailureEnabled' => ($plan['reducedFailureEnabled'] ?? false) === true, 'reducedFailureApplied' => $failedCooldown > 0];

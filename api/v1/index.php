@@ -3,13 +3,13 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.36';
-const XAR_BACKEND_BUILD = 'client-4-5-2-cinematiques-20261204-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.2';
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.2'];
+const XAR_BACKEND_VERSION = '0.19.37';
+const XAR_BACKEND_BUILD = 'client-4-5-3-chrono-quetes-20261205-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.3';
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.3'];
 const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = null;
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
-const XAR_DATABASE_SCHEMA_VERSION = 29;
+const XAR_DATABASE_SCHEMA_VERSION = 30;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
 const XAR_SESSION_SECONDS = 43200;
 const XAR_SESSION_TOUCH_INTERVAL_SECONDS = 30;
@@ -1138,6 +1138,9 @@ function ensureCurrentSchema(PDO $connection): void
         if ($version < 29) {
             migrateApplicationPresetGridSizes($connection);
         }
+        if ($version < 30) {
+            migrateQuestBook($connection);
+        }
     } finally {
         try {
             $connection->query("SELECT RELEASE_LOCK('xar-regie-schema-v11')");
@@ -2168,6 +2171,7 @@ require_once __DIR__ . '/map-scale-defaults.php';
 require_once __DIR__ . '/ability-assistant.php';
 require_once __DIR__ . '/image-studio.php';
 require_once __DIR__ . '/health-overlays.php';
+require_once __DIR__ . '/quest-book.php';
 
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $headOnly = $method === 'HEAD';
@@ -2416,6 +2420,9 @@ try {
     }
 
     if (handleDiagnosticRoute($connection, $route, $method, $headOnly)) exit;
+    if ($route === '/api/v1/session/quests') {
+        serveQuestBook($connection, $method, $headOnly);
+    }
     handleOnlineRoute($connection, $configuration, $route, $method, $headOnly);
 } catch (Throwable $error) {
     error_log('[xar-regie-api] authentication request failed: ' . get_class($error));

@@ -12,6 +12,7 @@ require_once __DIR__ . '/character-statistics.php';
 
 require_once __DIR__ . '/token-groups.php';
 require_once __DIR__ . '/strategy-break.php';
+require_once __DIR__ . '/chrono.php';
 require_once __DIR__ . '/table-tokens.php';
 require_once __DIR__ . '/token-pathfinding.php';
 require_once __DIR__ . '/complex-abilities.php';
@@ -2715,7 +2716,11 @@ function prepareApplicationDomainUpsert(
             if(!$moved&&!empty($previous['doorPeek']))$payload['doorPeek']=$previous['doorPeek'];else unset($payload['doorPeek']);
         }
     }
-    if ($key === 'table' && $protectAgainstStaleEntityWrite && is_array($payload)) { $payload['strategyBreak'] = normalizeApplicationStrategyBreak($current['payload']['strategyBreak'] ?? null); $payload['tableTokens'] = normalizeApplicationTableTokens($current['payload']['tableTokens'] ?? null); }
+    if ($key === 'table' && $protectAgainstStaleEntityWrite && is_array($payload)) {
+        $payload['strategyBreak'] = normalizeApplicationStrategyBreak($current['payload']['strategyBreak'] ?? null);
+        $payload['tableTokens'] = normalizeApplicationTableTokens($current['payload']['tableTokens'] ?? null);
+        $payload['chrono'] = normalizeApplicationChrono($current['payload']['chrono'] ?? null);
+    }
     if (str_starts_with($key, 'character:') && $protectAgainstStaleEntityWrite && is_array($payload) && is_array($current['payload'] ?? null)) {
         $oldLore = $current['payload']['lore'] ?? '';
         if (array_key_exists('lore', $payload) && $payload['lore'] !== $oldLore) sendError(403, 'Le lore est en lecture seule.', 'readonly_character_lore');
@@ -2784,6 +2789,11 @@ function prepareApplicationDomainDelete(string $key, ?array $current): ?array
     if ($key === 'activity') {
         sendError(403, 'Le journal de validation ne peut pas être supprimé.', 'readonly_activity_domain');
     }
+    if ($key === 'table' && applicationChronoActive(
+        normalizeApplicationChrono($current['payload']['chrono'] ?? null), applicationResourceReceiptClock()
+    )) {
+        sendError(409, 'Arrêtez le Chrono avant de supprimer la table.', 'chrono_active');
+    }
     return ['key' => $key, 'operation' => 'delete', 'current' => $current];
 }
 
@@ -2843,6 +2853,7 @@ function legacyStateToDomains(array $state): array
             'discordCapture' => is_array($state['discordCapture'] ?? null) ? $state['discordCapture'] : [],
             'tacticalSync' => tacticalSyncForDomain($rawTacticalSync),
             'strategyBreak' => normalizeApplicationStrategyBreak($state['strategyBreak'] ?? null),
+            'chrono' => normalizeApplicationChrono($state['chrono'] ?? null),
             'tableTokens' => normalizeApplicationTableTokens($state['tableTokens'] ?? null),
         ],
         'scene-index' => ['order' => []],
@@ -3060,6 +3071,7 @@ function domainsToApplicationState(array $records, int $revision, ?string $updat
         'discordCapture' => is_array($table['discordCapture'] ?? null) ? $table['discordCapture'] : [],
         'tacticalSync' => $tacticalSync,
         'strategyBreak' => normalizeApplicationStrategyBreak($table['strategyBreak'] ?? null),
+        'chrono' => normalizeApplicationChrono($table['chrono'] ?? null),
         'tableTokens' => normalizeApplicationTableTokens($table['tableTokens'] ?? null),
         'actionTimers' => is_array($activity['actionTimers'] ?? null) ? $activity['actionTimers'] : [],
         'actionTimerTombstones' => is_array($activity['actionTimerTombstones'] ?? null) ? $activity['actionTimerTombstones'] : [],
@@ -4040,7 +4052,11 @@ function restoreApplicationDomainHistory(PDO $connection): never
             sendError(404, 'Cette révision historique n’existe plus.', 'domain_history_missing');
         }
         $payload = jsonColumn($record['payload'] ?? null);
-        if ($key === 'table') { $payload['strategyBreak'] = normalizeApplicationStrategyBreak($current['payload']['strategyBreak'] ?? null); $payload['tableTokens'] = normalizeApplicationTableTokens($current['payload']['tableTokens'] ?? null); }
+        if ($key === 'table') {
+            $payload['strategyBreak'] = normalizeApplicationStrategyBreak($current['payload']['strategyBreak'] ?? null);
+            $payload['tableTokens'] = normalizeApplicationTableTokens($current['payload']['tableTokens'] ?? null);
+            $payload['chrono'] = normalizeApplicationChrono($current['payload']['chrono'] ?? null);
+        }
         if ($key === 'activity') {
             $payload = applicationProtectPrivateResourceReceipts($connection, $payload, $current['payload'] ?? []);
             $payload = applicationProtectPrivateDirectAttackReceipts($connection, $payload, $current['payload'] ?? []);
