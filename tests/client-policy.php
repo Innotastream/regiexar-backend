@@ -28,13 +28,13 @@ function checkPolicy(bool $condition, string $message): void
     $GLOBALS['checks'] = ($GLOBALS['checks'] ?? 0) + 1;
 }
 
-$currentVersion = '4.5.3';
+$currentVersion = '4.5.4';
 $minimumVersion = $currentVersion;
 $allowedVersions = [$currentVersion];
 $policy = clientPolicy(['client' => ['enforce' => false, 'minimumVersion' => '1.0.0', 'latestVersion' => '99.0.0']]);
 checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === true, 'La connexion exige la version exacte.');
-checkPolicy($policy['allowedVersions'] === $allowedVersions, 'La version 4.5.3 est seule admise.');
-checkPolicy($policy['minimumVersion'] === $minimumVersion && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.3 comme minimum et dernière version.');
+checkPolicy($policy['allowedVersions'] === $allowedVersions, 'La version 4.5.4 est seule admise.');
+checkPolicy($policy['minimumVersion'] === $minimumVersion && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.4 comme minimum et dernière version.');
 checkPolicy($policy['storeId'] === '9N5N5M67N704', 'Le Store reste inchangé.');
 $manifest = json_decode(file_get_contents(__DIR__ . '/../manifest.json'), true, 512, JSON_THROW_ON_ERROR);
 checkPolicy($manifest['allowedApplicationVersions'] === $policy['allowedVersions'], 'Le manifeste et la politique concordent.');
@@ -57,7 +57,7 @@ foreach (['gm', 'player'] as $mode) {
         checkPolicy(true, "$mode $version atteint la vérification des identifiants.");
     }
     foreach (['4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0', '4.5.1', '4.5.2',
-        '4.5.0-beta', '4.5.1-beta', '4.5.2-beta', '4.5.3-beta', '4.5.4'] as $version) {
+        '4.5.0-beta', '4.5.1-beta', '4.5.2-beta', '4.5.3', '4.5.3-beta', '4.5.4-beta', '4.5.5'] as $version) {
         $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
         try { requireSupportedClient([]); throw new RuntimeException("Version admise à tort : $version"); }
         catch (PolicyResponse $response) { checkPolicy($response->status === 426, "$mode $version doit être refusé."); }

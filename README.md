@@ -1,3 +1,9 @@
+## Backend 0.19.38 pour le client 4.5.4 — 6 décembre 2026
+
+Le build `client-4-5-4-livre-illustre-20261206-1` protège les illustrations par les droits du Livre de Quête. Le MJ organise les chapitres et attribue les quêtes personnelles. Le joueur du personnage concerné peut partager sa quête ou retirer l’accès.
+
+La connexion exige le client **4.5.4**. Le schéma reste en version **31**.
+
 ## Candidat backend 0.19.37 pour le client 4.5.3 — 5 décembre 2026
 
 Le build `client-4-5-3-chrono-quetes-20261205-1` synchronise le Chrono entre les vues MJ, Joueur et Stream. Le MJ fixe sa durée et peut l’annuler. Il expire à l’échéance et reste indépendant du Point Strat.

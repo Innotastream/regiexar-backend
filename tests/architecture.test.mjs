@@ -106,8 +106,8 @@ test("aucune source PHP ne redéclare une fonction de premier niveau", async () 
 
 test("le backend partage la file Codex, porte les nouveaux schémas et conserve le domaine chance", async () => {
   const [index, domains, manifest] = await Promise.all([read("api/v1/index.php"), read("api/v1/domains.php"), read("manifest.json")]);
-  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.37'/);
-  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-3-chrono-quetes-20261205-1'/);
+  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.38'/);
+  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-4-livre-illustre-20261206-1'/);
   assert.match(index, /'build' => XAR_BACKEND_BUILD/);
   assert.match(index, /revisioned_domains_and_media_retention/);
   assert.match(index, /private_codex_image_studio/);
@@ -144,8 +144,8 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /readonly_luck_domain/);
   assert.match(domains, /\['table', 'roster', 'luck', 'items', 'devices', 'activity', 'audio'\]/);
   assert.match(domains, /if \(!\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
-  assert.equal(JSON.parse(manifest).backendVersion, "0.19.37");
-  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.3");
+  assert.equal(JSON.parse(manifest).backendVersion, "0.19.38");
+  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.4");
   assert.equal(JSON.parse(manifest).databaseSchemaVersion, 31);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
@@ -389,14 +389,14 @@ test("la commande ciblée déplace les tokens MJ et Joueur sans élargir les dro
   assert.match(domains, /\$allowed !== true/);
 });
 
-test("la santé reste publique et la politique Store admet uniquement 4.5.3", async () => {
+test("la santé reste publique et la politique Store admet uniquement 4.5.4", async () => {
   const [index, readme, manifestSource, workflow] = await Promise.all([
     read("api/v1/index.php"), read("README.md"), read("manifest.json"), read(".github/workflows/backend-check.yml")
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.announcedApplicationVersion, "4.5.3");
-  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.3"]);
-  assert.equal(manifest.minimumApplicationVersion, "4.5.3");
+  assert.equal(manifest.announcedApplicationVersion, "4.5.4");
+  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.4"]);
+  assert.equal(manifest.minimumApplicationVersion, "4.5.4");
   const policy = index.slice(index.indexOf("function clientPolicy"), index.indexOf("function requireSupportedClient"));
   const enforcement = index.slice(index.indexOf("function requireSupportedClient"), index.indexOf("function databaseConnection"));
   assert.match(policy, /'enforce' => true/);

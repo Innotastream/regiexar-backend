@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "backendVersion": "0.19.37",
-  "announcedApplicationVersion": "4.5.3",
+  "backendVersion": "0.19.38",
+  "announcedApplicationVersion": "4.5.4",
   "allowedApplicationVersions": [
-    "4.5.3"
+    "4.5.4"
   ],
   "apiVersion": "v1",
   "publicOrigin": "https://regie-xar-tsaroth.fr",
@@ -11,7 +11,7 @@
   "privateConfigDirectory": "regie-private",
   "applicationIntegration": "revisioned-domains",
   "databaseSchemaVersion": 31,
-  "minimumApplicationVersion": "4.5.3",
+  "minimumApplicationVersion": "4.5.4",
   "imageStudioMinimumApplicationVersion": "2.1.0",
   "abilityAssistantMinimumApplicationVersion": "3.3.5"
 }
