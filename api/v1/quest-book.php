@@ -6,6 +6,7 @@ const XAR_QUEST_IMAGE_MAXIMUM_BYTES = 5 * 1024 * 1024;
 const XAR_QUEST_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const XAR_QUEST_MAXIMUM_IMAGES_PER_PASSAGE = 8;
 const XAR_QUEST_MAXIMUM_IMAGES = 40;
+const XAR_QUEST_CATEGORY_ORDER = ['main' => 0, 'secondary' => 1, 'personal' => 2];
 
 final class QuestBookError extends RuntimeException
 {
@@ -129,12 +130,34 @@ function questBookAllowedCharacters(array $characters, array $identity): array
     return array_filter($characters, static fn(array $character): bool => $character['ownerId'] === $identity['id']);
 }
 
+function questBookCategory(array $quest): string
+{
+    $category = $quest['category'] ?? 'secondary';
+    return is_string($category) && isset(XAR_QUEST_CATEGORY_ORDER[$category]) ? $category : 'secondary';
+}
+
+function questBookRank(array $quest): int
+{
+    $rank = $quest['sortOrder'] ?? null;
+    return is_int($rank) && $rank >= 0 ? $rank : PHP_INT_MAX;
+}
+
+function questBookOrderedEntries(array $entries): array
+{
+    // Equal ranks keep the original sequence order for books and entries without a custom position.
+    usort($entries, static function (array $left, array $right): int {
+        return (XAR_QUEST_CATEGORY_ORDER[questBookCategory($left)] <=> XAR_QUEST_CATEGORY_ORDER[questBookCategory($right)])
+            ?: (questBookRank($left) <=> questBookRank($right));
+    });
+    return $entries;
+}
+
 function questBookProjection(array $entries, array $characters, array $identity): array
 {
     $canManage = onlineIdentityIsGm($identity);
     $allowed = questBookAllowedCharacters($characters, $identity);
     $quests = [];
-    foreach ($entries as $quest) {
+    foreach (questBookOrderedEntries($entries) as $quest) {
         if (!questBookCanRead($quest, $allowed, $canManage)) continue;
         $notes = [];
         foreach ($quest['notes'] as $note) {
@@ -151,7 +174,9 @@ function questBookProjection(array $entries, array $characters, array $identity)
             }, $block['images'] ?? []);
             return [...$block, 'images' => $images];
         }, $quest['blocks']);
-        $quests[] = [...$quest, 'sharedWithAll' => $quest['audience'] === [], 'audience' => $audience,
+        unset($quest['sortOrder'], $quest['tone']);
+        $quests[] = [...$quest, 'category' => questBookCategory($quest),
+            'sharedWithAll' => $quest['audience'] === [], 'audience' => $audience,
             'blocks' => $blocks, 'notes' => $notes];
     }
     return ['ok' => true, 'canManage' => $canManage, 'quests' => $quests,
@@ -198,11 +223,15 @@ function questBookSaveQuest(?array $current, array $data, array $characters, int
         $passages[$id] = ['id' => $id, 'heading' => questBookText($block['heading'] ?? '', 120),
             'text' => questBookText($block['text'] ?? null, 4000, $images === []), 'images' => $images];
     }
+    $previousCategory = questBookCategory($current ?? []);
+    $category = array_key_exists('category', $data)
+        ? questBookChoice($data['category'], array_keys(XAR_QUEST_CATEGORY_ORDER)) : $previousCategory;
     return [
         'id' => $current['id'] ?? 'quest-' . bin2hex(random_bytes(16)), 'revision' => $expected + 1,
         'title' => questBookText($data['title'] ?? null, 100, true), 'place' => questBookText($data['place'] ?? '', 70),
         'status' => questBookChoice($data['status'] ?? null, ['active', 'paused', 'done']),
-        'tone' => questBookChoice($data['tone'] ?? null, ['wine', 'moss', 'ink']),
+        'category' => $category,
+        ...($category === $previousCategory && isset($current['sortOrder']) ? ['sortOrder' => $current['sortOrder']] : []),
         'audience' => array_values(array_unique($audience)), 'blocks' => array_values($passages),
         'progress' => $current['progress'] ?? [], 'notes' => $current['notes'] ?? [],
     ];
@@ -351,10 +380,34 @@ function questBookCurrentEntry(PDO $connection, string $id): ?array
     return is_string($payload) ? json_decode($payload, true, 32, JSON_THROW_ON_ERROR) : null;
 }
 
+function questBookMove(PDO $connection, array $quest, array $move, int $expected): void
+{
+    questBookExpectedRevision($quest['revision'], $expected);
+    $category = questBookCategory($quest);
+    $categoryEntries = array_values(array_filter(questBookOrderedEntries(questBookReadEntries($connection)),
+        static fn(array $entry): bool => questBookCategory($entry) === $category));
+    $ids = array_column($categoryEntries, 'id');
+    $from = array_search($quest['id'], $ids, true);
+    $to = array_search($move['targetId'], $ids, true);
+    if ($from === false || $to === false || abs($from - $to) !== 1) {
+        throw new QuestBookError(409, 'quest_book_conflict', 'L’ordre des quêtes a changé. Recharge le sommaire.');
+    }
+    questBookExpectedRevision($categoryEntries[$to]['revision'], $move['targetRevision']);
+    [$categoryEntries[$from], $categoryEntries[$to]] = [$categoryEntries[$to], $categoryEntries[$from]];
+
+    $write = $connection->prepare('UPDATE quest_book_entries SET payload = ? WHERE quest_id = ?');
+    foreach ($categoryEntries as $rank => $entry) {
+        if ($rank === $from || $rank === $to) $entry['revision']++;
+        elseif (($entry['sortOrder'] ?? null) === $rank) continue;
+        $entry['sortOrder'] = $rank;
+        $write->execute([json_encode($entry, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $entry['id']]);
+    }
+}
+
 function questBookCommand(PDO $connection, array $identity, array $command): array
 {
     $canManage = onlineIdentityIsGm($identity);
-    $action = questBookChoice($command['action'] ?? null, ['save-quest', 'save-progress', 'save-note', 'save-image', 'remove-image']);
+    $action = questBookChoice($command['action'] ?? null, ['save-quest', 'save-progress', 'save-note', 'save-image', 'remove-image', 'move-quest']);
     if ($action !== 'save-note' && !$canManage) {
         throw new QuestBookError(403, 'quest_book_mj_only', 'La gestion des quêtes est réservée au MJ.');
     }
@@ -366,10 +419,15 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
     $data = match ($action) {
         'save-image' => ['blockId' => questBookReference($command['blockId'] ?? null), 'image' => $command['image'] ?? null],
         'remove-image' => ['blockId' => questBookReference($command['blockId'] ?? null), 'imageId' => questBookReference($command['imageId'] ?? null)],
+        'move-quest' => $command['move'] ?? null,
         default => $command[substr($action, strlen('save-'))] ?? null,
     };
     if (!is_array($data)) questBookInvalid();
     if ($action === 'save-image' && !is_array($data['image'])) questBookInvalid();
+    if ($action === 'move-quest') {
+        questBookReference($data['targetId'] ?? null);
+        if (!is_int($data['targetRevision'] ?? null) || $data['targetRevision'] < 0) questBookInvalid();
+    }
     $signature = hash('sha256', json_encode(canonicalApplicationDomainValue([$canManage, $action, $questId, $expected, $data]), JSON_THROW_ON_ERROR));
 
     $connection->beginTransaction();
@@ -393,22 +451,26 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
         } else {
             if ($questId !== '' && !$canRead) questBookMissing();
             $noteId = null;
-            if ($action === 'save-note') {
-                [$next, $noteId] = questBookSaveNote($current, $data, $identity, $allowed, $expected);
-            } elseif ($action === 'save-progress') {
-                $next = questBookSaveProgress($current, $data, $expected);
-            } elseif ($action === 'save-image' || $action === 'remove-image') {
-                $next = questBookChangeImage($connection, $current, $command, $identity, $expected);
+            if ($action === 'move-quest') {
+                questBookMove($connection, $current, $data, $expected);
             } else {
-                $next = questBookSaveQuest($current, $data, $allowed, $expected);
+                if ($action === 'save-note') {
+                    [$next, $noteId] = questBookSaveNote($current, $data, $identity, $allowed, $expected);
+                } elseif ($action === 'save-progress') {
+                    $next = questBookSaveProgress($current, $data, $expected);
+                } elseif ($action === 'save-image' || $action === 'remove-image') {
+                    $next = questBookChangeImage($connection, $current, $command, $identity, $expected);
+                } else {
+                    $next = questBookSaveQuest($current, $data, $allowed, $expected);
+                }
+                $questId = $next['id'];
+                $payload = json_encode($next, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $write = $current === null
+                    ? $connection->prepare('INSERT INTO quest_book_entries (payload, quest_id) VALUES (?, ?)')
+                    : $connection->prepare('UPDATE quest_book_entries SET payload = ? WHERE quest_id = ?');
+                $write->execute([$payload, $questId]);
+                questBookSyncMediaReferences($connection, $current, $next);
             }
-            $questId = $next['id'];
-            $payload = json_encode($next, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-            $write = $current === null
-                ? $connection->prepare('INSERT INTO quest_book_entries (payload, quest_id) VALUES (?, ?)')
-                : $connection->prepare('UPDATE quest_book_entries SET payload = ? WHERE quest_id = ?');
-            $write->execute([$payload, $questId]);
-            questBookSyncMediaReferences($connection, $current, $next);
             $saveReceipt = $connection->prepare(
                 'INSERT INTO quest_book_receipts (account_id, request_id, signature, quest_id, note_id) VALUES (?, ?, ?, ?, ?)'
             );

@@ -49,6 +49,12 @@ function questTestEntry(array $projection, string $id): ?array
     return array_column($projection['quests'], null, 'id')[$id] ?? null;
 }
 
+function questTestMove(string $id, int $revision, string $target, int $targetRevision): array
+{
+    return ['action' => 'move-quest', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $id,
+        'expectedRevision' => $revision, 'move' => ['targetId' => $target, 'targetRevision' => $targetRevision]];
+}
+
 function privateConfigPath(): string
 {
     return (string) getenv('XAR_TEST_QUEST_MEDIA_ROOT') . DIRECTORY_SEPARATOR . 'test-config.php';
@@ -309,6 +315,68 @@ try {
     questBookCommand($db, $gm, questTestWrite('save-quest', [...$base, 'blocks' => [$base['blocks'][0]]], $id, questTestEntry($withImageAgain, $id)['revision']));
     questTestImageMissing($db, $p1, $id, $newImageId, 'Deleting a passage removes its image even if the quest remains accessible');
     questTestCheck(mediaDomainReferenceCount($db, $mediaId, questImage: true) === 0, 'Removing a whole passage unpins its image');
+
+    $openQuest = [...$base, 'audience' => []];
+    $oldEntry = questBookSaveQuest(null, $openQuest, [], 0);
+    $oldEntry['tone'] = 'moss';
+    unset($oldEntry['category']);
+    $db->prepare('INSERT INTO quest_book_entries (quest_id, payload) VALUES (?, ?)')
+        ->execute([$oldEntry['id'], json_encode($oldEntry, JSON_THROW_ON_ERROR)]);
+    $oldReading = questTestEntry(questBookView($db, $p1), $oldEntry['id']);
+    questTestCheck($oldReading['category'] === 'secondary' && !array_key_exists('tone', $oldReading),
+        'A pre-category entry is secondary, keeps its audience and no longer exposes its old colour');
+    questTestRefuses($db, $gm, questTestWrite('save-quest', [...$openQuest, 'category' => 'cosmetic']), 422,
+        'An unknown category cannot be saved');
+    $makeQuest = static fn(string $title, string $category, array $audience = []) => questBookCommand($db, $gm,
+        questTestWrite('save-quest', [...$openQuest, 'title' => $title, 'category' => $category, 'audience' => $audience]))['questId'];
+    $mainOld = $makeQuest('Avant le quai', 'main');
+    $side = $makeQuest('Le grimoire du puits', 'secondary');
+    $mainMiddle = $makeQuest('La vigie', 'main');
+    $personal = $makeQuest('Le passé d’Alpha', 'personal', ['alpha']);
+    $mainRecent = $makeQuest('La Passe', 'main');
+    $mainIds = static fn(array $projection): array => array_column(array_filter($projection['quests'],
+        static fn(array $entry): bool => $entry['category'] === 'main'), 'id');
+    $gmReading = questBookView($db, $gm);
+    $order = array_values(array_unique(array_column($gmReading['quests'], 'category')));
+    questTestCheck($order === ['main', 'secondary', 'personal'] && $mainIds($gmReading) === [$mainRecent, $mainMiddle, $mainOld]
+        && questTestEntry(questBookView($db, $p2), $personal) === null,
+        'Category priority precedes insertion order and never grants another player access to a personal quest');
+
+    $move = questTestMove($mainMiddle, 1, $mainRecent, 1);
+    questTestRefuses($db, $gmPlayer, $move, 403, 'A permanent GM in Player mode cannot reorder quests');
+    questTestRefuses($db, $p1, $move, 403, 'Players cannot reorder quests they can read');
+    questTestRefuses($db, $gm, questTestMove($mainMiddle, 1, $side, 1), 409, 'Movement across categories is refused');
+    questTestRefuses($db, $gm, questTestMove($mainRecent, 1, $mainOld, 1), 409, 'A stale or nonadjacent target cannot skip an intervening quest');
+    questTestRefuses($db, $gm, [...$move, 'move' => [...$move['move'], 'targetRevision' => '1']], 422,
+        'A malformed target revision is refused');
+    $moved = questBookCommand($db, $gm, $move);
+    $replayedMove = questBookCommand($db, $gm, $move);
+    $viewAfterMove = questBookView($db, $p1);
+    questTestCheck($mainIds($moved) === [$mainMiddle, $mainRecent, $mainOld]
+        && $mainIds($replayedMove) === $mainIds($moved) && $mainIds($viewAfterMove) === $mainIds($moved)
+        && questTestEntry($moved, $mainMiddle)['revision'] === 2 && questTestEntry($moved, $mainRecent)['revision'] === 2
+        && questTestEntry($moved, $mainOld)['revision'] === 1 && !str_contains(json_encode($viewAfterMove), 'sortOrder'),
+        'A movement is persistent and replay-safe, visible to readers without exposing rank or changing other revisions');
+    questTestRefuses($db, $gm, questTestMove($mainMiddle, 2, $mainRecent, 1), 409,
+        'A fresh source and stale target revision cannot overwrite a concurrent change');
+    $moveRace = questTestRace($db, $schema, $gm,
+        [questTestMove($mainMiddle, 2, $mainRecent, 2), questTestMove($mainRecent, 2, $mainMiddle, 2)]);
+    $moveCodes = array_column($moveRace, 'status');
+    sort($moveCodes);
+    questTestCheck($moveCodes === [200, 409] && $mainIds(questBookView($db, $gm)) === [$mainRecent, $mainMiddle, $mainOld],
+        'Concurrent exchanges of the same pair commit exactly once');
+    $newMain = $makeQuest('Après la vigie', 'main');
+    $renamed = questBookCommand($db, $gm, questTestWrite('save-quest', [...$openQuest, 'title' => 'La vigie retrouvée'], $mainMiddle, 3));
+    questTestCheck($mainIds($renamed) === [$mainRecent, $mainMiddle, $mainOld, $newMain]
+        && questTestEntry($renamed, $mainMiddle)['title'] === 'La vigie retrouvée',
+        'A new quest enters after an explicit order, and a title edit keeps category and placement');
+    $recategorized = questBookCommand($db, $gm, questTestWrite('save-quest',
+        [...$openQuest, 'category' => 'secondary', 'title' => 'La vigie retrouvée'], $mainMiddle, 4));
+    questTestCheck($mainIds($recategorized) === [$mainRecent, $mainOld, $newMain]
+        && questTestEntry($recategorized, $mainMiddle)['category'] === 'secondary'
+        && !array_key_exists('sortOrder', questBookCurrentEntry($db, $mainMiddle)),
+        'Only the moved quest loses its former rank after an explicit category change');
+
     questTestCheck($legacy === $db->query('SELECT * FROM application_state')->fetchAll()
         && $domains === $db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),
         'Migration and all quest operations keep legacy state and projected domain records byte-identical');
