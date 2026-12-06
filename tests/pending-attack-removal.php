@@ -422,7 +422,7 @@ specialCheck($deviceResolved->status === 200
 
 $db = pendingRemovalAreaFixture();
 $character = $db->payload($sourceKey);
-$character['weaponAttacks'][0] = [...$character['weaponAttacks'][0], 'targetCount'=>2, 'reach'=>'range', 'rangeCells'=>10];
+$character['weaponAttacks'][0] = [...$character['weaponAttacks'][0], 'targetCount'=>2, 'reach'=>'ranged', 'rangeCells'=>10];
 $db->put($sourceKey, $character);
 $weapon = runCommand($db, 'token.attack', ['sceneId'=>'scene-one','sourceTokenId'=>'token-player',
     'targetTokenId'=>'token-monster','targetTokenIds'=>['token-monster','token-monster-two'],'attackKind'=>'weapon',
