@@ -55,6 +55,12 @@ function questTestMove(string $id, int $revision, string $target, int $targetRev
         'expectedRevision' => $revision, 'move' => ['targetId' => $target, 'targetRevision' => $targetRevision]];
 }
 
+function questTestShare(string $id, int $revision, bool $everyone, array $audience): array
+{
+    return ['action' => 'share-quest', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $id,
+        'expectedRevision' => $revision, 'share' => ['everyone' => $everyone, 'audience' => $audience]];
+}
+
 function privateConfigPath(): string
 {
     return (string) getenv('XAR_TEST_QUEST_MEDIA_ROOT') . DIRECTORY_SEPARATOR . 'test-config.php';
@@ -133,7 +139,7 @@ try {
     $db->exec('CREATE TABLE application_state (singleton_id INT PRIMARY KEY, schema_version INT, revision INT, payload JSON) ENGINE=InnoDB');
     $db->exec("INSERT INTO application_state VALUES (1, 19, 7, '{\"fixture\":true}')");
     $insert = $db->prepare('INSERT INTO application_domains VALUES (?, 1, 9, ?, CURRENT_TIMESTAMP(3))');
-    foreach (['alpha' => 'p1', 'beta' => 'p2', 'gamma' => 'p3', 'puppet' => 'g1'] as $name => $owner) {
+    foreach (['alpha' => 'p1', 'beta' => 'p2', 'gamma' => 'p3', 'npc' => '', 'puppet' => 'g1'] as $name => $owner) {
         $insert->execute(['character:' . $name,
             json_encode(['id' => $name, 'name' => ucfirst($name), 'ownerPlayerId' => $owner, 'secretNotes' => 'UNRELATED-PRIVATE-FIELD'], JSON_THROW_ON_ERROR)]);
     }
@@ -168,7 +174,7 @@ try {
     $id = $createResult['questId'];
     $retriedCreate = questBookCommand($db, $gm, $create);
     questTestCheck($retriedCreate['questId'] === $id && count($retriedCreate['quests']) === 1
-        && $retriedCreate['quests'][0]['revision'] === 1 && count($retriedCreate['characters']) === 4,
+        && $retriedCreate['quests'][0]['revision'] === 1 && count($retriedCreate['characters']) === 5,
         'Retries have one result and the GM can select the complete roster');
     questTestRefuses($db, $gm, [...$create, 'quest' => [...$base, 'title' => 'Different request']], 409,
         'The same receipt cannot acknowledge different work');
@@ -376,6 +382,83 @@ try {
         && questTestEntry($recategorized, $mainMiddle)['category'] === 'secondary'
         && !array_key_exists('sortOrder', questBookCurrentEntry($db, $mainMiddle)),
         'Only the moved quest loses its former rank after an explicit category change');
+
+    $associated = [...$openQuest, 'category' => 'personal', 'personalCharacterId' => 'alpha', 'audience' => ['beta']];
+    questTestRefuses($db, $gm, questTestWrite('save-quest', [...$associated, 'personalCharacterId' => 'npc']), 422,
+        'An unassigned character cannot become the owner of a personal quest');
+    questTestRefuses($db, $gm, questTestWrite('save-quest', [...$associated, 'personalCharacterId' => null]), 422,
+        'An explicitly invalid association does not silently clear the character');
+    $linked = questBookCommand($db, $gm, questTestWrite('save-quest', $associated));
+    $linkedId = $linked['questId'];
+    $ownerView = questBookView($db, $p1);
+    $ownerQuest = questTestEntry($ownerView, $linkedId);
+    $guestView = questBookView($db, $p2);
+    $guestQuest = questTestEntry($guestView, $linkedId);
+    questTestCheck($ownerQuest['personalCharacter'] === ['id' => 'alpha', 'name' => 'Alpha']
+        && $ownerQuest['canShare'] && $ownerQuest['audience'] === ['beta', 'alpha']
+        && !array_key_exists('personalCharacterId', $ownerQuest)
+        && !$guestQuest['canShare'] && $guestQuest['audience'] === ['beta'] && $guestView['shareCharacters'] === []
+        && array_column($ownerView['shareCharacters'], 'id') === ['alpha', 'beta', 'gamma', 'puppet']
+        && $linked['shareCharacters'] === $ownerView['shareCharacters'],
+        'The associated player is always a reader and only the owner and GM receive the assigned sharing roster');
+    questTestRefuses($db, $p2, questTestShare($linkedId, 1, true, []), 403, 'An invited reader cannot change personal quest sharing');
+    questTestRefuses($db, $p3, questTestShare($linkedId, 1, true, []), 404, 'An uninvited player cannot discover or share the quest');
+    questTestRefuses($db, $gm, questTestShare($linkedId, 1, true, []), 403, 'The GM edits sharing through quest management');
+    questTestRefuses($db, $p1, questTestShare($personal, 1, true, []), 403, 'A legacy personal quest does not infer a sharer from its audience');
+    questTestRefuses($db, $p1, questTestShare($mainOld, 1, true, []), 403, 'An ordinary quest grants no sharing right');
+    questTestRefuses($db, $p1, questTestShare($linkedId, 1, false, ['npc']), 422, 'Owner cannot invite an unassigned character');
+    questTestRefuses($db, $p1, questTestShare($linkedId, 1, true, ['beta']), 422, 'An explicit audience cannot conflict with table-wide sharing');
+
+    $linkedWithImage = questBookCommand($db, $gm, [...$attach, 'questId' => $linkedId, 'expectedRevision' => 1,
+        'requestId' => bin2hex(random_bytes(16))]);
+    $linkedImageId = questTestEntry($linkedWithImage, $linkedId)['blocks'][1]['images'][0]['id'];
+    questTestCheck(file_get_contents(questBookReadImage($db, $p2, $linkedId, $linkedImageId)['path']) === $png,
+        'The initial invited reader can read the chapter image');
+    $share = questTestShare($linkedId, 2, false, ['gamma']);
+    $share['share'] += ['title' => 'Fake title', 'personalCharacterId' => 'beta'];
+    $shared = questBookCommand($db, $p1, $share);
+    $sharedQuest = questTestEntry($shared, $linkedId);
+    questTestCheck(questBookCommand($db, $p1, $share) === $shared
+        && $sharedQuest['revision'] === 3 && $sharedQuest['title'] === $ownerQuest['title']
+        && $sharedQuest['personalCharacter'] === $ownerQuest['personalCharacter']
+        && $sharedQuest['audience'] === ['alpha', 'gamma'] && questTestEntry(questBookView($db, $p2), $linkedId) === null
+        && file_get_contents(questBookReadImage($db, $p3, $linkedId, $linkedImageId)['path']) === $png,
+        'The player can share only access, with idempotent application and image grants');
+    questTestRefuses($db, $p1, [...$share, 'share' => ['everyone' => true, 'audience' => []]], 409,
+        'An accepted sharing receipt cannot be reused for a different audience');
+    questTestImageMissing($db, $p2, $linkedId, $linkedImageId, 'Revoking a reader also closes a previously known chapter image');
+    $shareRace = questTestRace($db, $schema, $p1,
+        [questTestShare($linkedId, 3, true, []), questTestShare($linkedId, 3, false, ['beta'])]);
+    $shareStatuses = array_column($shareRace, 'status');
+    sort($shareStatuses);
+    questTestCheck($shareStatuses === [200, 409] && questTestEntry(questBookView($db, $p1), $linkedId)['revision'] === 4,
+        'Only one concurrent sharing change can use the same quest revision');
+    $ownerOnly = questBookCommand($db, $p1, questTestShare($linkedId, 4, false, []));
+    questTestCheck(questTestEntry($ownerOnly, $linkedId)['audience'] === ['alpha']
+        && questTestEntry(questBookView($db, $p3), $linkedId) === null,
+        'An empty restricted audience means the owner alone');
+    $everyone = questBookCommand($db, $p1, questTestShare($linkedId, 5, true, []));
+    questTestCheck(questTestEntry($everyone, $linkedId)['sharedWithAll']
+        && questTestEntry(questBookView($db, $p3), $linkedId) !== null,
+        'The owner can explicitly share with the whole table');
+
+    $updateOwner = $db->prepare('UPDATE application_domains SET payload = ? WHERE domain_key = ?');
+    $originalCharacter = array_column($domains, 'payload', 'domain_key')['character:alpha'];
+    $character = json_decode($originalCharacter, true, 32, JSON_THROW_ON_ERROR);
+    $updateOwner->execute([json_encode([...$character, 'ownerPlayerId' => 'p2'], JSON_THROW_ON_ERROR), 'character:alpha']);
+    questTestRefuses($db, $p1, $share, 403, 'An old receipt cannot restore sharing authority after live character ownership changes');
+    questTestCheck(questTestEntry(questBookView($db, $p2), $linkedId)['canShare'], 'The new character owner immediately gains sharing authority');
+    $updateOwner->execute([$originalCharacter, 'character:alpha']);
+
+    $personalEdit = [...$openQuest, 'category' => 'personal', 'title' => 'Un autre titre', 'audience' => ['gamma']];
+    $retitled = questBookCommand($db, $gm, questTestWrite('save-quest', $personalEdit, $linkedId, 6));
+    questTestCheck(questTestEntry($retitled, $linkedId)['personalCharacter'] === $ownerQuest['personalCharacter']
+        && questTestEntry(questBookView($db, $p1), $linkedId)['canShare'],
+        'Omitting the association preserves it when the GM edits the quest');
+    $changedCategory = questBookCommand($db, $gm, questTestWrite('save-quest', [...$personalEdit, 'category' => 'main'], $linkedId, 7));
+    questTestCheck(questTestEntry($changedCategory, $linkedId)['personalCharacter'] === null
+        && questTestEntry(questBookView($db, $p1), $linkedId) === null,
+        'Changing the category clears the personal association and its implicit access');
 
     questTestCheck($legacy === $db->query('SELECT * FROM application_state')->fetchAll()
         && $domains === $db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),
