@@ -664,7 +664,18 @@ function onlineItemCommand(PDO $connection, array &$records, array &$pending, ar
     }
     try {
         ensureDeviceItems($state,static fn($prefix)=>$prefix.'-'.randomToken(16));
-        $itemVisible=$isGm?static fn()=>true:onlineMapMovementVisibility($connection,$records,$state['map'],$identity['id'],$sceneId);
+        if ($command === 'item.transfer' && !$isGm) {
+            [$viewerMap, $occlusion, $origins] = onlineMapViewerSight($connection, $records, $state['map'], $identity['id'], $sceneId);
+            $fogCovers = applicationMaskPointTester(applicationActiveMapFogState($viewerMap));
+            $vision = applicationComputeVisionMask($occlusion, $origins, $viewerMap['gridSize'] ?? 50);
+            $visionCovers = applicationMaskPointTester([...$vision, 'version' => XAR_FOG_MASK_VERSION]);
+            // Read the same cell as player projection, including points exactly between two raster cells.
+            $itemVisible = static fn (float $x, float $y): bool => $x >= 0 && $x <= 100 && $y >= 0 && $y <= 100
+                && !$fogCovers($x, $y) && !$visionCovers($x, $y);
+        } else {
+            $itemVisible = $isGm ? static fn (): bool => true
+                : onlineMapMovementVisibility($connection, $records, $state['map'], $identity['id'], $sceneId);
+        }
         $applied = applyDynamicItemCommand($state, ['id' => $identity['id'], 'role' => $isGm ? 'gm' : 'player'], $command, $args, ['id'=>static fn($prefix)=>$prefix.'-'.randomToken(16),'visible'=>static fn($point)=>$isGm||$itemVisible($point['x'],$point['y']),'direct'=>'onlineDeviceDirect','rollRecord'=>static fn($rolled,$label,$name)=>onlineRollEntry($identity,$rolled,$label,$name),'rollFormula'=>static fn($formula,$label,$name)=>onlineRollEntry($identity,onlineRollFormula($formula),$label,$name),'rollDie'=>static function($sides,$label,$name)use($identity){$n=random_int(1,$sides);return onlineRollEntry($identity,['formula'=>'1d'.$sides,'total'=>$n,'breakdown'=>(string)$n],$label,$name);}]);
         if(function_exists('assertPhysicalDeviceItemAction'))assertPhysicalDeviceItemAction($state,['id'=>$identity['id'],'role'=>$isGm?'gm':'player'],$command,$args,['direct'=>'onlineDeviceDirect']);
         $state=$applied['activeState']??$state;

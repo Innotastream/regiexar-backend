@@ -88,6 +88,25 @@ $before=$db->domains;
 $blocked=runCommand($db,'item.transfer',$transferArgs);
 itemReadCheck($blocked->status===409&&($blocked->body['code']??'')==='item_command_refused'&&$db->domains===$before,
     'A nearby recipient lost to fog after opening the gift dialog leaves the private letter and its revision unchanged');
+
+$edgeFog = str_repeat("\0", 512);
+for ($row = 0; $row < 64; $row++) applicationSetMaskBit($edgeFog, $row * 64 + 31, true);
+$edgeMap = [...$map, 'fog' => ['version' => 1, 'enabled' => true, 'width' => 64, 'height' => 64,
+    'mask' => rtrim(strtr(base64_encode($edgeFog), '+/', '-_'), '=')]];
+foreach ([[49.99, 409], [50.0, 200], [50.01, 200]] as [$x, $expectedStatus]) {
+    $edge = new MemoryConnection([]);
+    $edge->domains = $db->domains;
+    $edge->revision = $db->revision;
+    $edge->put('map:scene-one', $edgeMap);
+    $edge->put('token:scene-one:token-recipient', [...$recipientToken, 'x' => $x]);
+    $records = [];
+    $view = publicPlayerState(onlineDeviceState($edge, $records, []), ['id' => 'account-player'], []);
+    $visible = array_column($view['map']['tokens'], null, 'id')['token-recipient'] ?? null;
+    $result = runCommand($edge, 'item.transfer', $transferArgs);
+    itemReadCheck(($visible !== null && empty($visible['dimSilhouette'])) === ($expectedStatus === 200)
+        && $result->status === $expectedStatus,
+        'Gift activity follows the same raster edge as the player projection at x=' . $x . ': ' . $result->status);
+}
 $db->put('map:scene-one',$map);
 $transfer=runCommand($db,'item.transfer',$transferArgs);
 itemReadCheck($transfer->status===200,'The readable item can be transferred to another player: '.json_encode($transfer->body));
