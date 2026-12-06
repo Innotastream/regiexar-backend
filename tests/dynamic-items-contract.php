@@ -22,12 +22,20 @@ foreach([0,4.999,5] as $cells){
     $near=$rangeState;$near['map']['tokens'][1]['x']=50+$cells*5;
     itemCheck(applyDynamicItemCommand($near,$owner,'item.transfer',$args)['result']['item']['location']['characterId']==='hero-b','Player gift accepts up to five cells');
 }
-foreach(['far','floor','absent','hidden','invalid','paused','scene','wrong-token'] as $reason){
+$behindFog = $rangeState;
+$behindFog['map']['tokens'][1]['x'] = 60;
+$selected = [...$args, 'tokenId' => 'token-a', 'targetTokenId' => 'token-b'];
+$visibility = ['visible' => static fn(array $token): bool => $token['x'] < 60];
+itemRefused(fn() => applyDynamicItemCommand($behindFog, $owner, 'item.transfer', $selected, $visibility), 409);
+itemCheck(applyDynamicItemCommand($behindFog, ['id' => 'gm', 'role' => 'gm'], 'item.transfer', $selected, $visibility)['result']['item']['location']['characterId'] === 'hero-b',
+    'The GM can still give a letter to a recipient behind fog');
+foreach(['far','floor','absent','hidden','silhouette','invalid','paused','scene','wrong-token'] as $reason){
     $bad=$rangeState;$badArgs=$args;
     if($reason==='far'){$bad['map']['tokens'][1]['x']=75.001;$bad['map']['tokens'][1]['size']=1000;}
     if($reason==='floor')$bad['map']['tokens'][1]['layerId']='upper';
     if($reason==='absent')array_pop($bad['map']['tokens']);
     if($reason==='hidden')$bad['map']['tokens'][1]['hidden']=true;
+    if($reason==='silhouette')$bad['map']['tokens'][1]['dimSilhouette']=true;
     if($reason==='invalid')$bad['map']['gridSize']=0;
     if($reason==='paused')$bad['tacticalSync']['paused']=true;
     if($reason==='scene')$badArgs['sceneId']='elsewhere';

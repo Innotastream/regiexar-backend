@@ -159,7 +159,7 @@ function itemWithinReach(array $location, array $token, array $map): bool {
     return is_finite($dx) && is_finite($dy) && hypot($dx, $dy) <= ($token['size'] ?? 40) / 2 + 21;
 }
 
-function itemTransferPair(array $state, string $sourceId, string $targetId, array $args = []): ?array {
+function itemTransferPair(array $state, string $sourceId, string $targetId, array $args = [], ?callable $visible = null): ?array {
     $map=$state['map']??[];$layerId=$map['activeLayerId']??'ground';$level=$map['layers'][$layerId]??$map;
     $grid=(float)($map['gridSize']??50);$width=(float)($level['naturalWidth']??$map['naturalWidth']??1600);$height=(float)($level['naturalHeight']??$map['naturalHeight']??900);
     if(!($grid>0&&$width>0&&$height>0)||!is_finite($grid)||!is_finite($width)||!is_finite($height))return null;
@@ -169,7 +169,8 @@ function itemTransferPair(array $state, string $sourceId, string $targetId, arra
             ||!isset($token['x'],$token['y'])||!(is_int($token['x'])||is_float($token['x']))||!(is_int($token['y'])||is_float($token['y']))||!is_finite((float)$token['x'])||!is_finite((float)$token['y']))continue;
         $unitId=unitIdForToken($token);
         if($unitId===$sourceId&&(empty($args['tokenId'])||$token['id']===$args['tokenId']))$sources[]=$token;
-        if($unitId===$targetId&&(empty($args['targetTokenId'])||$token['id']===$args['targetTokenId']))$targets[]=$token;
+        if($unitId===$targetId&&(empty($args['targetTokenId'])||$token['id']===$args['targetTokenId'])
+            &&empty($token['dimSilhouette'])&&($visible===null||$visible($token)))$targets[]=$token;
     }
     foreach($sources as $source)foreach($targets as $target){
         $distance=hypot(($source['x']-$target['x'])*$width/(100*$grid),($source['y']-$target['y'])*$height/(100*$grid));
@@ -384,7 +385,8 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
         if(!$isGm){
             if(isset($args['sceneId'])&&$args['sceneId']!==($state['activeSceneId']??''))itemFailure('La scène a changé.',409);
             if(!empty($state['tacticalSync']['paused']))itemFailure('La table est temporairement verrouillée par le MJ.',423);
-            if(itemTransferPair($state,$source['id'],$target['id'],$args)===null)itemFailure('Pour donner cet objet, les deux pions doivent être à 5 cases maximum sur la même scène et le même étage.',409);
+            if(itemTransferPair($state,$source['id'],$target['id'],$args,$context['visible']??null)===null)
+                itemFailure('Pour donner cet objet, le destinataire doit rester visible à 5 cases maximum, sur la même scène et le même étage.',409);
         }
         foreach(array_unique(array_column($selected,'templateId')) as $templateId){rememberLinkedItemStock($items,$source,$templateId);rememberLinkedItemStock($items,$target,$templateId);}
         foreach($selected as &$item){$item['location']=['kind'=>'inventory','characterId'=>$target['id']];$item['revision']++;$items['instances'][$indices[$item['id']]]=$item;}unset($item);

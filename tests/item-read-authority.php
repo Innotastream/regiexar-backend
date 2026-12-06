@@ -76,8 +76,20 @@ $roster=$db->payload('roster');$roster['characterOrder'][]='character-recipient'
 $recipientToken=$db->payload('token:scene-one:token-player');$recipientToken['id']='token-recipient';$recipientToken['characterId']='character-recipient';$recipientToken['x']=60;
 $db->put('token:scene-one:token-recipient',$recipientToken);
 $tokenIndex=$db->payload('token-index:scene-one');$tokenIndex['order'][]='token-recipient';$db->put('token-index:scene-one',$tokenIndex);
-$transfer=runCommand($db,'item.transfer',['requestId'=>'item-read-transfer-after-pickup','itemId'=>'letter-copy',
-    'expectedItemRevision'=>2,'characterId'=>'character-player','targetCharacterId'=>'character-recipient']);
+$transferArgs=['requestId'=>'item-read-transfer-after-pickup','itemId'=>'letter-copy','sceneId'=>'scene-one',
+    'expectedItemRevision'=>2,'characterId'=>'character-player','tokenId'=>'token-player',
+    'targetCharacterId'=>'character-recipient','targetTokenId'=>'token-recipient'];
+$map=$db->payload('map:scene-one');
+$fog=str_repeat("\0",512);
+for($row=0;$row<64;$row++) for($column=37;$column<64;$column++) applicationSetMaskBit($fog,$row*64+$column,true);
+$db->put('map:scene-one',[...$map,'fog'=>['version'=>1,'enabled'=>true,'width'=>64,'height'=>64,
+    'mask'=>rtrim(strtr(base64_encode($fog),'+/','-_'),'=')]]);
+$before=$db->domains;
+$blocked=runCommand($db,'item.transfer',$transferArgs);
+itemReadCheck($blocked->status===409&&($blocked->body['code']??'')==='item_command_refused'&&$db->domains===$before,
+    'A nearby recipient lost to fog after opening the gift dialog leaves the private letter and its revision unchanged');
+$db->put('map:scene-one',$map);
+$transfer=runCommand($db,'item.transfer',$transferArgs);
 itemReadCheck($transfer->status===200,'The readable item can be transferred to another player: '.json_encode($transfer->body));
 $before=$db->domains;$replay=runCommand($db,'item.pickup',$args);
 itemReadCheck($replay->status===200&&!empty($replay->body['deduplicated'])&&!isset($replay->body['item']['description']),
