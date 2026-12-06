@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+const XAR_QUEST_IMAGE_MAXIMUM_BYTES = 5 * 1024 * 1024;
+const XAR_QUEST_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const XAR_QUEST_MAXIMUM_IMAGES_PER_PASSAGE = 8;
+const XAR_QUEST_MAXIMUM_IMAGES = 40;
+
 final class QuestBookError extends RuntimeException
 {
     public function __construct(public int $status, public string $reason, string $message)
@@ -36,6 +41,20 @@ function migrateQuestBook(PDO $connection): void
         ->execute([':name' => 'private_quest_book', ':checksum' => hash('sha256', 'quest_book_lock|quest_book_entries|quest_book_receipts|1')]);
 }
 
+function migrateQuestBookImages(PDO $connection): void
+{
+    $connection->exec(
+        'CREATE TABLE IF NOT EXISTS quest_book_media_refs ('
+        . 'quest_id VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, '
+        . 'media_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, '
+        . 'PRIMARY KEY (quest_id, media_id), KEY (media_id), '
+        . 'CONSTRAINT fk_quest_book_media_entry FOREIGN KEY (quest_id) REFERENCES quest_book_entries (quest_id) ON DELETE CASCADE'
+        . ') ENGINE=InnoDB'
+    );
+    $connection->prepare('INSERT IGNORE INTO schema_migrations (version,name,checksum) VALUES (31,:name,:checksum)')
+        ->execute([':name' => 'private_quest_book_images', ':checksum' => hash('sha256', 'quest_book_media_refs|1')]);
+}
+
 function questBookInvalid(string $message = 'Données du Livre de Quête invalides.'): never
 {
     throw new QuestBookError(422, 'invalid_quest_book', $message);
@@ -44,6 +63,11 @@ function questBookInvalid(string $message = 'Données du Livre de Quête invalid
 function questBookMissing(): never
 {
     throw new QuestBookError(404, 'quest_book_entry_missing', 'Cette entrée du Livre de Quête est introuvable.');
+}
+
+function questBookImageMissing(): never
+{
+    throw new QuestBookError(404, 'quest_book_image_missing', 'Cette image du Livre de Quête est introuvable.');
 }
 
 function questBookExpectedRevision(int $current, mixed $expected): void
@@ -120,7 +144,15 @@ function questBookProjection(array $entries, array $characters, array $identity)
             $notes[] = [...$note, 'mine' => $mine];
         }
         $audience = $canManage ? $quest['audience'] : array_values(array_intersect($quest['audience'], array_keys($allowed)));
-        $quests[] = [...$quest, 'sharedWithAll' => $quest['audience'] === [], 'audience' => $audience, 'notes' => $notes];
+        $blocks = array_map(static function (array $block): array {
+            $images = array_map(static function (array $image): array {
+                unset($image['mediaId']);
+                return $image;
+            }, $block['images'] ?? []);
+            return [...$block, 'images' => $images];
+        }, $quest['blocks']);
+        $quests[] = [...$quest, 'sharedWithAll' => $quest['audience'] === [], 'audience' => $audience,
+            'blocks' => $blocks, 'notes' => $notes];
     }
     return ['ok' => true, 'canManage' => $canManage, 'quests' => $quests,
         'characters' => array_values(array_map(static fn(array $row): array => ['id' => $row['id'], 'name' => $row['name']], $allowed))];
@@ -157,12 +189,14 @@ function questBookSaveQuest(?array $current, array $data, array $characters, int
         if (!isset($characters[questBookReference($character)])) questBookInvalid('Un des lecteurs n’est plus disponible.');
     }
     $passages = [];
+    $previous = array_column($current['blocks'] ?? [], null, 'id');
     foreach ($blocks as $block) {
         if (!is_array($block)) questBookInvalid();
         $id = questBookReference($block['id'] ?? null);
         if (isset($passages[$id])) questBookInvalid('Chaque passage doit avoir un identifiant distinct.');
+        $images = $previous[$id]['images'] ?? [];
         $passages[$id] = ['id' => $id, 'heading' => questBookText($block['heading'] ?? '', 120),
-            'text' => questBookText($block['text'] ?? null, 4000, true)];
+            'text' => questBookText($block['text'] ?? null, 4000, $images === []), 'images' => $images];
     }
     return [
         'id' => $current['id'] ?? 'quest-' . bin2hex(random_bytes(16)), 'revision' => $expected + 1,
@@ -172,6 +206,78 @@ function questBookSaveQuest(?array $current, array $data, array $characters, int
         'audience' => array_values(array_unique($audience)), 'blocks' => array_values($passages),
         'progress' => $current['progress'] ?? [], 'notes' => $current['notes'] ?? [],
     ];
+}
+
+function questBookMediaIds(?array $quest): array
+{
+    $ids = [];
+    foreach ($quest['blocks'] ?? [] as $block) {
+        array_push($ids, ...array_column($block['images'] ?? [], 'mediaId'));
+    }
+    return array_values(array_unique($ids));
+}
+
+function questBookSyncMediaReferences(PDO $connection, ?array $current, array $next): void
+{
+    $oldIds = questBookMediaIds($current);
+    $newIds = questBookMediaIds($next);
+    $added = array_diff($newIds, $oldIds);
+    if ($added !== []) {
+        $insert = $connection->prepare('INSERT INTO quest_book_media_refs (quest_id, media_id) VALUES (?, ?)');
+        foreach ($added as $mediaId) $insert->execute([$next['id'], $mediaId]);
+    }
+    $removed = array_diff($oldIds, $newIds);
+    if ($removed !== []) {
+        $delete = $connection->prepare('DELETE FROM quest_book_media_refs WHERE quest_id = ? AND media_id = ?');
+        foreach ($removed as $mediaId) $delete->execute([$next['id'], $mediaId]);
+    }
+}
+
+function questBookImageFile(?array $record): ?array
+{
+    if ($record === null || !onlineMediaIsQuestImage($record) || $record['pending_delete_at'] !== null
+        || !in_array($record['content_type'], XAR_QUEST_IMAGE_TYPES, true)
+        || (int) $record['byte_size'] <= 0 || (int) $record['byte_size'] > XAR_QUEST_IMAGE_MAXIMUM_BYTES) {
+        return null;
+    }
+    $path = privateMediaDirectory() . DIRECTORY_SEPARATOR . $record['stored_name'];
+    if (!is_file($path) || filesize($path) !== (int) $record['byte_size']) return null;
+    return ['path' => $path, 'type' => $record['content_type'], 'size' => (int) $record['byte_size']];
+}
+
+function questBookChangeImage(PDO $connection, array $quest, array $command, array $identity, int $expected): array
+{
+    questBookExpectedRevision($quest['revision'], $expected);
+    $blockId = questBookReference($command['blockId'] ?? null);
+    $index = array_search($blockId, array_column($quest['blocks'], 'id'), true);
+    if ($index === false) questBookMissing();
+    $block = $quest['blocks'][$index];
+    $images = $block['images'] ?? [];
+    if ($command['action'] === 'save-image') {
+        $count = array_sum(array_map(static fn(array $passage): int => count($passage['images'] ?? []), $quest['blocks']));
+        if (count($images) >= XAR_QUEST_MAXIMUM_IMAGES_PER_PASSAGE || $count >= XAR_QUEST_MAXIMUM_IMAGES) {
+            questBookInvalid('Ce passage ou ce livre de quête contient déjà le nombre maximum d’images.');
+        }
+        $data = $command['image'];
+        $mediaId = questBookReference($data['mediaId'] ?? null);
+        $record = mediaRecord($connection, $mediaId, true, includeQuestImage: true);
+        if (questBookImageFile($record) === null || $record['uploaded_by_account_id'] !== $identity['id']) {
+            questBookImageMissing();
+        }
+        $images[] = ['id' => 'image-' . bin2hex(random_bytes(16)), 'mediaId' => $mediaId,
+            'caption' => questBookText($data['caption'] ?? '', 200), 'alt' => questBookText($data['alt'] ?? '', 200)];
+    } else {
+        $imageId = questBookReference($command['imageId'] ?? null);
+        $imageIndex = array_search($imageId, array_column($images, 'id'), true);
+        if ($imageIndex === false) questBookImageMissing();
+        if ($block['text'] === '' && count($images) === 1) {
+            questBookInvalid('Ajoute du texte au passage avant de retirer sa dernière image.');
+        }
+        array_splice($images, $imageIndex, 1);
+    }
+    $quest['blocks'][$index]['images'] = $images;
+    $quest['revision']++;
+    return $quest;
 }
 
 function questBookSaveProgress(array $quest, array $data, int $expected): array
@@ -248,7 +354,7 @@ function questBookCurrentEntry(PDO $connection, string $id): ?array
 function questBookCommand(PDO $connection, array $identity, array $command): array
 {
     $canManage = onlineIdentityIsGm($identity);
-    $action = questBookChoice($command['action'] ?? null, ['save-quest', 'save-progress', 'save-note']);
+    $action = questBookChoice($command['action'] ?? null, ['save-quest', 'save-progress', 'save-note', 'save-image', 'remove-image']);
     if ($action !== 'save-note' && !$canManage) {
         throw new QuestBookError(403, 'quest_book_mj_only', 'La gestion des quêtes est réservée au MJ.');
     }
@@ -257,8 +363,13 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
     $questId = questBookReference($command['questId'] ?? '', true);
     if (!is_string($requestId) || preg_match('/^[A-Za-z0-9_-]{16,80}$/D', $requestId) !== 1 || !is_int($expected) || $expected < 0
         || ($action !== 'save-quest' && $questId === '')) questBookInvalid();
-    $data = $command[substr($action, strlen('save-'))] ?? null;
+    $data = match ($action) {
+        'save-image' => ['blockId' => questBookReference($command['blockId'] ?? null), 'image' => $command['image'] ?? null],
+        'remove-image' => ['blockId' => questBookReference($command['blockId'] ?? null), 'imageId' => questBookReference($command['imageId'] ?? null)],
+        default => $command[substr($action, strlen('save-'))] ?? null,
+    };
     if (!is_array($data)) questBookInvalid();
+    if ($action === 'save-image' && !is_array($data['image'])) questBookInvalid();
     $signature = hash('sha256', json_encode(canonicalApplicationDomainValue([$canManage, $action, $questId, $expected, $data]), JSON_THROW_ON_ERROR));
 
     $connection->beginTransaction();
@@ -286,6 +397,8 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
                 [$next, $noteId] = questBookSaveNote($current, $data, $identity, $allowed, $expected);
             } elseif ($action === 'save-progress') {
                 $next = questBookSaveProgress($current, $data, $expected);
+            } elseif ($action === 'save-image' || $action === 'remove-image') {
+                $next = questBookChangeImage($connection, $current, $command, $identity, $expected);
             } else {
                 $next = questBookSaveQuest($current, $data, $allowed, $expected);
             }
@@ -295,6 +408,7 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
                 ? $connection->prepare('INSERT INTO quest_book_entries (payload, quest_id) VALUES (?, ?)')
                 : $connection->prepare('UPDATE quest_book_entries SET payload = ? WHERE quest_id = ?');
             $write->execute([$payload, $questId]);
+            questBookSyncMediaReferences($connection, $current, $next);
             $saveReceipt = $connection->prepare(
                 'INSERT INTO quest_book_receipts (account_id, request_id, signature, quest_id, note_id) VALUES (?, ?, ?, ?, ?)'
             );
@@ -307,6 +421,48 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
         if ($connection->inTransaction()) $connection->rollBack();
         throw $error;
     }
+}
+
+function questBookReadImage(PDO $connection, array $identity, string $questId, string $imageId): array
+{
+    $connection->beginTransaction();
+    try {
+        $quest = questBookCurrentEntry($connection, $questId);
+        if ($quest === null) questBookImageMissing();
+        $canManage = onlineIdentityIsGm($identity);
+        $allowed = $canManage || $quest['audience'] === []
+            ? [] : questBookAllowedCharacters(questBookCharacterRoster($connection), $identity);
+        if (!questBookCanRead($quest, $allowed, $canManage)) questBookImageMissing();
+        foreach ($quest['blocks'] as $block) {
+            $image = array_column($block['images'] ?? [], null, 'id')[$imageId] ?? null;
+            if ($image === null) continue;
+            $file = questBookImageFile(mediaRecord($connection, $image['mediaId'], includeQuestImage: true));
+            if ($file === null) questBookImageMissing();
+            $connection->commit();
+            return $file;
+        }
+        questBookImageMissing();
+    } catch (Throwable $error) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $error;
+    }
+}
+
+function serveQuestBookImage(PDO $connection, string $method, string $questId, string $imageId): never
+{
+    requireMethod($method, ['GET', 'HEAD']);
+    $identity = requireIdentity($connection);
+    try {
+        $image = questBookReadImage($connection, $identity, $questId, $imageId);
+    } catch (QuestBookError $error) {
+        sendError($error->status, $error->getMessage(), $error->reason);
+    }
+    header('Content-Type: ' . $image['type']);
+    header('Content-Length: ' . $image['size']);
+    header('Cache-Control: private, no-store');
+    header('X-Content-Type-Options: nosniff');
+    if ($method === 'GET') readfile($image['path']);
+    exit;
 }
 
 function serveQuestBook(PDO $connection, string $method, bool $headOnly): never

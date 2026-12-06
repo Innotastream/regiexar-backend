@@ -9,7 +9,7 @@ const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.3';
 const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.3'];
 const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = null;
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
-const XAR_DATABASE_SCHEMA_VERSION = 30;
+const XAR_DATABASE_SCHEMA_VERSION = 31;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
 const XAR_SESSION_SECONDS = 43200;
 const XAR_SESSION_TOUCH_INTERVAL_SECONDS = 30;
@@ -1140,6 +1140,9 @@ function ensureCurrentSchema(PDO $connection): void
         }
         if ($version < 30) {
             migrateQuestBook($connection);
+        }
+        if ($version < 31) {
+            migrateQuestBookImages($connection);
         }
     } finally {
         try {
@@ -2422,6 +2425,13 @@ try {
     if (handleDiagnosticRoute($connection, $route, $method, $headOnly)) exit;
     if ($route === '/api/v1/session/quests') {
         serveQuestBook($connection, $method, $headOnly);
+    }
+    if ($route === '/api/v1/session/quests/images/upload') {
+        requireMethod($method, ['POST']);
+        uploadOnlineMedia($connection, $configuration, questImage: true);
+    }
+    if (preg_match('#^/api/v1/session/quests/([A-Za-z0-9_-]{1,40})/images/([A-Za-z0-9_-]{1,40})$#D', $route, $match) === 1) {
+        serveQuestBookImage($connection, $method, $match[1], $match[2]);
     }
     handleOnlineRoute($connection, $configuration, $route, $method, $headOnly);
 } catch (Throwable $error) {

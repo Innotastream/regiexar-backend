@@ -9384,14 +9384,24 @@ function onlineMediaStorageName(string $id, string $extension, array $identity):
     return $id . (onlineIdentityIsGm($identity) ? '' : '.player') . $extension;
 }
 
-function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilitySound = false): never
+function onlineMediaIsQuestImage(array $record): bool
 {
-    $identity = requireIdentity($connection);
+    $id = (string) ($record['id'] ?? '');
+    return preg_match('/^[A-Za-z0-9_-]{24}$/D', $id) === 1
+        && in_array((string) ($record['stored_name'] ?? ''), [$id . '.quest.jpg', $id . '.quest.png', $id . '.quest.webp'], true);
+}
+
+function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilitySound = false, bool $questImage = false): never
+{
+    $identity = $questImage ? requireGmIdentity($connection) : requireIdentity($connection);
     if(str_starts_with(cleanMediaFilename((string)($_SERVER['HTTP_X_XAR_FILENAME']??'')),'item-docx-')
         &&((string)$identity['effective_mode']!=='gm'||(string)$identity['permanent_role']!=='gm'))sendError(403,'Les illustrations de documents sont réservées au MJ.','gm_required');
     @set_time_limit(900);
     $rawContentType = strtolower(trim(explode(';', (string) ($_SERVER['CONTENT_TYPE'] ?? 'application/octet-stream'))[0]));
     $contentType = $abilitySound ? canonicalAbilitySoundContentType($rawContentType) : $rawContentType;
+    if ($questImage && !in_array($contentType, XAR_QUEST_IMAGE_TYPES, true)) {
+        sendError(415, 'Choisis une image JPEG, PNG ou WebP.', 'quest_book_image_type');
+    }
     $extension = mediaExtension($contentType);
     if ($extension === '' || ($abilitySound
         ? !in_array($contentType, ['audio/mpeg', 'audio/wav'], true)
@@ -9402,10 +9412,20 @@ function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilityS
         && ((string) $identity['effective_mode'] !== 'gm' || (string) $identity['permanent_role'] !== 'gm')) {
         sendError(403, 'L’import audio est réservé à une session MJ.', 'gm_required');
     }
-    $maximumBytes = $abilitySound ? XAR_ABILITY_SOUND_MAXIMUM_UPLOAD_BYTES : XAR_MEDIA_MAXIMUM_BYTES;
+    $maximumBytes = match (true) {
+        $questImage => XAR_QUEST_IMAGE_MAXIMUM_BYTES,
+        $abilitySound => XAR_ABILITY_SOUND_MAXIMUM_UPLOAD_BYTES,
+        default => XAR_MEDIA_MAXIMUM_BYTES,
+    };
+    $sizeMessage = match (true) {
+        $questImage => 'L’image est vide ou dépasse 5 Mo.',
+        $abilitySound => 'Le son doit peser au maximum 500 Ko.',
+        default => 'Le média est vide ou dépasse 300 Mo.',
+    };
+    $sizeError = $abilitySound ? 'ability_sound_too_large' : 'media_too_large';
     $declared = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
     if ($declared <= 0 || $declared > $maximumBytes) {
-        sendError(413, $abilitySound ? 'Le son doit peser au maximum 500 Ko.' : 'Le média est vide ou dépasse 300 Mo.', $abilitySound ? 'ability_sound_too_large' : 'media_too_large');
+        sendError(413, $sizeMessage, $sizeError);
     }
     $limits = mediaStorageLimits($configuration);
     $violation = mediaQuotaViolation(mediaStorageUsage($connection), $limits, $declared);
@@ -9417,7 +9437,7 @@ function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilityS
     // This server-assigned marker preserves the effective upload mode without
     // changing the media ID or schema. A Player can preview their new upload
     // before its character patch is committed, including after a retry.
-    $storedName = onlineMediaStorageName($id, $extension, $identity);
+    $storedName = $questImage ? $id . '.quest' . $extension : onlineMediaStorageName($id, $extension, $identity);
     $temporary = $directory . DIRECTORY_SEPARATOR . $storedName . '.partial';
     $destination = $directory . DIRECTORY_SEPARATOR . $storedName;
     $input = fopen('php://input', 'rb');
@@ -9454,7 +9474,7 @@ function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilityS
         fclose($output);
         @unlink($temporary);
         if ($error instanceof LengthException) {
-            sendError(413, $abilitySound ? 'Le son doit peser au maximum 500 Ko.' : 'Le média dépasse 300 Mo.', $abilitySound ? 'ability_sound_too_large' : 'media_too_large');
+            sendError(413, $questImage || $abilitySound ? $sizeMessage : 'Le média dépasse 300 Mo.', $sizeError);
         }
         throw $error;
     }
@@ -9541,13 +9561,13 @@ function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilityS
         throw $uploadError;
     }
     sendJson(201, [
-        'ok' => true, 'mediaId' => $id, 'url' => '/media/' . $id,
+        'ok' => true, 'mediaId' => $id, ...($questImage ? [] : ['url' => '/media/' . $id]),
         'name' => $originalName, 'contentType' => $contentType, 'size' => $size,
         ...($abilitySound ? ['durationMs' => $durationMs] : []),
     ]);
 }
 
-function mediaRecord(PDO $connection, string $id, bool $forUpdate = false): ?array
+function mediaRecord(PDO $connection, string $id, bool $forUpdate = false, bool $includeQuestImage = false): ?array
 {
     if (preg_match('/^[A-Za-z0-9_-]{24}$/', $id) !== 1) {
         return null;
@@ -9558,11 +9578,16 @@ function mediaRecord(PDO $connection, string $id, bool $forUpdate = false): ?arr
     );
     $statement->execute([':id' => $id]);
     $record = $statement->fetch();
-    return is_array($record) ? $record : null;
+    return is_array($record) && ($includeQuestImage || !onlineMediaIsQuestImage($record)) ? $record : null;
 }
 
-function mediaDomainReferenceCount(PDO $connection, string $id, bool $includeHistory = false): int
+function mediaDomainReferenceCount(PDO $connection, string $id, bool $includeHistory = false, bool $questImage = false): int
 {
+    if ($questImage) {
+        $quests = $connection->prepare('SELECT COUNT(*) FROM quest_book_media_refs WHERE media_id = :media_id');
+        $quests->execute([':media_id' => $id]);
+        return (int) $quests->fetchColumn();
+    }
     $reference = '%/media/' . $id . '%';
     $current = $connection->prepare(
         'SELECT COUNT(*) FROM application_domains WHERE CAST(payload AS CHAR) LIKE :reference'
@@ -9648,9 +9673,9 @@ function cleanupExpiredMediaRetention(PDO $connection): void
         $connection->beginTransaction();
         try {
             domainClockRecord($connection, true);
-            $current = mediaRecord($connection, $id, true);
+            $current = mediaRecord($connection, $id, true, includeQuestImage: true);
             if (is_array($current) && $current['pending_delete_at'] !== null && $current['public_slug'] === null
-                && mediaDomainReferenceCount($connection, $id, true) === 0) {
+                && mediaDomainReferenceCount($connection, $id, true, onlineMediaIsQuestImage($current)) === 0) {
                 $delete = $connection->prepare(
                     'DELETE FROM media_objects WHERE id = :id AND pending_delete_at IS NOT NULL '
                     . 'AND pending_delete_at < DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 30 DAY) AND public_slug IS NULL'
@@ -9677,7 +9702,7 @@ function scheduleUnusedOnlineMediaDeletion(PDO $connection, string $id, bool $al
         // Domain writes lock this clock before reactivating their media. Taking
         // the same lock makes the usage check and retirement one atomic decision.
         domainClockRecord($connection, true);
-        $record = mediaRecord($connection, $id, true);
+        $record = mediaRecord($connection, $id, true, includeQuestImage: $identity === null);
         $status = 'missing';
         if (is_array($record)) {
             $owner = $identity === null ? null : imageStudioMediaOwner($connection, $id);
@@ -9686,7 +9711,7 @@ function scheduleUnusedOnlineMediaDeletion(PDO $connection, string $id, bool $al
             } elseif (is_array($owner) && (string) $owner['author_account_id'] !== (string) $identity['id']
                 && !(onlineIdentityIsGm($identity) && (bool) ($identity['can_administrate'] ?? false))) {
                 $status = 'forbidden';
-            } elseif (mediaDomainReferenceCount($connection, $id) > 0) {
+            } elseif (mediaDomainReferenceCount($connection, $id, questImage: onlineMediaIsQuestImage($record)) > 0) {
                 $status = 'referenced';
             } elseif ($record['pending_delete_at'] !== null && $record['public_slug'] === null) {
                 $status = 'retained';
@@ -9733,6 +9758,10 @@ function onlineMediaIsPlayerUpload(array $media, array $identity): bool
 function streamOnlineMedia(PDO $connection, string $id, bool $headOnly = false): never
 {
     $identity = requireIdentity($connection);
+    $record = mediaRecord($connection, $id);
+    if ($record === null || $record['pending_delete_at'] !== null) {
+        sendError(404, 'Média introuvable.', 'media_missing');
+    }
     if (!onlineIdentityIsGm($identity)) {
         requireOnlinePlayerMediaAccess($connection, $identity, $id);
     } else {
@@ -9741,9 +9770,8 @@ function streamOnlineMedia(PDO $connection, string $id, bool $headOnly = false):
             assertImageStudioMediaAccess($connection, $identity, $id);
         }
     }
-    $record = mediaRecord($connection, $id);
-    $path = is_array($record) ? privateMediaDirectory() . DIRECTORY_SEPARATOR . basename((string) $record['stored_name']) : '';
-    if (!is_array($record) || $record['pending_delete_at'] !== null || !is_file($path)) {
+    $path = privateMediaDirectory() . DIRECTORY_SEPARATOR . basename((string) $record['stored_name']);
+    if (!is_file($path)) {
         sendError(404, 'Média introuvable.', 'media_missing');
     }
     $size = (int) $record['byte_size'];

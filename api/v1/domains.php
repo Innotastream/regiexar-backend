@@ -2064,7 +2064,7 @@ function reactivateDomainMedia(PDO $connection, array $payload): void
         $select->execute([':id' => $id]);
         if ($select->fetchColumn() === false) sendError(409, 'Un média du document n’est plus disponible.', 'media_missing');
         $statement ??= $connection->prepare(
-            'UPDATE media_objects SET pending_delete_at = NULL WHERE id = :id AND pending_delete_at IS NOT NULL'
+            "UPDATE media_objects SET pending_delete_at = NULL WHERE id = :id AND pending_delete_at IS NOT NULL AND LOCATE('.quest.', stored_name) = 0"
         );
         $statement->execute([':id' => $id]);
     }

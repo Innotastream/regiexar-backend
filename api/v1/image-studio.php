@@ -1279,11 +1279,7 @@ function completeImageStudioMessage(PDO $connection, string $id): never
     if (preg_match('/^[A-Za-z0-9_-]{24}$/D', $mediaId) !== 1) {
         sendError(400, 'Résultat média invalide.', 'invalid_media');
     }
-    $media = $connection->prepare(
-        'SELECT id, content_type, uploaded_by_account_id, pending_delete_at FROM media_objects WHERE id = :id LIMIT 1'
-    );
-    $media->execute([':id' => $mediaId]);
-    $record = $media->fetch();
+    $record = mediaRecord($connection, $mediaId);
     if (!is_array($record)
         || !str_starts_with((string) $record['content_type'], 'image/')
         || (string) $record['uploaded_by_account_id'] !== (string) $identity['id']
@@ -1312,9 +1308,7 @@ function completeImageStudioMessage(PDO $connection, string $id): never
     $connection->beginTransaction();
     try {
         $weatherClock=$weatherContext!==null?domainClockRecord($connection,true):null;
-        $lockedMedia = $connection->prepare('SELECT id, uploaded_by_account_id, pending_delete_at FROM media_objects WHERE id = :id LIMIT 1 FOR UPDATE');
-        $lockedMedia->execute([':id' => $mediaId]);
-        $currentMedia = $lockedMedia->fetch();
+        $currentMedia = mediaRecord($connection, $mediaId, true);
         if (!is_array($currentMedia) || $currentMedia['pending_delete_at'] !== null
             || (string) $currentMedia['uploaded_by_account_id'] !== (string) $identity['id']) {
             $connection->rollBack();
@@ -1435,12 +1429,7 @@ function completeImageStudioRegieJob(PDO $connection, string $id): never
             || !hash_equals($workerLeaseId, (string) ($message['worker_lease_id'] ?? ''))) {
             sendError(409, 'Ce travail n’est pas attribué à ce worker.', 'worker_job_not_claimed');
         }
-        $selectMedia = $connection->prepare(
-            'SELECT id, content_type, uploaded_by_account_id, pending_delete_at, public_slug '
-            . 'FROM media_objects WHERE id = :id LIMIT 1 FOR UPDATE'
-        );
-        $selectMedia->execute([':id' => $mediaId]);
-        $media = $selectMedia->fetch();
+        $media = mediaRecord($connection, $mediaId, true);
         if (!is_array($media)
             || !str_starts_with((string) $media['content_type'], 'image/')
             || (string) $media['uploaded_by_account_id'] !== (string) $identity['id']
@@ -1698,12 +1687,7 @@ function assertImageStudioReferenceMediaAccess(PDO $connection, array $identity,
     if (preg_match('/^[A-Za-z0-9_-]{24}$/D', $mediaId) !== 1) {
         sendError(400, 'Média de référence invalide.', 'invalid_media');
     }
-    $statement = $connection->prepare(
-        'SELECT id, content_type, uploaded_by_account_id, pending_delete_at '
-        . 'FROM media_objects WHERE id = :id LIMIT 1' . ($forUpdate ? ' FOR UPDATE' : '')
-    );
-    $statement->execute([':id' => $mediaId]);
-    $media = $statement->fetch();
+    $media = mediaRecord($connection, $mediaId, $forUpdate);
     if (!is_array($media)
         || !str_starts_with((string) $media['content_type'], 'image/')
         || $media['pending_delete_at'] !== null) {
@@ -1754,8 +1738,9 @@ function assertImageStudioMediaAccess(PDO $connection, array $identity, string $
 function streamImageStudioMedia(PDO $connection, string $mediaId, bool $headOnly): never
 {
     $identity = requireImageStudioIdentity($connection);
-    assertImageStudioMediaAccess($connection, $identity, $mediaId);
     $record = mediaRecord($connection, $mediaId);
+    if ($record === null) sendError(404, 'Image introuvable.', 'media_missing');
+    assertImageStudioMediaAccess($connection, $identity, $mediaId);
     $path = is_array($record) ? privateMediaDirectory() . DIRECTORY_SEPARATOR . basename((string) $record['stored_name']) : '';
     if (!is_array($record) || $record['pending_delete_at'] !== null || !is_file($path)) {
         sendError(404, 'Image introuvable.', 'media_missing');
@@ -2003,11 +1988,8 @@ function writeImageReferenceCatalog(PDO $connection, ?string $id = null): never
     }
     $connection->beginTransaction();
     try {
-        $media = $connection->prepare(
-            "SELECT id FROM media_objects WHERE id = :id AND content_type LIKE 'image/%' AND pending_delete_at IS NULL LIMIT 1 FOR UPDATE"
-        );
-        $media->execute([':id' => $mediaId]);
-        if ($media->fetchColumn() === false) {
+        $media = mediaRecord($connection, $mediaId, true);
+        if ($media === null || $media['pending_delete_at'] !== null || !str_starts_with((string) $media['content_type'], 'image/')) {
             $connection->rollBack();
             sendError(404, 'Image de référence introuvable.', 'media_missing');
         }

@@ -49,6 +49,21 @@ function questTestEntry(array $projection, string $id): ?array
     return array_column($projection['quests'], null, 'id')[$id] ?? null;
 }
 
+function privateConfigPath(): string
+{
+    return (string) getenv('XAR_TEST_QUEST_MEDIA_ROOT') . DIRECTORY_SEPARATOR . 'test-config.php';
+}
+
+function questTestImageMissing(PDO $db, array $identity, string $questId, string $imageId, string $label): void
+{
+    try { questBookReadImage($db, $identity, $questId, $imageId); }
+    catch (QuestBookError $error) {
+        questTestCheck($error->status === 404 && $error->reason === 'quest_book_image_missing', $label);
+        return;
+    }
+    throw new RuntimeException($label);
+}
+
 function questTestRace(PDO $db, string $schema, array $identity, array $commands): array
 {
     $db->beginTransaction();
@@ -99,6 +114,9 @@ if (($argv[1] ?? null) === '--worker') {
 }
 
 $schema = 'regie_quest_book_' . bin2hex(random_bytes(8));
+$fixtureDir = rtrim((string) (getenv('XAR_TEST_MYSQL_ROOT') ?: sys_get_temp_dir()), '/\\') . DIRECTORY_SEPARATOR . $schema;
+if (!mkdir($fixtureDir, 0700)) throw new RuntimeException('Could not create disposable quest media root.');
+putenv('XAR_TEST_QUEST_MEDIA_ROOT=' . $fixtureDir);
 try {
     $db->exec('CREATE DATABASE `' . $schema . '` CHARACTER SET utf8mb4');
     $db->exec('USE `' . $schema . '`');
@@ -118,10 +136,14 @@ try {
     ensureCurrentSchema($db);
     ensureCurrentSchema($db);
     migrateQuestBook($db);
-    questTestCheck((int) $db->query('SELECT MAX(version) FROM schema_migrations')->fetchColumn() === 30
-        && (int) $db->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn() === 2
+    migrateQuestBookImages($db);
+    questTestCheck((int) $db->query('SELECT MAX(version) FROM schema_migrations')->fetchColumn() === 31
+        && (int) $db->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn() === 3
         && (int) $db->query('SELECT COUNT(*) FROM quest_book_lock')->fetchColumn() === 1,
-        'Additive migration 29 to 30 is repeatable and has a single lock record');
+        'Additive migrations 29 through 31 are repeatable and have a single lock record');
+    $db->exec('CREATE TABLE media_objects (id VARCHAR(64) PRIMARY KEY, stored_name VARCHAR(96), original_name VARCHAR(180), '
+        . 'content_type VARCHAR(96), byte_size INT, public_slug VARCHAR(64), published_at DATETIME(3), '
+        . 'pending_delete_at DATETIME(3), uploaded_by_account_id VARCHAR(128)) ENGINE=InnoDB');
 
     $gm = ['id' => 'g1', 'display_name' => 'MJ fictif', 'effective_mode' => 'gm', 'permanent_role' => 'gm'];
     $otherGm = [...$gm, 'id' => 'g2'];
@@ -226,6 +248,67 @@ try {
     questTestCheck(questTestEntry($gmNote, $publicId)['notes'][0]['authorName'] === 'MJ fictif'
         && questTestEntry(questBookView($db, $otherGm), $publicId)['notes'] === [],
         'An effective GM may sign as their account and a different GM cannot read the private note');
+
+    $mediaId = str_repeat('Q', 24);
+    $regularMediaId = str_repeat('R', 24);
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+PL8sAAAAASUVORK5CYII=', true);
+    $privateFile = privateMediaDirectory() . DIRECTORY_SEPARATOR . $mediaId . '.quest.png';
+    $ordinaryFile = privateMediaDirectory() . DIRECTORY_SEPARATOR . $regularMediaId . '.png';
+    file_put_contents($privateFile, $png);
+    file_put_contents($ordinaryFile, $png);
+    $upload = $db->prepare('INSERT INTO media_objects (id, stored_name, original_name, content_type, byte_size, uploaded_by_account_id) VALUES (?, ?, ?, ?, ?, ?)');
+    $upload->execute([$mediaId, basename($privateFile), 'lettre.png', 'image/png', strlen($png), $gm['id']]);
+    $upload->execute([$regularMediaId, basename($ordinaryFile), 'objet.png', 'image/png', strlen($png), $gm['id']]);
+    questTestCheck(mediaRecord($db, $mediaId) === null && mediaRecord($db, $mediaId, includeQuestImage: true)['id'] === $mediaId
+        && mediaRecord($db, $regularMediaId)['id'] === $regularMediaId, 'Quest uploads cannot be fetched or published by ordinary media lookups');
+
+    $existing = questTestEntry(questBookView($db, $gm), $id);
+    $attach = ['action' => 'save-image', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $id,
+        'expectedRevision' => $existing['revision'], 'blockId' => 'other',
+        'image' => ['mediaId' => $mediaId, 'caption' => 'Lettre retrouvée', 'alt' => 'Le sceau de la lettre']];
+    questTestRefuses($db, $gmPlayer, $attach, 403, 'A permanent GM in Player mode cannot attach quest images');
+    questTestRefuses($db, $otherGm, $attach, 404, 'Another GM cannot use a private unattached upload');
+    questTestRefuses($db, $gm, [...$attach, 'image' => ['mediaId' => $regularMediaId]], 404, 'Ordinary media cannot bypass the dedicated private upload');
+    $replies = questTestRace($db, $schema, $gm, [$attach, $attach]);
+    $withImage = questTestEntry(questBookView($db, $gm), $id);
+    $image = $withImage['blocks'][0]['images'][0];
+    $imageId = $image['id'];
+    questTestCheck($replies[0] === $replies[1] && $replies[0]['status'] === 200 && count($withImage['blocks'][0]['images']) === 1
+        && $withImage['revision'] === $existing['revision'] + 1 && mediaDomainReferenceCount($db, $mediaId, questImage: true) === 1,
+        'Concurrent retries attach a single private image and pin its stored bytes');
+    questTestCheck($image === ['id' => $imageId, 'caption' => 'Lettre retrouvée', 'alt' => 'Le sceau de la lettre']
+        && questTestEntry(questBookView($db, $p2), $id)['blocks'][0]['images'][0] === $image
+        && file_get_contents(questBookReadImage($db, $p2, $id, $imageId)['path']) === $png,
+        'Recipient can load the exact bytes with visible captions but gets no private storage identifier');
+    questTestImageMissing($db, $p1, $id, $imageId, 'A nonrecipient cannot use a known image URL');
+    questTestImageMissing($db, $p2, $publicId, $imageId, 'An image ID from another quest confers no access');
+    questTestImageMissing($db, $gmPlayer, $id, $imageId, 'Only the effective GM can bypass quest audience');
+
+    $audienceChange = [...$edited, 'audience' => ['alpha'], 'blocks' => [['id' => 'other', 'text' => '']]];
+    $afterAudience = questBookCommand($db, $gm, questTestWrite('save-quest', $audienceChange, $id, $withImage['revision']));
+    $withNewAudience = questTestEntry($afterAudience, $id);
+    questTestImageMissing($db, $p2, $id, $imageId, 'Changing the quest audience revokes the already known image URL');
+    questTestCheck($withNewAudience['blocks'][0]['images'] === [$image] && $withNewAudience['blocks'][0]['text'] === ''
+        && questBookReadImage($db, $p1, $id, $imageId)['type'] === 'image/png',
+        'An edit preserves the image, allows an image-only passage and grants the new audience access');
+    $remove = ['action' => 'remove-image', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $id,
+        'expectedRevision' => $withNewAudience['revision'], 'blockId' => 'other', 'imageId' => $imageId];
+    questTestRefuses($db, $p1, $remove, 403, 'An authorized recipient cannot remove images');
+    questTestRefuses($db, $gm, [...$remove, 'expectedRevision' => $withImage['revision']], 409,
+        'A stale image mutation cannot overwrite a concurrent chapter edit');
+    questTestRefuses($db, $gm, $remove, 422, 'The last image in a textless passage cannot be removed');
+    $textAgain = questBookCommand($db, $gm, questTestWrite('save-quest', [...$edited, 'audience' => ['alpha']], $id, $withNewAudience['revision']));
+    $removed = questBookCommand($db, $gm, [...$remove, 'expectedRevision' => questTestEntry($textAgain, $id)['revision']]);
+    questTestCheck(questTestEntry($removed, $id)['blocks'][0]['images'] === [] && mediaDomainReferenceCount($db, $mediaId, questImage: true) === 0,
+        'Removing the image from the passage releases its media retention reference');
+    questTestImageMissing($db, $p1, $id, $imageId, 'After removal the image URL closes even before retention purges the file');
+    $attach['requestId'] = bin2hex(random_bytes(16));
+    $attach['expectedRevision'] = questTestEntry($removed, $id)['revision'];
+    $withImageAgain = questBookCommand($db, $gm, $attach);
+    $newImageId = questTestEntry($withImageAgain, $id)['blocks'][0]['images'][0]['id'];
+    questBookCommand($db, $gm, questTestWrite('save-quest', [...$base, 'blocks' => [$base['blocks'][0]]], $id, questTestEntry($withImageAgain, $id)['revision']));
+    questTestImageMissing($db, $p1, $id, $newImageId, 'Deleting a passage removes its image even if the quest remains accessible');
+    questTestCheck(mediaDomainReferenceCount($db, $mediaId, questImage: true) === 0, 'Removing a whole passage unpins its image');
     questTestCheck($legacy === $db->query('SELECT * FROM application_state')->fetchAll()
         && $domains === $db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),
         'Migration and all quest operations keep legacy state and projected domain records byte-identical');
@@ -234,4 +317,9 @@ try {
     echo "Local MySQL quest book integration passed.\n";
 } finally {
     $db->exec('DROP DATABASE IF EXISTS `' . $schema . '`');
+    if (isset($privateFile) && is_file($privateFile)) unlink($privateFile);
+    if (isset($ordinaryFile) && is_file($ordinaryFile)) unlink($ordinaryFile);
+    $mediaDir = $fixtureDir . DIRECTORY_SEPARATOR . 'media';
+    if (is_dir($mediaDir)) rmdir($mediaDir);
+    rmdir($fixtureDir);
 }

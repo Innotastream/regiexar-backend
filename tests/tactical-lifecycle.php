@@ -94,7 +94,7 @@ final class MemoryConnection extends PDO
             foreach($params as$id)if(isset($this->mediaObjects[$id]['duration_ms']))$matches[]=['id'=>$id,...$this->mediaObjects[$id]];
             return $matches;
         }
-        if($sql==='UPDATE media_objects SET pending_delete_at = NULL WHERE id = :id AND pending_delete_at IS NOT NULL'){
+        if(str_starts_with($sql,'UPDATE media_objects SET pending_delete_at = NULL WHERE id = :id AND pending_delete_at IS NOT NULL')){
             if(isset($this->mediaObjects[$params[':id']]))$this->mediaObjects[$params[':id']]['pending_delete_at']=null;
             return [];
         }

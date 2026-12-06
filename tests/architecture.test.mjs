@@ -146,7 +146,7 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /if \(!\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
   assert.equal(JSON.parse(manifest).backendVersion, "0.19.37");
   assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.3");
-  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 30);
+  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 31);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
 });
@@ -159,8 +159,11 @@ test("le livre de quête dispose d’une route privée distincte des projections
     read("api/v1/online.php"),
   ]);
   assert.match(index, /if \(\$route === '\/api\/v1\/session\/quests'\) \{\s+serveQuestBook/);
+  assert.match(index, /if \(\$route === '\/api\/v1\/session\/quests\/images\/upload'\) \{\s+requireMethod\(\$method, \['POST'\]\);\s+uploadOnlineMedia\(\$connection, \$configuration, questImage: true\)/);
   assert.match(quests, /function serveQuestBook[\s\S]*?requireIdentity\(\$connection\)/);
   assert.match(quests, /CREATE TABLE IF NOT EXISTS quest_book_entries/);
+  assert.match(quests, /CREATE TABLE IF NOT EXISTS quest_book_media_refs/);
+  assert.match(quests, /function questBookReadImage[\s\S]*?questBookCanRead[\s\S]*?includeQuestImage: true/);
   for (const source of [domains, online]) {
     assert.doesNotMatch(source, /quest_book_(?:entries|receipts)|questBook(?:View|Projection|ReadEntries)/);
   }
@@ -473,7 +476,7 @@ test("les maintenances opportunistes sont non bloquantes et bornées", async () 
   assert.match(media, /LIMIT ' \. XAR_MEDIA_MAINTENANCE_CANDIDATES/g);
   assert.match(media, /onlineMediaRetentionPage\(\$connection, false, \$cursors\['unused'\]/);
   assert.match(media, /onlineMediaRetentionPage\(\$connection, true, \$cursors\['expired'\]/);
-  assert.match(media, /mediaDomainReferenceCount\(\$connection, \$id, true\)/);
+  assert.match(media, /mediaDomainReferenceCount\(\$connection, \$id, true, onlineMediaIsQuestImage\(\$current\)\)/);
 });
 
 test("le SSE adapte sa cadence, reprend par identifiant et désynchronise les reconnexions", async () => {
@@ -761,9 +764,10 @@ test("l’administrateur peut effacer définitivement une discussion inactive", 
   assert.match(deletion, /scheduleUnusedOnlineMediaDeletion/);
   const retirement = online.slice(online.indexOf("function scheduleUnusedOnlineMediaDeletion"), online.indexOf("function onlineMediaVisibleInPlayerState"));
   assert.match(retirement, /domainClockRecord\(\$connection, true\)/);
-  assert.match(retirement, /mediaRecord\(\$connection, \$id, true\)/);
+  assert.match(retirement, /mediaRecord\(\$connection, \$id, true, includeQuestImage: \$identity === null\)/);
   assert.match(retirement, /mediaDomainReferenceCount/);
   assert.match(online, /SELECT COUNT\(\*\) FROM image_reference_catalog WHERE media_id = :media_id AND active = 1/);
+  assert.match(online, /SELECT COUNT\(\*\) FROM quest_book_media_refs WHERE media_id = :media_id/);
   assert.match(studio, /requireMethod\(\$method, \['PATCH', 'DELETE'\]\)/);
 });
 
