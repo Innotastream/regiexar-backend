@@ -652,6 +652,31 @@ try {
         && !in_array($fieldNoteId, array_column($entryFor($gm)['notes'], 'id'), true),
         'The authorized author can edit and keep the annotation private after expansion');
 
+    $longText = str_repeat("La compagnie traverse les ruines, relève les cartes et compte les étages visités.\n", 80) . 'Dernière ligne du récit.';
+    $revisedLongText = str_repeat("Le scribe poursuit son enquête et recopie les événements de la dernière journée.\n", 100) . 'Fin du nouveau récit.';
+    $newLongQuest = [...$openQuest, 'title' => 'Le récit intégral', 'blocks' => [
+        ['id' => 'long-story', 'heading' => 'Journal de la compagnie', 'text' => $longText],
+    ]];
+    $longQuest = questBookCommand($db, $gm, questTestWrite('save-quest', $newLongQuest));
+    $longId = $longQuest['questId'];
+    questTestCheck(questTestEntry($longQuest, $longId)['blocks'][0]['text'] === $longText,
+        'An older GM save persists a full chapter beyond four thousand characters');
+    $newLongChapter = ['heading' => 'Deuxième récit', 'text' => $revisedLongText];
+    $newBlock = questBookCommand($db, $gm, questTestWrite('save-chapter', $newLongChapter, $longId, 1));
+    $longChapter = questBookCommand($db, $gm, questTestWrite('save-chapter',
+        [...$newLongChapter, 'id' => 'long-story'], $longId, 2));
+    $snapshot = questTestEntry($longChapter, $longId)['history'][0];
+    questTestCheck($snapshot['text'] === $longText && questTestEntry($longChapter, $longId)['blocks'][0]['text'] === $revisedLongText,
+        'The editor and history both preserve full long chapter texts');
+    questBookCommand($db, $gm, ['action' => 'restore-history', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $longId,
+        'expectedRevision' => 3, 'history' => ['id' => $snapshot['id']]]);
+    $afterLong = questTestEntry(questBookView($db, $p1), $longId);
+    questTestCheck($afterLong['blocks'][0]['text'] === $longText && $afterLong['blocks'][1]['id'] === $newBlock['blockId']
+        && $afterLong['blocks'][1]['text'] === $revisedLongText,
+        'Restoring a large passage preserves the full text of both chapters on a fresh player read');
+    questTestRefuses($db, $gm, questTestWrite('save-summary', ['text' => $longText], $longId, 4), 422,
+        'The chapter limit change leaves the distinct summary bound intact');
+
     questTestCheck($legacy === $db->query('SELECT * FROM application_state')->fetchAll()
         && $domains === $db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),
         'Migration and all quest operations keep legacy state and projected domain records byte-identical');

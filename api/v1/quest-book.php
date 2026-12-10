@@ -79,11 +79,11 @@ function questBookExpectedRevision(int $current, mixed $expected): void
     }
 }
 
-function questBookText(mixed $value, int $maximum, bool $required = false): string
+function questBookText(mixed $value, ?int $maximum, bool $required = false): string
 {
     if (!is_string($value) || str_contains($value, "\0")) questBookInvalid();
-    $length = preg_match_all('/./us', $value);
-    if ($length === false || $length + preg_match_all('/[\x{10000}-\x{10ffff}]/u', $value) > $maximum) {
+    $length = $maximum === null ? preg_match('//u', $value) : preg_match_all('/./us', $value);
+    if ($length === false || ($maximum !== null && $length + preg_match_all('/[\x{10000}-\x{10ffff}]/u', $value) > $maximum)) {
         questBookInvalid();
     }
     $text = trim($value);
@@ -361,7 +361,7 @@ function questBookSaveQuest(?array $current, array $data, array $characters, int
         $older = $previous[$id] ?? [];
         $images = $older['images'] ?? [];
         $passages[$id] = [...$older, 'id' => $id, 'heading' => questBookText($block['heading'] ?? '', 120),
-            'text' => questBookText($block['text'] ?? null, 4000, $images === []), 'images' => $images];
+            'text' => questBookText($block['text'] ?? null, null, $images === []), 'images' => $images];
         if ($older !== [] && questBookChapterTextChanged($older, $passages[$id])) {
             $history = questBookRecordHistory($history, $author, 'chapter', $id, $older['heading'], $older['text']);
         }
@@ -450,7 +450,7 @@ function questBookSaveChapter(array $quest, array $data, array $roster, string $
     }
     $images = $current['images'] ?? [];
     $block = [...($current ?? []), 'id' => $id, 'heading' => questBookText($data['heading'] ?? '', 120),
-        'text' => questBookText($data['text'] ?? null, 4000, $images === []), 'images' => $images];
+        'text' => questBookText($data['text'] ?? null, null, $images === []), 'images' => $images];
     if ($canManage) {
         $visibility = array_key_exists('visibility', $data)
             ? questBookChoice($data['visibility'], ['readers', 'gm', 'selected']) : questBookChapterVisibility($block);
