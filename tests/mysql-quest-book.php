@@ -602,6 +602,56 @@ try {
         'Removing a restricted chapter does not unmask its public anchored notes');
     questTestRefuses($db, $p2, $noteOnChapter, 404, 'Deleting a restricted chapter does not expose a formerly accepted receipt');
 
+    $sealedText = 'La clef secrète était cachée sous le trône.';
+    $sealed = questBookCommand($db, $gm, $write('save-chapter', [
+        'heading' => 'En aparté', 'text' => $sealedText, 'visibility' => 'gm']));
+    $sealedBlock = $sealed['blockId'];
+    $sealedNote = questTestWrite('save-note', ['privacy' => 'public', 'block' => $sealedBlock,
+        'quote' => $sealedText, 'text' => 'Le gardien le savait depuis le premier soir.'], $scribeId);
+    $sealedNoteId = questBookCommand($db, $gm, $sealedNote)['noteId'];
+    $legacySealedNote = questBookCommand($db, $gm, [...$sealedNote, 'requestId' => bin2hex(random_bytes(16))])['noteId'];
+    $storedQuest = questBookCurrentEntry($db, $scribeId);
+    foreach ($storedQuest['notes'] as &$storedNote) {
+        if ($storedNote['id'] === $legacySealedNote) unset($storedNote['anchorAudience']);
+    }
+    unset($storedNote);
+    $rewrite = $db->prepare('UPDATE quest_book_entries SET payload = ? WHERE quest_id = ?');
+    $rewrite->execute([json_encode($storedQuest, JSON_THROW_ON_ERROR), $scribeId]);
+
+    questBookCommand($db, $gm, $write('save-chapter', ['id' => $sealedBlock, 'heading' => 'Message à la compagnie',
+        'text' => 'Rendez-vous demain en ville.', 'visibility' => 'readers']));
+    questTestCheck($chapter($p2, $sealedBlock)['text'] === 'Rendez-vous demain en ville.'
+        && !str_contains(json_encode($entryFor($p2), JSON_UNESCAPED_UNICODE), $sealedText)
+        && array_intersect([$sealedNoteId, $legacySealedNote], array_column($entryFor($p2)['notes'], 'id')) === []
+        && count(array_intersect([$sealedNoteId, $legacySealedNote], array_column($entryFor($gm)['notes'], 'id'))) === 2,
+        'Publishing a rewritten private chapter does not publish an older anchored note and its confidential quotation');
+    $historyId = $entryFor($gm)['history'][0]['id'];
+    questBookCommand($db, $gm, ['action' => 'restore-history', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $scribeId,
+        'expectedRevision' => $revision(), 'history' => ['id' => $historyId]]);
+    questTestCheck($chapter($p2, $sealedBlock)['text'] === $sealedText
+        && !in_array($sealedNoteId, array_column($entryFor($p2)['notes'], 'id'), true),
+        'Explicitly restoring a chapter text uses current chapter readership without exposing previously restricted notes');
+
+    $fieldNote = questTestWrite('save-note', ['characterId' => 'alpha', 'privacy' => 'public', 'block' => 'other',
+        'quote' => 'Commencer près du seuil.', 'text' => 'Préparer les chevaux.'], $scribeId);
+    $fieldNoteId = questBookCommand($db, $p1, $fieldNote)['noteId'];
+    questTestCheck(in_array($fieldNoteId, array_column($entryFor($p2)['notes'], 'id'), true),
+        'An unrestricted public chapter note remains available to other quest readers');
+    questBookCommand($db, $gm, $write('save-chapter', [...$base['blocks'][1], 'visibility' => 'selected', 'audience' => ['alpha']]));
+    $refine = questTestWrite('save-note', [...$fieldNote['note'], 'id' => $fieldNoteId,
+        'text' => 'Ne pas faire découvrir le refuge.'], $scribeId, 1);
+    questBookCommand($db, $p1, $refine);
+    questBookCommand($db, $gm, $write('save-chapter', [...$base['blocks'][1], 'visibility' => 'readers']));
+    $fieldOwner = array_column($entryFor($p1)['notes'], null, 'id')[$fieldNoteId];
+    questTestCheck(!in_array($fieldNoteId, array_column($entryFor($p2)['notes'], 'id'), true)
+        && $fieldOwner['text'] === $refine['note']['text'] && !array_key_exists('anchorAudience', $fieldOwner),
+        'An edit during restricted readership narrows the annotation without exposing internal readership metadata');
+    $privateRefine = questTestWrite('save-note', [...$refine['note'], 'privacy' => 'private'], $scribeId, 2);
+    questBookCommand($db, $p1, $privateRefine);
+    questTestCheck(in_array($fieldNoteId, array_column($entryFor($p1)['notes'], 'id'), true)
+        && !in_array($fieldNoteId, array_column($entryFor($gm)['notes'], 'id'), true),
+        'The authorized author can edit and keep the annotation private after expansion');
+
     questTestCheck($legacy === $db->query('SELECT * FROM application_state')->fetchAll()
         && $domains === $db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),
         'Migration and all quest operations keep legacy state and projected domain records byte-identical');
@@ -612,6 +662,7 @@ try {
     $db->exec('DROP DATABASE IF EXISTS `' . $schema . '`');
     if (isset($privateFile) && is_file($privateFile)) unlink($privateFile);
     if (isset($ordinaryFile) && is_file($ordinaryFile)) unlink($ordinaryFile);
+    if (isset($scribeFile) && is_file($scribeFile)) unlink($scribeFile);
     $mediaDir = $fixtureDir . DIRECTORY_SEPARATOR . 'media';
     if (is_dir($mediaDir)) rmdir($mediaDir);
     rmdir($fixtureDir);

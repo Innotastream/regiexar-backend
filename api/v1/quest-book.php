@@ -173,14 +173,21 @@ function questBookChapterVisibility(array $block): string
     return in_array($visibility, ['readers', 'gm', 'selected'], true) ? $visibility : 'gm';
 }
 
+function questBookChapterAudience(array $quest, ?array $block): ?array
+{
+    $visibility = $block === null ? 'readers' : questBookChapterVisibility($block);
+    if ($visibility === 'readers') return null;
+    if ($visibility !== 'selected') return [];
+    $audience = $block['audience'] ?? [];
+    return $quest['audience'] === [] ? $audience
+        : array_values(array_intersect($audience, [...$quest['audience'], questBookPersonalCharacterId($quest)]));
+}
+
 function questBookCanReadChapter(array $quest, array $block, array $allowed, bool $canManage): bool
 {
     if ($canManage) return true;
-    $visibility = questBookChapterVisibility($block);
-    if ($visibility !== 'selected') return $visibility === 'readers';
-    $readers = $quest['audience'] === [] ? array_keys($allowed)
-        : array_intersect([...$quest['audience'], questBookPersonalCharacterId($quest)], array_keys($allowed));
-    return array_intersect($block['audience'] ?? [], $readers) !== [];
+    $audience = questBookChapterAudience($quest, $block);
+    return $audience === null || array_intersect($audience, array_keys($allowed)) !== [];
 }
 
 function questBookFindChapter(array $quest, string $id): ?array
@@ -196,11 +203,30 @@ function questBookAuthorizeChapter(array $quest, string $id, array $allowed, boo
     return $block;
 }
 
-function questBookNoteAnchorIsHidden(array $quest, array $note, array $allowed): bool
+function questBookNoteAnchorIsHidden(array $quest, array $note, array $allowed, ?array $block): bool
 {
-    $block = questBookFindChapter($quest, $note['block'] ?? '');
-    return ($note['hiddenAnchor'] ?? false) === true
-        || ($block !== null && !questBookCanReadChapter($quest, $block, $allowed, false));
+    if (($note['hiddenAnchor'] ?? false) === true) return true;
+    $audience = questBookChapterAudience($quest, $block);
+    $savedAudience = $note['anchorAudience'] ?? null;
+    if ($savedAudience !== null) {
+        $readers = $audience ?? ($quest['audience'] !== [] ? [...$quest['audience'], questBookPersonalCharacterId($quest)]
+            : array_keys($allowed));
+        $audience = array_intersect($savedAudience, $readers);
+    }
+    return $audience !== null && array_intersect($audience, array_keys($allowed)) === [];
+}
+
+function questBookKeepEarlierNoteAudiences(array $quest): array
+{
+    $blocks = array_column($quest['blocks'], null, 'id');
+    // Older notes need the previous chapter scope before this write can reveal them.
+    foreach ($quest['notes'] as &$note) {
+        if (array_key_exists('anchorAudience', $note)) continue;
+        $audience = questBookChapterAudience($quest, $blocks[$note['block'] ?? ''] ?? null);
+        if ($audience !== null) $note['anchorAudience'] = $audience;
+    }
+    unset($note);
+    return $quest;
 }
 
 function questBookCanEditProgress(array $step, array $identity, bool $canManage, bool $canWrite): bool
@@ -265,14 +291,12 @@ function questBookProjection(array $entries, array $characters, array $identity)
             $blocks[$block['id']] = $view;
         }
         $notes = [];
-        $allChapterIds = array_fill_keys(array_column($quest['blocks'], 'id'), true);
+        $allChapters = array_column($quest['blocks'], null, 'id');
         foreach ($quest['notes'] as $note) {
             $mine = $note['authorId'] === $identity['id'];
             if ($note['privacy'] === 'private' && !$mine) continue;
-            $anchor = $note['block'] ?? '';
-            if (!$canManage && (($note['hiddenAnchor'] ?? false) === true
-                || (isset($allChapterIds[$anchor]) && !isset($blocks[$anchor])))) continue;
-            unset($note['authorId'], $note['hiddenAnchor']);
+            if (!$canManage && questBookNoteAnchorIsHidden($quest, $note, $allowed, $allChapters[$note['block'] ?? ''] ?? null)) continue;
+            unset($note['authorId'], $note['hiddenAnchor'], $note['anchorAudience']);
             $notes[] = [...$note, 'mine' => $mine];
         }
         $audience = $canManage || $canShare ? $quest['audience'] : array_values(array_intersect($quest['audience'], array_keys($allowed)));
@@ -318,6 +342,7 @@ function questBookView(PDO $connection, array $identity): array
 function questBookSaveQuest(?array $current, array $data, array $characters, int $expected, string $author = 'MJ'): array
 {
     questBookExpectedRevision($current['revision'] ?? 0, $expected);
+    if ($current !== null) $current = questBookKeepEarlierNoteAudiences($current);
     $audience = $data['audience'] ?? null;
     $blocks = $data['blocks'] ?? null;
     if (!is_array($audience) || !array_is_list($audience) || !is_array($blocks) || !array_is_list($blocks) || $blocks === []) {
@@ -448,6 +473,7 @@ function questBookSaveChapter(array $quest, array $data, array $roster, string $
     if ($current === null) {
         $quest['blocks'][] = $block;
     } else {
+        $quest = questBookKeepEarlierNoteAudiences($quest);
         $index = array_search($id, array_column($quest['blocks'], 'id'), true);
         $quest['blocks'][$index] = $block;
         if (questBookChapterTextChanged($current, $block)) {
@@ -475,6 +501,7 @@ function questBookRestoreHistory(array $quest, array $data, int $expected, strin
 function questBookShare(array $quest, array $data, array $characters, int $expected): array
 {
     questBookExpectedRevision($quest['revision'], $expected);
+    $quest = questBookKeepEarlierNoteAudiences($quest);
     $everyone = $data['everyone'] ?? null;
     $audience = $data['audience'] ?? null;
     if (!is_bool($everyone) || !is_array($audience) || !array_is_list($audience) || ($everyone && $audience !== [])) {
@@ -601,7 +628,8 @@ function questBookSaveNote(array $quest, array $data, array $identity, array $ch
 
     $note = $index === false ? null : $quest['notes'][$index];
     $blockId = $note['block'] ?? questBookReference($data['block'] ?? '', true);
-    if (!onlineIdentityIsGm($identity) && questBookNoteAnchorIsHidden($quest, $note ?? ['block' => $blockId], $characters)) {
+    $block = questBookFindChapter($quest, $blockId);
+    if (!onlineIdentityIsGm($identity) && questBookNoteAnchorIsHidden($quest, $note ?? [], $characters, $block)) {
         questBookMissing();
     }
     questBookExpectedRevision($note['revision'] ?? 0, $expected);
@@ -621,6 +649,10 @@ function questBookSaveNote(array $quest, array $data, array $identity, array $ch
             'authorName' => $characters[$characterId]['name'] ?? (string) ($identity['display_name'] ?? 'MJ'),
             'characterId' => $characterId, 'block' => $blockId, 'quote' => $quote];
     }
+    $anchorAudience = questBookChapterAudience($quest, $block);
+    $earlierAudience = $note['anchorAudience'] ?? null;
+    $note['anchorAudience'] = $anchorAudience === null ? $earlierAudience
+        : ($earlierAudience === null ? $anchorAudience : array_values(array_intersect($anchorAudience, $earlierAudience)));
     $note['revision'] = $expected + 1;
     $note['privacy'] = questBookChoice($data['privacy'] ?? null, ['private', 'public']);
     $note['text'] = questBookText($data['text'] ?? null, 4000, true);
@@ -737,7 +769,8 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
             if (!$canManage && $action === 'save-note' && $noteId !== null) {
                 $note = array_column($current['notes'], null, 'id')[$noteId] ?? null;
                 if ($note === null || $note['authorId'] !== $identity['id']
-                    || questBookNoteAnchorIsHidden($current, $note, $allowed)) questBookMissing();
+                    || questBookNoteAnchorIsHidden($current, $note, $allowed,
+                        questBookFindChapter($current, $note['block'] ?? ''))) questBookMissing();
             }
             if (!$canManage && $action === 'save-progress' && !empty($data['id'])) {
                 $step = array_column($current['progress'], null, 'id')[$data['id']] ?? null;
