@@ -6,6 +6,7 @@ const XAR_QUEST_IMAGE_MAXIMUM_BYTES = 5 * 1024 * 1024;
 const XAR_QUEST_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const XAR_QUEST_MAXIMUM_IMAGES_PER_PASSAGE = 8;
 const XAR_QUEST_MAXIMUM_IMAGES = 40;
+const XAR_QUEST_HISTORY_LIMIT = 40;
 const XAR_QUEST_CATEGORY_ORDER = ['main' => 0, 'secondary' => 1, 'personal' => 2];
 
 final class QuestBookError extends RuntimeException
@@ -148,6 +149,65 @@ function questBookCanShare(array $quest, array $allowedCharacters, array $identi
     return ($identity['effective_mode'] ?? '') === 'player' && isset($allowedCharacters[questBookPersonalCharacterId($quest)]);
 }
 
+function questBookScribeCharacter(array $quest, array $roster): ?array
+{
+    $character = $roster[$quest['scribe']['characterId'] ?? ''] ?? null;
+    $accountId = $quest['scribe']['accountId'] ?? '';
+    if ($character === null || $accountId === '' || $character['ownerId'] !== $accountId) return null;
+    return questBookCanRead($quest, [$character['id'] => $character], false) ? $character : null;
+}
+
+function questBookCanWrite(?array $scribe, array $identity): bool
+{
+    return $scribe !== null && ($identity['effective_mode'] ?? '') === 'player' && $scribe['ownerId'] === $identity['id'];
+}
+
+function questBookWriteForbidden(): never
+{
+    throw new QuestBookError(403, 'quest_book_write_forbidden', 'Ce passage ou ce récit est réservé au MJ et au scribe autorisé.');
+}
+
+function questBookChapterVisibility(array $block): string
+{
+    $visibility = $block['visibility'] ?? 'readers';
+    return in_array($visibility, ['readers', 'gm', 'selected'], true) ? $visibility : 'gm';
+}
+
+function questBookCanReadChapter(array $quest, array $block, array $allowed, bool $canManage): bool
+{
+    if ($canManage) return true;
+    $visibility = questBookChapterVisibility($block);
+    if ($visibility !== 'selected') return $visibility === 'readers';
+    $readers = $quest['audience'] === [] ? array_keys($allowed)
+        : array_intersect([...$quest['audience'], questBookPersonalCharacterId($quest)], array_keys($allowed));
+    return array_intersect($block['audience'] ?? [], $readers) !== [];
+}
+
+function questBookFindChapter(array $quest, string $id): ?array
+{
+    return array_column($quest['blocks'], null, 'id')[$id] ?? null;
+}
+
+function questBookAuthorizeChapter(array $quest, string $id, array $allowed, bool $canManage, bool $canWrite): array
+{
+    $block = questBookFindChapter($quest, $id);
+    if ($block === null || !questBookCanReadChapter($quest, $block, $allowed, $canManage)) questBookMissing();
+    if (!$canManage && (!$canWrite || ($block['scribeEditable'] ?? false) !== true)) questBookWriteForbidden();
+    return $block;
+}
+
+function questBookNoteAnchorIsHidden(array $quest, array $note, array $allowed): bool
+{
+    $block = questBookFindChapter($quest, $note['block'] ?? '');
+    return ($note['hiddenAnchor'] ?? false) === true
+        || ($block !== null && !questBookCanReadChapter($quest, $block, $allowed, false));
+}
+
+function questBookCanEditProgress(array $step, array $identity, bool $canManage, bool $canWrite): bool
+{
+    return $canManage || ($canWrite && ($step['authorId'] ?? null) === $identity['id']);
+}
+
 function questBookCharacterLabel(array $character): array
 {
     return ['id' => $character['id'], 'name' => $character['name']];
@@ -184,29 +244,52 @@ function questBookProjection(array $entries, array $characters, array $identity)
     foreach (questBookOrderedEntries($entries) as $quest) {
         if (!questBookCanRead($quest, $allowed, $canManage)) continue;
         $personalCharacter = $players[questBookPersonalCharacterId($quest)] ?? null;
+        $scribe = questBookScribeCharacter($quest, $characters);
+        $canWrite = questBookCanWrite($scribe, $identity);
         $canShare = questBookCanShare($quest, $allowed, $identity);
         $showShareCharacters = $showShareCharacters || $canShare;
-        $notes = [];
-        foreach ($quest['notes'] as $note) {
-            $mine = $note['authorId'] === $identity['id'];
-            if ($note['privacy'] === 'private' && !$mine) continue;
-            unset($note['authorId']);
-            $notes[] = [...$note, 'mine' => $mine];
-        }
-        $audience = $canManage || $canShare ? $quest['audience'] : array_values(array_intersect($quest['audience'], array_keys($allowed)));
-        $blocks = array_map(static function (array $block): array {
+        $blocks = [];
+        foreach ($quest['blocks'] as $block) {
+            if (!questBookCanReadChapter($quest, $block, $allowed, $canManage)) continue;
             $images = array_map(static function (array $image): array {
                 unset($image['mediaId']);
                 return $image;
             }, $block['images'] ?? []);
-            return [...$block, 'images' => $images];
-        }, $quest['blocks']);
-        unset($quest['sortOrder'], $quest['tone'], $quest['personalCharacterId']);
+            $scribeEditable = ($block['scribeEditable'] ?? false) === true;
+            $view = ['id' => $block['id'], 'heading' => $block['heading'], 'text' => $block['text'], 'images' => $images,
+                'canEdit' => $canManage || ($canWrite && $scribeEditable)];
+            if ($canManage) {
+                $view += ['visibility' => questBookChapterVisibility($block), 'audience' => $block['audience'] ?? [],
+                    'scribeEditable' => $scribeEditable];
+            }
+            $blocks[$block['id']] = $view;
+        }
+        $notes = [];
+        $allChapterIds = array_fill_keys(array_column($quest['blocks'], 'id'), true);
+        foreach ($quest['notes'] as $note) {
+            $mine = $note['authorId'] === $identity['id'];
+            if ($note['privacy'] === 'private' && !$mine) continue;
+            $anchor = $note['block'] ?? '';
+            if (!$canManage && (($note['hiddenAnchor'] ?? false) === true
+                || (isset($allChapterIds[$anchor]) && !isset($blocks[$anchor])))) continue;
+            unset($note['authorId'], $note['hiddenAnchor']);
+            $notes[] = [...$note, 'mine' => $mine];
+        }
+        $audience = $canManage || $canShare ? $quest['audience'] : array_values(array_intersect($quest['audience'], array_keys($allowed)));
+        $progress = array_map(static function (array $step) use ($identity, $canManage, $canWrite): array {
+            $canEdit = questBookCanEditProgress($step, $identity, $canManage, $canWrite);
+            unset($step['authorId']);
+            return [...$step, 'canEdit' => $canEdit];
+        }, $quest['progress']);
+        $history = $quest['history'] ?? [];
+        unset($quest['sortOrder'], $quest['tone'], $quest['personalCharacterId'], $quest['scribe'], $quest['history']);
         $quests[] = [...$quest, 'category' => questBookCategory($quest),
             'sharedWithAll' => $quest['audience'] === [], 'audience' => $audience,
             'personalCharacter' => $personalCharacter === null ? null : questBookCharacterLabel($personalCharacter),
-            'canShare' => $canShare,
-            'blocks' => $blocks, 'notes' => $notes];
+            'scribeCharacter' => $scribe === null ? null : questBookCharacterLabel($scribe),
+            'canShare' => $canShare, 'canWrite' => $canWrite, 'summary' => $quest['summary'] ?? '',
+            'blocks' => array_values($blocks), 'notes' => $notes, 'progress' => $progress,
+            ...($canManage ? ['history' => $history] : [])];
     }
     return ['ok' => true, 'canManage' => $canManage, 'quests' => $quests,
         'characters' => array_values(array_map('questBookCharacterLabel', $allowed)),
@@ -232,7 +315,7 @@ function questBookView(PDO $connection, array $identity): array
     }
 }
 
-function questBookSaveQuest(?array $current, array $data, array $characters, int $expected): array
+function questBookSaveQuest(?array $current, array $data, array $characters, int $expected, string $author = 'MJ'): array
 {
     questBookExpectedRevision($current['revision'] ?? 0, $expected);
     $audience = $data['audience'] ?? null;
@@ -244,14 +327,19 @@ function questBookSaveQuest(?array $current, array $data, array $characters, int
         if (!isset($characters[questBookReference($character)])) questBookInvalid('Un des lecteurs n’est plus disponible.');
     }
     $passages = [];
+    $history = $current['history'] ?? [];
     $previous = array_column($current['blocks'] ?? [], null, 'id');
     foreach ($blocks as $block) {
         if (!is_array($block)) questBookInvalid();
         $id = questBookReference($block['id'] ?? null);
         if (isset($passages[$id])) questBookInvalid('Chaque passage doit avoir un identifiant distinct.');
-        $images = $previous[$id]['images'] ?? [];
-        $passages[$id] = ['id' => $id, 'heading' => questBookText($block['heading'] ?? '', 120),
+        $older = $previous[$id] ?? [];
+        $images = $older['images'] ?? [];
+        $passages[$id] = [...$older, 'id' => $id, 'heading' => questBookText($block['heading'] ?? '', 120),
             'text' => questBookText($block['text'] ?? null, 4000, $images === []), 'images' => $images];
+        if ($older !== [] && questBookChapterTextChanged($older, $passages[$id])) {
+            $history = questBookRecordHistory($history, $author, 'chapter', $id, $older['heading'], $older['text']);
+        }
     }
     $previousCategory = questBookCategory($current ?? []);
     $category = array_key_exists('category', $data)
@@ -267,16 +355,121 @@ function questBookSaveQuest(?array $current, array $data, array $characters, int
         }
         if ($personalCharacterId !== '' && $audience !== []) $audience[] = $personalCharacterId;
     }
-    return [
+    $removedRestricted = array_filter(array_diff_key($previous, $passages),
+        static fn(array $block): bool => questBookChapterVisibility($block) !== 'readers');
+    $notes = $current['notes'] ?? [];
+    if ($removedRestricted !== []) {
+        $notes = array_map(static fn(array $note): array => isset($removedRestricted[$note['block'] ?? ''])
+            ? [...$note, 'hiddenAnchor' => true] : $note, $notes);
+    }
+    $quest = [...($current ?? []),
         'id' => $current['id'] ?? 'quest-' . bin2hex(random_bytes(16)), 'revision' => $expected + 1,
         'title' => questBookText($data['title'] ?? null, 100, true), 'place' => questBookText($data['place'] ?? '', 70),
         'status' => questBookChoice($data['status'] ?? null, ['active', 'paused', 'done']),
         'category' => $category,
-        ...($category === $previousCategory && isset($current['sortOrder']) ? ['sortOrder' => $current['sortOrder']] : []),
-        ...($personalCharacterId !== '' ? ['personalCharacterId' => $personalCharacterId] : []),
         'audience' => array_values(array_unique($audience)), 'blocks' => array_values($passages),
-        'progress' => $current['progress'] ?? [], 'notes' => $current['notes'] ?? [],
+        'progress' => $current['progress'] ?? [], 'notes' => $notes, 'history' => $history,
     ];
+    if ($category !== $previousCategory) unset($quest['sortOrder']);
+    if ($personalCharacterId !== '') $quest['personalCharacterId'] = $personalCharacterId;
+    else unset($quest['personalCharacterId']);
+    return $quest;
+}
+
+function questBookRecordHistory(array $history, string $author, string $kind, string $blockId, string $heading, string $text): array
+{
+    array_unshift($history, ['id' => 'history-' . bin2hex(random_bytes(16)), 'date' => gmdate('c'), 'authorName' => $author,
+        'kind' => $kind, 'blockId' => $blockId, 'heading' => $heading, 'text' => $text]);
+    return array_slice($history, 0, XAR_QUEST_HISTORY_LIMIT);
+}
+
+function questBookChapterTextChanged(array $before, array $after): bool
+{
+    return $before['heading'] !== $after['heading'] || $before['text'] !== $after['text'];
+}
+
+function questBookSaveScribe(array $quest, array $data, array $roster, int $expected): array
+{
+    questBookExpectedRevision($quest['revision'], $expected);
+    $id = questBookReference($data['characterId'] ?? null, true);
+    if ($id === '') {
+        unset($quest['scribe']);
+    } else {
+        $character = $roster[$id] ?? null;
+        if ($character === null || $character['ownerId'] === '' || !questBookCanRead($quest, [$id => $character], false)) {
+            questBookInvalid('Choisis un personnage de joueur qui peut lire cette quête.');
+        }
+        $quest['scribe'] = ['characterId' => $id, 'accountId' => $character['ownerId']];
+    }
+    $quest['revision']++;
+    return $quest;
+}
+
+function questBookSaveSummary(array $quest, array $data, int $expected, string $author): array
+{
+    questBookExpectedRevision($quest['revision'], $expected);
+    $text = questBookText($data['text'] ?? null, 4000);
+    $previous = $quest['summary'] ?? '';
+    if ($previous !== $text) {
+        $quest['history'] = questBookRecordHistory($quest['history'] ?? [], $author, 'summary', '', '', $previous);
+    }
+    return [...$quest, 'summary' => $text, 'revision' => $expected + 1];
+}
+
+function questBookSaveChapter(array $quest, array $data, array $roster, string $id, ?array $current, int $expected,
+    string $author, bool $canManage): array
+{
+    questBookExpectedRevision($quest['revision'], $expected);
+    if (!$canManage && array_intersect(['visibility', 'audience', 'scribeEditable'], array_keys($data)) !== []) {
+        questBookWriteForbidden();
+    }
+    $images = $current['images'] ?? [];
+    $block = [...($current ?? []), 'id' => $id, 'heading' => questBookText($data['heading'] ?? '', 120),
+        'text' => questBookText($data['text'] ?? null, 4000, $images === []), 'images' => $images];
+    if ($canManage) {
+        $visibility = array_key_exists('visibility', $data)
+            ? questBookChoice($data['visibility'], ['readers', 'gm', 'selected']) : questBookChapterVisibility($block);
+        $audience = $block['audience'] ?? [];
+        if (array_key_exists('audience', $data)) {
+            $audience = $data['audience'];
+            if (!is_array($audience) || !array_is_list($audience)) questBookInvalid();
+            $players = questBookPlayerCharacters($roster);
+            foreach ($audience as $character) {
+                if (!isset($players[questBookReference($character)])) questBookInvalid('Un des lecteurs n’est plus disponible.');
+            }
+        }
+        $editable = array_key_exists('scribeEditable', $data) ? $data['scribeEditable'] : ($block['scribeEditable'] ?? false);
+        if (!is_bool($editable)) questBookInvalid();
+        $block = [...$block, 'visibility' => $visibility,
+            'audience' => $visibility === 'selected' ? array_values(array_unique($audience)) : [], 'scribeEditable' => $editable];
+    } elseif ($current === null) {
+        $block += ['visibility' => 'readers', 'audience' => [], 'scribeEditable' => true];
+    }
+    if ($current === null) {
+        $quest['blocks'][] = $block;
+    } else {
+        $index = array_search($id, array_column($quest['blocks'], 'id'), true);
+        $quest['blocks'][$index] = $block;
+        if (questBookChapterTextChanged($current, $block)) {
+            $quest['history'] = questBookRecordHistory($quest['history'] ?? [], $author, 'chapter', $id, $current['heading'], $current['text']);
+        }
+    }
+    $quest['revision']++;
+    return $quest;
+}
+
+function questBookRestoreHistory(array $quest, array $data, int $expected, string $author): array
+{
+    questBookExpectedRevision($quest['revision'], $expected);
+    $id = questBookReference($data['id'] ?? null);
+    $snapshot = array_column($quest['history'] ?? [], null, 'id')[$id] ?? null;
+    if ($snapshot === null) questBookMissing();
+    if ($snapshot['kind'] === 'summary') return questBookSaveSummary($quest, $snapshot, $expected, $author);
+    $blockId = $snapshot['blockId'];
+    $current = questBookFindChapter($quest, $blockId);
+    if ($current === null) questBookMissing();
+    return questBookSaveChapter($quest, ['heading' => $snapshot['heading'], 'text' => $snapshot['text']],
+        [], $blockId, $current, $expected, $author, true);
 }
 
 function questBookShare(array $quest, array $data, array $characters, int $expected): array
@@ -367,17 +560,21 @@ function questBookChangeImage(PDO $connection, array $quest, array $command, arr
     return $quest;
 }
 
-function questBookSaveProgress(array $quest, array $data, int $expected): array
+function questBookSaveProgress(array $quest, array $data, int $expected, array $identity, string $author,
+    bool $canManage, bool $canWrite): array
 {
     questBookExpectedRevision($quest['revision'], $expected);
     $id = questBookReference($data['id'] ?? '', true);
     $index = $id === '' ? false : array_search($id, array_column($quest['progress'], 'id'), true);
     if ($id !== '' && $index === false) questBookMissing();
-    $step = ['id' => $id !== '' ? $id : 'step-' . bin2hex(random_bytes(16)), 'date' => questBookText($data['date'] ?? null, 50, true),
+    $previous = $index === false ? null : $quest['progress'][$index];
+    if ($previous !== null && !questBookCanEditProgress($previous, $identity, $canManage, $canWrite)) questBookWriteForbidden();
+    $step = [...($previous ?? ['authorId' => $identity['id'], 'authorName' => $author]),
+        'id' => $id !== '' ? $id : 'step-' . bin2hex(random_bytes(16)), 'date' => questBookText($data['date'] ?? null, 50, true),
         'title' => questBookText($data['title'] ?? null, 100, true), 'text' => questBookText($data['text'] ?? null, 4000, true)];
     if ($index === false) array_unshift($quest['progress'], $step);
     else $quest['progress'][$index] = $step;
-    $quest['status'] = questBookChoice($data['status'] ?? null, ['active', 'paused', 'done']);
+    if ($canManage) $quest['status'] = questBookChoice($data['status'] ?? $quest['status'], ['active', 'paused', 'done']);
     $quest['revision']++;
     return $quest;
 }
@@ -403,6 +600,10 @@ function questBookSaveNote(array $quest, array $data, array $identity, array $ch
     if ($id !== '' && ($index === false || $quest['notes'][$index]['authorId'] !== $identity['id'])) questBookMissing();
 
     $note = $index === false ? null : $quest['notes'][$index];
+    $blockId = $note['block'] ?? questBookReference($data['block'] ?? '', true);
+    if (!onlineIdentityIsGm($identity) && questBookNoteAnchorIsHidden($quest, $note ?? ['block' => $blockId], $characters)) {
+        questBookMissing();
+    }
     questBookExpectedRevision($note['revision'] ?? 0, $expected);
     if ($note === null) {
         $characterId = questBookReference($data['characterId'] ?? '', true);
@@ -410,7 +611,6 @@ function questBookSaveNote(array $quest, array $data, array $identity, array $ch
             || ($characterId !== '' && !isset($characters[$characterId]))) {
             questBookInvalid('Choisis une fiche que tu peux signer.');
         }
-        $blockId = questBookReference($data['block'] ?? '', true);
         $quote = questBookText($data['quote'] ?? '', 400);
         $passage = $blockId === '' ? false : array_search($blockId, array_column($quest['blocks'], 'id'), true);
         if (($blockId !== '' && $passage === false)
@@ -466,8 +666,9 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
 {
     $canManage = onlineIdentityIsGm($identity);
     $action = questBookChoice($command['action'] ?? null,
-        ['save-quest', 'save-progress', 'save-note', 'save-image', 'remove-image', 'move-quest', 'share-quest']);
-    if (!in_array($action, ['save-note', 'share-quest'], true) && !$canManage) {
+        ['save-quest', 'save-progress', 'save-note', 'save-image', 'remove-image', 'move-quest', 'share-quest',
+            'save-scribe', 'save-summary', 'save-chapter', 'restore-history']);
+    if (!$canManage && in_array($action, ['save-quest', 'move-quest', 'save-scribe', 'restore-history'], true)) {
         throw new QuestBookError(403, 'quest_book_mj_only', 'La gestion des quêtes est réservée au MJ.');
     }
     $requestId = $command['requestId'] ?? null;
@@ -480,6 +681,7 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
         'remove-image' => ['blockId' => questBookReference($command['blockId'] ?? null), 'imageId' => questBookReference($command['imageId'] ?? null)],
         'move-quest' => $command['move'] ?? null,
         'share-quest' => $command['share'] ?? null,
+        'restore-history' => $command['history'] ?? null,
         default => $command[substr($action, strlen('save-'))] ?? null,
     };
     if (!is_array($data)) questBookInvalid();
@@ -501,21 +703,48 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
         $allowed = questBookAllowedCharacters($roster, $identity);
         $current = questBookCurrentEntry($connection, is_array($replay) ? $replay['quest_id'] : $questId);
         $canRead = $current !== null && questBookCanRead($current, $allowed, $canManage);
+        $scribe = $canRead ? questBookScribeCharacter($current, $roster) : null;
+        $canWrite = questBookCanWrite($scribe, $identity);
+        $author = $canManage ? (string) ($identity['display_name'] ?? 'MJ') : ($scribe['name'] ?? '');
+        if (!$canManage && !$canWrite && in_array($action, ['save-progress', 'save-image', 'remove-image'], true)) {
+            throw new QuestBookError(403, 'quest_book_mj_only', 'La gestion des quêtes est réservée au MJ et au scribe désigné.');
+        }
+        if ($questId !== '' && !$canRead) questBookMissing();
+        if (!$canManage && !$canWrite && in_array($action, ['save-summary', 'save-chapter'], true)) questBookWriteForbidden();
         if ($action === 'share-quest') {
-            if (!$canRead) questBookMissing();
             if (!questBookCanShare($current, $allowed, $identity)) {
                 throw new QuestBookError(403, 'quest_book_share_forbidden', 'Seul le joueur du personnage concerné peut partager cette quête.');
             }
         }
+        if (is_array($replay) && !hash_equals($replay['signature'], $signature)) {
+            throw new QuestBookError(409, 'quest_book_request_conflict', 'Cette référence d’enregistrement a déjà été utilisée.');
+        }
+        $blockId = null;
+        $chapter = null;
+        if ($action === 'save-chapter') {
+            $requested = questBookReference($data['id'] ?? '', true);
+            $blockId = $requested !== '' ? $requested : 'chapter-' . substr(hash('sha256', $identity['id'] . ':' . $requestId), 0, 32);
+            if ($requested !== '' || is_array($replay)) {
+                $chapter = questBookAuthorizeChapter($current, $blockId, $allowed, $canManage, $canWrite);
+            }
+        } elseif ($action === 'save-image' || $action === 'remove-image') {
+            questBookAuthorizeChapter($current, $data['blockId'], $allowed, $canManage, $canWrite);
+        }
         if (is_array($replay)) {
             if (!$canRead) questBookMissing();
-            if (!hash_equals($replay['signature'], $signature)) {
-                throw new QuestBookError(409, 'quest_book_request_conflict', 'Cette référence d’enregistrement a déjà été utilisée.');
-            }
             $questId = $replay['quest_id'];
             $noteId = $replay['note_id'];
+            if (!$canManage && $action === 'save-note' && $noteId !== null) {
+                $note = array_column($current['notes'], null, 'id')[$noteId] ?? null;
+                if ($note === null || $note['authorId'] !== $identity['id']
+                    || questBookNoteAnchorIsHidden($current, $note, $allowed)) questBookMissing();
+            }
+            if (!$canManage && $action === 'save-progress' && !empty($data['id'])) {
+                $step = array_column($current['progress'], null, 'id')[$data['id']] ?? null;
+                if ($step === null) questBookMissing();
+                if (!questBookCanEditProgress($step, $identity, false, $canWrite)) questBookWriteForbidden();
+            }
         } else {
-            if ($questId !== '' && !$canRead) questBookMissing();
             $noteId = null;
             if ($action === 'move-quest') {
                 questBookMove($connection, $current, $data, $expected);
@@ -525,11 +754,19 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
                 } elseif ($action === 'share-quest') {
                     $next = questBookShare($current, $data, $roster, $expected);
                 } elseif ($action === 'save-progress') {
-                    $next = questBookSaveProgress($current, $data, $expected);
+                    $next = questBookSaveProgress($current, $data, $expected, $identity, $author, $canManage, $canWrite);
+                } elseif ($action === 'save-scribe') {
+                    $next = questBookSaveScribe($current, $data, $roster, $expected);
+                } elseif ($action === 'save-summary') {
+                    $next = questBookSaveSummary($current, $data, $expected, $author);
+                } elseif ($action === 'save-chapter') {
+                    $next = questBookSaveChapter($current, $data, $roster, $blockId, $chapter, $expected, $author, $canManage);
+                } elseif ($action === 'restore-history') {
+                    $next = questBookRestoreHistory($current, $data, $expected, $author);
                 } elseif ($action === 'save-image' || $action === 'remove-image') {
                     $next = questBookChangeImage($connection, $current, $command, $identity, $expected);
                 } else {
-                    $next = questBookSaveQuest($current, $data, $allowed, $expected);
+                    $next = questBookSaveQuest($current, $data, $allowed, $expected, $author);
                 }
                 $questId = $next['id'];
                 $payload = json_encode($next, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
@@ -546,7 +783,8 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
         }
         $result = questBookProjection(questBookReadEntries($connection), $roster, $identity);
         $connection->commit();
-        return [...$result, 'questId' => $questId, ...($noteId !== null ? ['noteId' => $noteId] : [])];
+        return [...$result, 'questId' => $questId, ...($noteId !== null ? ['noteId' => $noteId] : []),
+            ...($blockId !== null ? ['blockId' => $blockId] : [])];
     } catch (Throwable $error) {
         if ($connection->inTransaction()) $connection->rollBack();
         throw $error;
@@ -560,18 +798,43 @@ function questBookReadImage(PDO $connection, array $identity, string $questId, s
         $quest = questBookCurrentEntry($connection, $questId);
         if ($quest === null) questBookImageMissing();
         $canManage = onlineIdentityIsGm($identity);
-        $allowed = $canManage || $quest['audience'] === []
-            ? [] : questBookAllowedCharacters(questBookCharacterRoster($connection), $identity);
-        if (!questBookCanRead($quest, $allowed, $canManage)) questBookImageMissing();
         foreach ($quest['blocks'] as $block) {
             $image = array_column($block['images'] ?? [], null, 'id')[$imageId] ?? null;
             if ($image === null) continue;
+            $allowed = !$canManage && ($quest['audience'] !== [] || questBookChapterVisibility($block) === 'selected')
+                ? questBookAllowedCharacters(questBookCharacterRoster($connection), $identity) : [];
+            if (!questBookCanRead($quest, $allowed, $canManage) || !questBookCanReadChapter($quest, $block, $allowed, $canManage)) {
+                questBookImageMissing();
+            }
             $file = questBookImageFile(mediaRecord($connection, $image['mediaId'], includeQuestImage: true));
             if ($file === null) questBookImageMissing();
             $connection->commit();
             return $file;
         }
         questBookImageMissing();
+    } catch (Throwable $error) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $error;
+    }
+}
+
+function questBookAuthorizeImageUpload(PDO $connection, array $identity, mixed $questId, mixed $blockId): void
+{
+    if (onlineIdentityIsGm($identity)) return;
+    if ($questId === null || $blockId === null) {
+        throw new QuestBookError(403, 'quest_book_mj_only', 'Choisis un passage que tu peux illustrer.');
+    }
+    $questId = questBookReference($questId);
+    $blockId = questBookReference($blockId);
+    $connection->beginTransaction();
+    try {
+        $quest = questBookCurrentEntry($connection, $questId);
+        $roster = questBookCharacterRoster($connection);
+        $allowed = questBookAllowedCharacters($roster, $identity);
+        if ($quest === null || !questBookCanRead($quest, $allowed, false)) questBookMissing();
+        $canWrite = questBookCanWrite(questBookScribeCharacter($quest, $roster), $identity);
+        questBookAuthorizeChapter($quest, $blockId, $allowed, false, $canWrite);
+        $connection->commit();
     } catch (Throwable $error) {
         if ($connection->inTransaction()) $connection->rollBack();
         throw $error;

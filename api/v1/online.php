@@ -9393,8 +9393,15 @@ function onlineMediaIsQuestImage(array $record): bool
 
 function uploadOnlineMedia(PDO $connection, array $configuration, bool $abilitySound = false, bool $questImage = false): never
 {
-    $identity = $questImage ? requireGmIdentity($connection) : requireIdentity($connection);
-    if(str_starts_with(cleanMediaFilename((string)($_SERVER['HTTP_X_XAR_FILENAME']??'')),'item-docx-')
+    $identity = requireIdentity($connection);
+    if ($questImage) {
+        try {
+            questBookAuthorizeImageUpload($connection, $identity, $_GET['questId'] ?? null, $_GET['blockId'] ?? null);
+        } catch (QuestBookError $error) {
+            sendError($error->status, $error->getMessage(), $error->reason);
+        }
+    }
+    if(!$questImage&&str_starts_with(cleanMediaFilename((string)($_SERVER['HTTP_X_XAR_FILENAME']??'')),'item-docx-')
         &&((string)$identity['effective_mode']!=='gm'||(string)$identity['permanent_role']!=='gm'))sendError(403,'Les illustrations de documents sont réservées au MJ.','gm_required');
     @set_time_limit(900);
     $rawContentType = strtolower(trim(explode(';', (string) ($_SERVER['CONTENT_TYPE'] ?? 'application/octet-stream'))[0]));

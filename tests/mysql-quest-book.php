@@ -460,6 +460,148 @@ try {
         && questTestEntry(questBookView($db, $p1), $linkedId) === null,
         'Changing the category clears the personal association and its implicit access');
 
+    $scribeQuest = questTestWrite('save-quest', [...$base, 'title' => 'Journal de la compagnie']);
+    $scribeId = questBookCommand($db, $gm, $scribeQuest)['questId'];
+    $entryFor = fn(array $identity): array => questTestEntry(questBookView($db, $identity), $scribeId);
+    $revision = fn(): int => questBookCurrentEntry($db, $scribeId)['revision'];
+    $write = fn(string $action, array $data): array => questTestWrite($action, $data, $scribeId, $revision());
+    $assign = $write('save-scribe', ['characterId' => 'alpha']);
+    questTestRefuses($db, $p1, $assign, 403, 'A reader cannot appoint a scribe');
+    questTestRefuses($db, $gm, $write('save-scribe', ['characterId' => 'gamma']), 422,
+        'The GM cannot make scribe a character who cannot read the quest');
+    questBookCommand($db, $gm, $assign);
+    $scribeView = $entryFor($p1);
+    questTestCheck($scribeView['scribeCharacter'] === ['id' => 'alpha', 'name' => 'Alpha']
+        && $scribeView['canWrite'] && !$scribeView['canShare'] && !$scribeView['blocks'][0]['canEdit']
+        && !array_key_exists('scribe', $scribeView) && !array_key_exists('history', $scribeView)
+        && !$entryFor($p2)['canWrite'], 'Scribe can edit the quest within delegated rights and obtains no sharing or historic access');
+    questTestRefuses($db, $p2, $write('save-summary', ['text' => 'Texte injecté']), 403,
+        'A reader cannot edit the story summary');
+    questTestRefuses($db, $p1, $write('save-chapter', $base['blocks'][0]), 403,
+        'An old chapter remains locked until the GM enables scribe editing');
+    $summary = $write('save-summary', ['text' => 'Récit public aux lecteurs']);
+    questBookCommand($db, $p1, $summary);
+    questBookCommand($db, $p1, $write('save-summary', ['text' => 'Résumé actualisé']));
+    $state = $entryFor($gm);
+    questTestCheck($entryFor($p2)['summary'] === 'Résumé actualisé' && $state['history'][0]['kind'] === 'summary'
+        && $state['history'][0]['text'] === 'Récit public aux lecteurs' && $state['history'][0]['authorName'] === 'Alpha',
+        'The scribe updates the summary and only the GM can see its previous version');
+    $restoreSummary = ['action' => 'restore-history', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $scribeId,
+        'expectedRevision' => $revision(), 'history' => ['id' => $state['history'][0]['id']]];
+    questTestRefuses($db, $p1, $restoreSummary, 403, 'Scribe cannot restore history');
+    questBookCommand($db, $gm, $restoreSummary);
+    questTestCheck($entryFor($p2)['summary'] === 'Récit public aux lecteurs', 'The GM restores a prior summary as a new revision');
+
+    $createChapter = $write('save-chapter', ['heading' => 'Récit du scribe', 'text' => 'Un premier chapitre de la compagnie.']);
+    questTestRefuses($db, $p1, [...$createChapter, 'chapter' => [...$createChapter['chapter'], 'visibility' => 'gm']], 403,
+        'The scribe cannot set readership even when creating a chapter');
+    $createdChapter = questBookCommand($db, $p1, $createChapter);
+    $newBlock = $createdChapter['blockId'];
+    $chapter = fn(array $identity, string $block): ?array => array_column($entryFor($identity)['blocks'], null, 'id')[$block] ?? null;
+    questTestCheck(questBookCommand($db, $p1, $createChapter)['blockId'] === $newBlock
+        && array_column($entryFor($gm)['blocks'], 'id') === ['assembly', 'other', $newBlock]
+        && $chapter($gm, $newBlock)['visibility'] === 'readers' && $chapter($gm, $newBlock)['scribeEditable']
+        && $chapter($p1, $newBlock)['canEdit'] && !$chapter($p2, $newBlock)['canEdit']
+        && !array_key_exists('visibility', $chapter($p2, $newBlock)),
+        'A scribe chapter is appended once across retries and readers receive no permission metadata');
+    $noteOnChapter = $write('save-note', ['characterId' => 'beta', 'privacy' => 'public',
+        'block' => $newBlock, 'quote' => 'premier chapitre', 'text' => 'Une annotation ancrée visible pour le moment.']);
+    $noteOnChapter['expectedRevision'] = 0;
+    $chapterNote = questBookCommand($db, $p2, $noteOnChapter)['noteId'];
+    $edit = $write('save-chapter', ['id' => $newBlock, 'heading' => 'Nouveau titre', 'text' => 'Nouveau récit.']);
+    questBookCommand($db, $p1, $edit);
+    $snapshot = $entryFor($gm)['history'][0];
+    questTestCheck($snapshot['kind'] === 'chapter' && $snapshot['blockId'] === $newBlock
+        && $snapshot['heading'] === 'Récit du scribe' && $snapshot['text'] === 'Un premier chapitre de la compagnie.',
+        'The previous chapter text and title are stored in the GM history');
+
+    $scribeMediaId = str_repeat('S', 24);
+    $scribeFile = privateMediaDirectory() . DIRECTORY_SEPARATOR . $scribeMediaId . '.quest.png';
+    file_put_contents($scribeFile, $png);
+    $upload->execute([$scribeMediaId, basename($scribeFile), 'scribe.png', 'image/png', strlen($png), $p1['id']]);
+    questBookAuthorizeImageUpload($db, $gm, null, null);
+    questBookAuthorizeImageUpload($db, $p1, $scribeId, $newBlock);
+    try {
+        questBookAuthorizeImageUpload($db, $p2, $scribeId, $newBlock);
+        throw new RuntimeException('An ordinary reader received image upload authority');
+    } catch (QuestBookError $error) {
+        questTestCheck($error->status === 403, 'Only the scribe or GM can upload an illustration for an editable chapter');
+    }
+    $scribeAttach = [...$attach, 'questId' => $scribeId, 'blockId' => $newBlock, 'expectedRevision' => $revision(),
+        'requestId' => bin2hex(random_bytes(16)), 'image' => ['mediaId' => $scribeMediaId, 'caption' => 'Illustration privée']];
+    questBookCommand($db, $p1, $scribeAttach);
+    $scribeImage = $chapter($gm, $newBlock)['images'][0]['id'];
+    questTestCheck(file_get_contents(questBookReadImage($db, $p2, $scribeId, $scribeImage)['path']) === $png,
+        'The chapter reader may read the scribe illustration before its readership is restricted');
+    $hide = $write('save-chapter', ['id' => $newBlock, 'heading' => 'Nouveau titre', 'text' => 'Nouveau récit.',
+        'visibility' => 'selected', 'audience' => ['alpha', 'gamma'], 'scribeEditable' => true]);
+    questBookCommand($db, $gm, $hide);
+    questTestCheck($chapter($p2, $newBlock) === null && $entryFor($p2)['notes'] === []
+        && in_array($chapterNote, array_column($entryFor($gm)['notes'], 'id'), true)
+        && questTestEntry(questBookView($db, $p3), $scribeId) === null,
+        'A chapter selection filters the text, sommaire and anchored notes inside the existing quest readership');
+    questTestImageMissing($db, $p2, $scribeId, $scribeImage, 'A reader cannot reuse a chapter image after losing chapter access');
+    questTestImageMissing($db, $p3, $scribeId, $scribeImage, 'Chapter selection cannot grant access beyond the quest readers');
+    $originalGamma = array_column($domains, 'payload', 'domain_key')['character:gamma'];
+    $gamma = json_decode($originalGamma, true, 32, JSON_THROW_ON_ERROR);
+    $updateOwner->execute([json_encode([...$gamma, 'ownerPlayerId' => 'p2'], JSON_THROW_ON_ERROR), 'character:gamma']);
+    questTestCheck($chapter($p2, $newBlock) === null, 'Two characters under one account cannot combine different readerships');
+    $updateOwner->execute([$originalGamma, 'character:gamma']);
+    questTestRefuses($db, $p2, $noteOnChapter, 404, 'A previously accepted note receipt reveals no newly hidden chapter');
+    questTestRefuses($db, $p2, [...$noteOnChapter, 'requestId' => bin2hex(random_bytes(16))], 404,
+        'A new note cannot be anchored to a chapter no longer visible');
+    $restore = ['action' => 'restore-history', 'requestId' => bin2hex(random_bytes(16)), 'questId' => $scribeId,
+        'expectedRevision' => $revision(), 'history' => ['id' => $snapshot['id']]];
+    questBookCommand($db, $gm, $restore);
+    $restored = $chapter($gm, $newBlock);
+    questTestCheck($restored['heading'] === $snapshot['heading'] && $restored['text'] === $snapshot['text']
+        && $restored['visibility'] === 'selected' && $restored['audience'] === ['alpha', 'gamma']
+        && $restored['images'][0]['id'] === $scribeImage && $entryFor($gm)['history'][0]['text'] === 'Nouveau récit.',
+        'Restoring chapter text preserves the current readership, editing rights and image and records the replaced text');
+
+    $gmStep = $write('save-progress', ['date' => 'Jour 1', 'title' => 'Évolution MJ', 'text' => 'Le premier jour.', 'status' => 'paused']);
+    questBookCommand($db, $gm, $gmStep);
+    $progress = ['date' => 'Jour 2', 'title' => 'Note du scribe', 'text' => 'Le deuxième jour.', 'status' => 'done'];
+    questBookCommand($db, $p1, $write('save-progress', $progress));
+    [$scribeStep, $gmStep] = $entryFor($p1)['progress'];
+    questTestCheck($scribeStep['authorName'] === 'Alpha' && $scribeStep['canEdit'] && !$gmStep['canEdit']
+        && !array_key_exists('authorId', $scribeStep) && $entryFor($p2)['status'] === 'paused'
+        && !$entryFor($p2)['progress'][0]['canEdit'], 'Scribe entries are signed and editable by their author without changing quest status');
+    questTestRefuses($db, $p1, $write('save-progress', [...$progress, 'id' => $gmStep['id']]), 403,
+        'Scribe cannot edit a dated entry by the GM');
+    questBookCommand($db, $p1, $write('save-progress', [...$progress, 'id' => $scribeStep['id'], 'text' => 'Évolution précisée.']));
+
+    $beforeWrite = $entryFor($gm);
+    $legacyWrite = [...$base, 'status' => $beforeWrite['status'], 'blocks' => $beforeWrite['blocks']];
+    questBookCommand($db, $gm, $write('save-quest', $legacyWrite));
+    $afterWrite = $entryFor($gm);
+    questTestCheck($afterWrite['scribeCharacter'] === $beforeWrite['scribeCharacter']
+        && $afterWrite['summary'] === $beforeWrite['summary'] && $afterWrite['history'] === $beforeWrite['history']
+        && $afterWrite['blocks'] === $beforeWrite['blocks'],
+        'An older GM save of the complete quest preserves chapter orders, chapter editing rights, summary, scribe and history');
+
+    $revisionBeforeRace = $revision();
+    $editorRace = questTestRace($db, $schema, $p1, [
+        $write('save-summary', ['text' => 'Paragraphe A']), $write('save-summary', ['text' => 'Paragraphe B'])]);
+    $editorStatuses = array_column($editorRace, 'status');
+    sort($editorStatuses);
+    questTestCheck($editorStatuses === [200, 409] && $revision() === $revisionBeforeRace + 1,
+        'Concurrent scribe edits serialize and the stale writer receives a revision conflict');
+    $updateOwner->execute([json_encode([...$character, 'ownerPlayerId' => 'p2'], JSON_THROW_ON_ERROR), 'character:alpha']);
+    questTestCheck($entryFor($p2)['scribeCharacter'] === null && !$entryFor($p2)['canWrite'],
+        'Transferring the character does not transfer scribe authority with it');
+    questTestRefuses($db, $p2, $write('save-summary', ['text' => 'Tentative non autorisée']), 403,
+        'The new owner cannot use the former owner’s delegation');
+    $updateOwner->execute([$originalCharacter, 'character:alpha']);
+    questBookCommand($db, $gm, $write('save-scribe', ['characterId' => '']));
+    questTestRefuses($db, $p1, $summary, 403, 'An already accepted scribe command cannot replay after delegation is revoked');
+    questTestRefuses($db, $p1, $scribeAttach, 403, 'An upload receipt cannot reopen image editing after revocation');
+    questBookCommand($db, $gm, $write('save-quest', [...$base, 'status' => 'paused']));
+    questTestCheck($entryFor($p1)['notes'] === [] && $entryFor($p2)['notes'] === []
+        && in_array($chapterNote, array_column($entryFor($gm)['notes'], 'id'), true),
+        'Removing a restricted chapter does not unmask its public anchored notes');
+    questTestRefuses($db, $p2, $noteOnChapter, 404, 'Deleting a restricted chapter does not expose a formerly accepted receipt');
+
     questTestCheck($legacy === $db->query('SELECT * FROM application_state')->fetchAll()
         && $domains === $db->query('SELECT * FROM application_domains ORDER BY domain_key')->fetchAll(),
         'Migration and all quest operations keep legacy state and projected domain records byte-identical');
