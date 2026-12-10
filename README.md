@@ -1,3 +1,11 @@
+## Candidat backend 0.19.39 pour le client 4.5.5 — 10 décembre 2026
+
+Le build `client-4-5-5-scribe-correctifs-20261210-1` ajoute la délégation au scribe, le résumé, l’historique de rédaction et les chapitres à lectorat restreint. Révéler un chapitre conserve les droits de lecture des annotations rédigées en accès restreint. Les longs récits peuvent être enregistrés, modifiés et restaurés sans le plafond de 4 000 caractères par chapitre.
+
+Les dons d’objets par les joueurs revérifient la visibilité du destinataire à la confirmation et emploient l’arrondi de la carte au bord du brouillard. Une confirmation déjà enregistrée n’effectue le transfert qu’une fois.
+
+Les nouvelles connexions exigent le client **4.5.5**. Les sessions de la génération précédente disposent d’une fenêtre de relève de 30 secondes. Le schéma reste en version **31**.
+
 ## Backend 0.19.38 pour le client 4.5.4 — 6 décembre 2026
 
 Le build `client-4-5-4-livre-illustre-20261206-1` protège les illustrations par les droits du Livre de Quête. Le MJ organise les chapitres et attribue les quêtes personnelles. Le joueur du personnage concerné peut partager sa quête ou retirer l’accès.

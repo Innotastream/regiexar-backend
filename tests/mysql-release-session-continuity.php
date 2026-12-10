@@ -59,7 +59,7 @@ try {
         expires_at DATETIME(3) NOT NULL, last_seen_at DATETIME(3) NOT NULL,
         KEY account_generation (account_id, backend_version)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE live_connections (id VARCHAR(128) PRIMARY KEY, session_token_hash BINARY(32) NOT NULL) ENGINE=InnoDB');
-    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.37', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
+    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.38', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
     $account = $db->prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, NULL)');
     $session = $db->prepare("INSERT INTO auth_sessions VALUES (?, ?, ?, 1, ?, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
         DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 45 SECOND))");
@@ -67,11 +67,11 @@ try {
 
     $sessions = [
         ['a', 'gm', 'gm', '0.19.34'],
-        ['b', 'player', 'player', '0.19.37'],
+        ['b', 'player', 'player', '0.19.38'],
         ['c', 'old', 'gm', '0.19.33'],
         ['d', 'gm', 'gm', '0.19.33'],
-        ['e', 'new', 'gm', '0.19.38'],
-        ['f', 'new', 'gm', '0.19.37'],
+        ['e', 'new', 'gm', '0.19.39'],
+        ['f', 'new', 'gm', '0.19.38'],
     ];
     foreach ($sessions as [$letter, $id, $mode, $generation]) {
         if (!in_array($letter, ['d', 'f'], true)) $account->execute([$id, $id, $id, $mode, $mode === 'gm' ? 1 : 0]);
@@ -81,8 +81,8 @@ try {
     }
 
     synchronizeBackendRelease($db);
-    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.38.');
-    foreach (['a' => '0.19.34', 'b' => '0.19.37', 'c' => '0.19.33', 'd' => '0.19.33'] as $letter => $generation) {
+    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.39.');
+    foreach (['a' => '0.19.34', 'b' => '0.19.38', 'c' => '0.19.33', 'd' => '0.19.33'] as $letter => $generation) {
         $identity = resolveSession($db, str_repeat($letter, 43));
         sessionCheck($identity['session_backend_version'] === $generation && $identity['takeover_requested_at'] !== null
             && backendSessionNeedsHandoff($identity), "La session $generation reçoit la demande de relève.");
@@ -94,9 +94,9 @@ try {
 
     foreach (['a', 'b', 'e'] as $letter) {
         $_SERVER['HTTP_X_XAR_SESSION'] = str_repeat($letter, 43);
-        $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.5.4';
+        $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.5.5';
         requireSupportedClient([]);
-        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.2', '4.5.3', '4.5.5', '', '4.5.4-beta'] as $version) {
+        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.2', '4.5.3', '4.5.4', '4.5.6', '', '4.5.5-beta'] as $version) {
             $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
             try {
                 requireSupportedClient([]);
