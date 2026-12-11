@@ -228,6 +228,24 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
         $canManage)];
 }
 
+function walletEmergencyBalances(PDO $connection, array $identity): object
+{
+    $query = "SELECT c.domain_key, w.payload AS wallet_payload FROM application_domains c "
+        . "LEFT JOIN character_wallets w ON w.character_key = c.domain_key "
+        . "WHERE c.domain_key LIKE 'character:%' "
+        . "AND NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.ownerPlayerId')), '') NOT IN ('null', '') "
+        . "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.sheetKind')), '') != 'notes'";
+    $all = onlineIdentityIsGm($identity);
+    $statement = $connection->prepare($query . ($all ? '' : " AND BINARY JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.ownerPlayerId')) = ?"));
+    $statement->execute($all ? [] : [$identity['id']]);
+    $wallets = [];
+    foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $state = jsonColumn($row['wallet_payload'], walletInitialState());
+        $wallets[substr($row['domain_key'], strlen('character:'))] = ['coins' => walletCanonicalCoins($state['coins'])];
+    }
+    return (object) $wallets;
+}
+
 function walletCredit(array &$state, array $coins): void
 {
     $credit = walletCoinValue($coins);
@@ -319,28 +337,30 @@ function walletCommand(PDO $connection, array $identity, array $body): array
     $characterId = walletReference($body['characterId'] ?? null, 180);
     $requestId = walletReference($body['requestId'] ?? null, 80);
     $action = $body['action'] ?? null;
+    $recovering = $action === 'import-balance';
     $playerOnly = in_array($action, ['withdraw', 'request-count', 'request-deposit'], true);
-    if (!$playerOnly && !in_array($action, ['credit', 'refill', 'steal', 'set-counterfeit', 'approve-count', 'reject-count',
+    if (!$recovering && !$playerOnly && !in_array($action, ['credit', 'refill', 'steal', 'set-counterfeit', 'approve-count', 'reject-count',
         'approve-deposit', 'reject-deposit'], true)) {
         walletInvalid();
     }
     $canManage = onlineIdentityIsGm($identity);
-    if (!$playerOnly && !$canManage) walletGmOnly();
-    $coins = in_array($action, ['withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit'], true)
-        ? walletRequestCoins($body['coins'] ?? null, $action === 'set-counterfeit') : [];
-    if ($action === 'request-deposit' && walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) walletInvalid();
+    if (!$recovering && !$playerOnly && !$canManage) walletGmOnly();
+    $coins = $recovering || in_array($action, ['withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit'], true)
+        ? walletRequestCoins($body['coins'] ?? null, $recovering || $action === 'set-counterfeit') : [];
+    $expected = $recovering ? walletCoinValue(walletRequestCoins($body['expectedCoins'] ?? null, true)) : null;
+    if (($recovering || $action === 'request-deposit') && walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) walletInvalid();
     $decisionId = match ($action) {
         'approve-count', 'reject-count' => walletReference($body['countRequestId'] ?? null, 80),
         'approve-deposit', 'reject-deposit' => walletReference($body['depositRequestId'] ?? null, 80),
         default => null,
     };
-    $signature = hash('sha256', json_encode([$action, $coins, $decisionId], JSON_THROW_ON_ERROR));
+    $signature = hash('sha256', json_encode($recovering ? [$action, $coins, $expected] : [$action, $coins, $decisionId], JSON_THROW_ON_ERROR));
     $characterKey = 'character:' . $characterId;
     $connection->beginTransaction();
     try {
         // Lock the authority record so a concurrent reassignment cannot overtake the ownership check.
         $character = walletLockCharacter($connection, $characterKey);
-        if ($playerOnly && !walletOwnsCharacter($identity, $character)) walletMissing();
+        if (($playerOnly || ($recovering && !$canManage)) && !walletOwnsCharacter($identity, $character)) walletMissing();
         $state = walletReadState($connection, $characterKey);
         $receiptKey = [$characterKey, $identity['id'], $requestId];
         $receipt = $connection->prepare(
@@ -354,7 +374,15 @@ function walletCommand(PDO $connection, array $identity, array $body): array
             }
         } else {
             $now = (int) floor(microtime(true) * 1000);
-            walletApplyAction($state, $action, $coins, $decisionId, $character, $now);
+            if ($recovering) {
+                $known = walletCoinValue($state['coins']);
+                if ($known !== $expected) {
+                    throw new WalletError(409, 'wallet_balance_changed', 'La bourse a changé. Vérifiez le solde actuel.');
+                }
+                $delta = walletCoinValue($coins) - $known;
+                if ($delta !== 0) walletApplyAction($state, $delta < 0 ? 'withdraw' : ($canManage ? 'credit' : 'request-deposit'),
+                    walletCoinsForValue(abs($delta)), null, $character, $now);
+            } else walletApplyAction($state, $action, $coins, $decisionId, $character, $now);
             walletWriteState($connection, $characterKey, $state);
             $saveReceipt = $connection->prepare(
                 'INSERT INTO character_wallet_receipts (character_key, account_id, request_id, signature) VALUES (?, ?, ?, ?)'
@@ -378,7 +406,9 @@ function serveWallet(PDO $connection, string $method, bool $headOnly): never
     try {
         $body = $method === 'POST' ? readJsonBody() : null;
         $result = $body !== null ? walletCommand($connection, $identity, $body)
-            : walletView($connection, $identity, $_GET['characterId'] ?? null);
+            : (($_GET['mode'] ?? null) === 'emergency'
+                ? ['wallets' => walletEmergencyBalances($connection, $identity)]
+                : walletView($connection, $identity, $_GET['characterId'] ?? null));
         sendJson(200, ['ok' => true, ...$result], $headOnly);
     } catch (WalletError $error) {
         sendError($error->status, $error->getMessage(), $error->reason);

@@ -10,7 +10,7 @@ function assertSharedGmCommands(source) {
   const guard = source.match(/if \(\$isGm && !in_array\(\$command, \[([^\]]+)\], true\) && !in_array\(\s*\$command,\s*\[([^\]]+)\],\s*true\s*\)\)/);
   assert.ok(guard, "la liste commune doit rester sous le contrôle du mode MJ");
   const parseCommands = (list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1]).sort();
-  assert.deepEqual(parseCommands(guard[1]), ["ability.mixture", "chrono", "map.animation", "map.time-weather", "rest.recover", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
+  assert.deepEqual(parseCommands(guard[1]), ["ability.mixture", "character.recover-pdf", "chrono", "map.animation", "map.time-weather", "rest.recover", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
   const actual = parseCommands(guard[2]);
   assert.equal(new Set(actual).size, actual.length, "aucune commande commune en double");
   assert.deepEqual(actual.sort(), [...expectedSharedGmCommands].sort());
@@ -38,6 +38,7 @@ PHP_SOURCES.push('api/v1/item-destruction.php','tests/item-destruction.php');
 PHP_SOURCES.push('api/v1/terrain-effects.php','tests/terrain-effects.php');
 PHP_SOURCES.push('api/v1/spell-visuals.php','tests/spell-visuals.php');
 PHP_SOURCES.push('api/v1/map-animation-recipes.php','tests/map-animation-recipes.php');
+PHP_SOURCES.push('api/v1/character-pdf-recovery.php','tests/character-pdf-recovery.php');
 
 function balancedPhpDelimiters(source) {
   const code = phpBlocks(source);
@@ -874,7 +875,7 @@ test("une ancienne restauration complète ne peut plus remettre une fiche joueur
   assert.match(online, /function playerCharacterPatchChangesCurrent/);
   assert.match(patch, /legacyWholePlayerCharacterPatch\(\$patch\)/);
   assert.match(patch, /stale_full_character_patch/);
-  assert.match(patch, /if \(!\$legacyWholePatch\)[\s\S]*?playerCharacterPatch/);
+  assert.match(patch, /if \(!\$legacyWholePatch && !\$resourceImport\)[\s\S]*?playerCharacterPatch/);
 });
 
 test("un patch partiel conserve les autres ressources, stats et valeurs de fatigue", async () => {

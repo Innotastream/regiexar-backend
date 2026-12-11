@@ -2858,6 +2858,7 @@ function playerCharacterPatch(array $current, array $patch): array
 }
 
 require_once __DIR__ . '/character-resource-import.php';
+require_once __DIR__ . '/character-pdf-recovery.php';
 
 function legacyWholePlayerCharacterPatch(array $patch): bool
 {
@@ -7177,7 +7178,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series'], true) && !in_array(
+        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series','character.recover-pdf'], true) && !in_array(
             $command,
             ['timer.delete', 'luck.reset', 'unit.friendly-fire', 'mechanics.command', 'passage.create', 'passage.visibility', 'passage.edit', 'passage.link', 'passage.remove', 'passage.use', 'ensure-player', 'admin.character.delete', 'token.move', 'token.mount', 'door.interact', 'rest.announce', 'item.category.create', 'item.template.delete', 'item.quick.create', 'item.equipment.create', 'item.equipment.update', 'item.equipment.set', 'item.equipment.set.delete', 'item.equipment.equip', 'item.vessel.request','item.vessel.resolve','item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate','item.template.create', 'item.template.update', 'item.spawn', 'item.move', 'item.configure', 'item.transfer', 'item.drop', 'item.pickup', 'item.loot', 'item.favorite.set', 'item.consume', 'item.effects.rest', 'item.destroy', 'tokens.layers', 'tokens.transform', 'token.clone', 'token.reinforce', 'token.conditions.update', 'character.conditions.update', 'light.carry', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond', 'token.roll', 'roll.reveal', 'combat.effect.remove', 'combat.effect.stack', 'combat.effect.periodic-hp', 'combat.dot.resolve', 'action.undo', 'token.attack', 'token.attack.oppose', 'token.attack.area.oppose', 'token.attack.resolve', 'token.attack.area.resolve', 'ping'],
             true
@@ -7468,6 +7469,75 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     $commandActionAlreadyLogged = true;
                 }
             }
+        } elseif ($command === 'character.recover-pdf') {
+            $characterId = is_string($arguments['characterId'] ?? null) ? $arguments['characterId'] : '';
+            $characterKey = 'character:' . $characterId;
+            if (!validApplicationDomainKey($characterKey)) {
+                rejectOnlineCommand($connection, 403, 'Cette fiche ne vous appartient pas.', 'character_forbidden');
+            }
+            $records = array_replace($records, applicationDomainRecords($connection, [$characterKey]));
+            $character = applicationDomainPayload($records, $characterKey);
+            if (empty($character['ownerPlayerId']) || ($character['sheetKind'] ?? '') === 'notes'
+                || !$isGm && $character['ownerPlayerId'] !== $accountId) {
+                rejectOnlineCommand($connection, 403, 'Cette fiche ne vous appartient pas.', 'character_forbidden');
+            }
+            $recoveryScene = null;
+            $activity = [];
+            try {
+                if (characterPdfRecoveryUsesScene($arguments['recovery'] ?? null)) {
+                    $context = $arguments['recovery']['context'] ?? null;
+                    $requested = $context['sceneId'] ?? '';
+                    if (!is_string($requested) || !validApplicationDomainKey('scene:' . $requested)
+                        || !is_string($context['combatId'] ?? null) || !$isGm && $requested !== $sceneId) {
+                        rejectCharacterPdfRecovery(409, 'character_resources_changed');
+                    }
+                    $initiativeKey = 'initiative:' . $requested;
+                    $records = array_replace($records, applicationDomainRecords($connection, ['scene:' . $requested, $initiativeKey, 'activity']));
+                    if (!isset($records['scene:' . $requested])) rejectCharacterPdfRecovery(409, 'character_resources_changed');
+                    $initiative = applicationDomainPayload($records, $initiativeKey);
+                    $combatId = ($initiative['active'] ?? false) === true ? ($initiative['combatId'] ?? '') : '';
+                    if ($context['combatId'] !== $combatId) rejectCharacterPdfRecovery(409, 'character_resources_changed');
+                    $recoveryScene = ['id' => $requested, 'initiative' => $initiative];
+                    $activity = applicationDomainPayload($records, 'activity');
+                }
+                $recovered = recoverApplicationCharacterFromPdf($character, $arguments, $recoveryScene, $activity['actionTimers'] ?? [], $isGm);
+            } catch (CharacterResourceImportError $error) {
+                rejectOnlineCommand($connection, $error->status, $error->getMessage(), $error->reason);
+            }
+            $timersChanged = $recoveryScene !== null && $recovered['timers'] !== ($activity['actionTimers'] ?? []);
+            if ($timersChanged) {
+                $activity['actionTimers'] = $recovered['timers'];
+                queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+            }
+            if ($recovered['changed'] !== []) {
+                $character = $recovered['character'];
+                $character['_updatedAt'] = (int) floor(microtime(true) * 1000);
+                if (isset($recovered['changed']['initiativeBonus'])) {
+                    $modifier = -(int) $character['initiativeBonus'];
+                    $formula = '1d100' . ($modifier > 0 ? '+' . $modifier : ($modifier < 0 ? (string) $modifier : ''));
+                    foreach ($character['shortcuts'] ?? [] as $index => $shortcut) {
+                        if (($shortcut['kind'] ?? '') === 'initiative') $character['shortcuts'][$index]['formula'] = $formula;
+                    }
+                }
+                queueOnlineDomainUpsert($pending, $records, $characterKey, $character);
+                $tokenRecords = applicationCharacterTokenDomainRecords($connection, $characterId);
+                $records = array_replace($records, $tokenRecords);
+                $changedScenes = [];
+                foreach ($tokenRecords as $tokenKey => $record) {
+                    $token = synchronizeOnlineCharacterToken(applicationDomainPayload($records, $tokenKey), $character);
+                    queueOnlineDomainUpsert($pending, $records, $tokenKey, $token);
+                    $changedScenes[explode(':', $tokenKey, 3)[1]] = true;
+                }
+                if (isset($recovered['changed']['resources'])) {
+                    foreach (array_keys($changedScenes) as $changedScene) onlineReconcileCarriedLightsForScene($connection, $records, $pending, $changedScene);
+                }
+            }
+            if ($recovered['changed'] !== [] || $timersChanged) {
+                onlineAppendPlayerAction($connection, $records, $pending, $identity, $recoveryScene['id'] ?? $sceneId, [
+                    'kind' => 'character', 'characterName' => $character['name'], 'summary' => 'Reprend la fiche PDF',
+                ]);
+            }
+            $result['character'] = visibleCharacter($character);
         } elseif ($command === 'character.patch' || $command === 'character.import-resources') {
             $resourceImport = $command === 'character.import-resources';
             $rawPatch = $arguments['patch'] ?? null;

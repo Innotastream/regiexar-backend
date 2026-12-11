@@ -347,6 +347,28 @@ try {
         && $persisted['counterfeit'] === $converted['counterfeit']
         && $persisted['pendingDeposit']['coins'] === ['copper'=>0,'silver'=>9,'gold'=>1],
         'The next normal write persists previous denominations canonically without a migration.');
+
+    assertWallet((array) walletEmergencyBalances($db, $ada) === [], 'Le PDF ne récupère pas le solde d’un autre joueur.');
+    $known = ['copper'=>51,'silver'=>7,'gold'=>1];
+    $expectedKnown = ['ada'=>['coins'=>$known], 'boris'=>['coins'=>walletZeroCoins()]];
+    $playerRecovery = (array) walletEmergencyBalances($db, $boris);
+    $gmRecovery = (array) walletEmergencyBalances($db, $gm);
+    ksort($playerRecovery); ksort($gmRecovery);
+    assertWallet($playerRecovery === $expectedKnown && $gmRecovery === $expectedKnown, 'Les exports récupèrent seulement la valeur connue.');
+    $legacyRequest = $view($boris)['pendingDeposit'];
+    $write($gm, 'reject-deposit', ['depositRequestId'=>$legacyRequest['id']]);
+    $wantedBalance = ['copper'=>51,'silver'=>9,'gold'=>1];
+    refusesWallet(fn() => $write($ada, 'import-balance', ['coins'=>$wantedBalance,'expectedCoins'=>$known]), 404, 'wallet_not_found',
+        'La reprise de solde du PDF vérifie le propriétaire de la fiche.');
+    refusesWallet(fn() => $write($boris, 'import-balance', ['coins'=>$wantedBalance,'expectedCoins'=>['gold'=>1]]), 409, 'wallet_balance_changed',
+        'La reprise refuse un solde intermédiaire qui a changé.');
+    $fromPdf = $write($boris, 'import-balance', ['coins'=>$wantedBalance,'expectedCoins'=>$known]);
+    assertWallet($fromPdf['coins'] === $known && $fromPdf['pendingDeposit']['coins'] === ['copper'=>0,'silver'=>2,'gold'=>0],
+        'Le crédit demandé dans un PDF attend la validation du MJ.');
+    $decision = $write($gm, 'approve-deposit', ['depositRequestId'=>$fromPdf['pendingDeposit']['id']]);
+    assertWallet($decision['coins'] === $wantedBalance && $decision['counterfeit'] === $converted['counterfeit'],
+        'L’approbation applique le delta, préserve la valeur contrefaite et ne déclenche pas de comptage.');
+
     $db->exec("DELETE FROM application_domains WHERE domain_key = 'character:ada'");
     $setOwner($boris);
     assertWallet($view($boris)['coins'] === walletZeroCoins()
