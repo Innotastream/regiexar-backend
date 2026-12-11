@@ -3376,6 +3376,11 @@ function persistDomainChangesInTransaction(PDO $connection, array $identity, arr
                     : applicationArchiveIndependentAttacks($connection, $payload, $now);
             }
             upsertApplicationDomain($connection, $key, $payload, $nextRevision, $accountId !== '' ? $accountId : null);
+            if ($identity !== [] && $current !== null && str_starts_with($key, 'character:')
+                && ($current['payload']['ownerPlayerId'] ?? '') !== ($payload['ownerPlayerId'] ?? '')
+                && function_exists('walletClearCharacterRequests')) {
+                walletClearCharacterRequests($connection, $key);
+            }
         }
         insertDomainChange($connection, $globalRevision, $key, $nextRevision, (string) $change['operation']);
     }

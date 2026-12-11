@@ -70,7 +70,7 @@ function walletZeroCoins(): array
 function walletInitialState(): array
 {
     return ['actual' => walletZeroCoins(), 'coins' => walletZeroCoins(), 'counterfeit' => walletZeroCoins(),
-        'pendingCount' => null, 'countedAt' => null];
+        'pendingCount' => null, 'countedAt' => null, 'pendingDeposit' => null, 'lastDeposit' => null];
 }
 
 function walletRequestCoins(mixed $value, bool $allowEmpty = false): array
@@ -136,21 +136,47 @@ function walletReadState(PDO $connection, string $characterKey): array
     return jsonColumn($statement->fetchColumn(), walletInitialState());
 }
 
+function walletWriteState(PDO $connection, string $characterKey, array $state): void
+{
+    $pendingTimes = array_filter([$state['pendingCount']['requestedAt'] ?? null,
+        $state['pendingDeposit']['requestedAt'] ?? null], 'is_int');
+    $write = $connection->prepare(
+        'INSERT INTO character_wallets (character_key, payload, pending_requested_at) VALUES (?, ?, ?) '
+        . 'ON DUPLICATE KEY UPDATE payload = VALUES(payload), pending_requested_at = VALUES(pending_requested_at)'
+    );
+    $write->execute([$characterKey, json_encode($state, JSON_THROW_ON_ERROR),
+        $pendingTimes === [] ? null : min($pendingTimes)]);
+}
+
+function walletClearCharacterRequests(PDO $connection, string $characterKey): void
+{
+    $read = $connection->prepare('SELECT payload FROM character_wallets WHERE character_key = ?');
+    $read->execute([$characterKey]);
+    $state = jsonColumn($read->fetchColumn());
+    if ($state === []) return;
+    $state['pendingCount'] = $state['pendingDeposit'] = $state['lastDeposit'] = null;
+    walletWriteState($connection, $characterKey, $state);
+}
+
+function walletOwnedEvent(array $character, array $state, string $key): ?array
+{
+    $record = $state[$key] ?? null;
+    $accountId = $record['accountId'] ?? '';
+    if ($accountId === '' || $accountId !== ($character['ownerPlayerId'] ?? null)) return null;
+    unset($record['accountId']);
+    return $record;
+}
+
 function walletProjection(string $characterId, array $character, array $state, bool $canManage): array
 {
     $fortune = normalizeApplicationFortune($character['fortune'] ?? null);
     return ['characterId' => $characterId, 'fortune' => $fortune,
         'capacity' => XAR_WALLET_CAPACITY, 'refill' => walletRefillAllowance($fortune), 'coins' => $state['coins'],
-        'pendingCount' => walletPendingCount($character, $state),
+        'pendingCount' => walletOwnedEvent($character, $state, 'pendingCount'),
+        'pendingDeposit' => walletOwnedEvent($character, $state, 'pendingDeposit'),
+        'lastDeposit' => walletOwnedEvent($character, $state, 'lastDeposit'),
         'countedAt' => $state['countedAt'], ...($canManage ? ['actual' => $state['actual'],
             'counterfeit' => $state['counterfeit']] : [])];
-}
-
-function walletPendingCount(array $character, array $state): ?array
-{
-    $pending = $state['pendingCount'] ?? null;
-    if ($pending === null || ($pending['accountId'] ?? null) !== ($character['ownerPlayerId'] ?? null)) return null;
-    return ['id' => $pending['id'], 'requestedAt' => $pending['requestedAt']];
 }
 
 function walletView(PDO $connection, array $identity, mixed $rawId): array
@@ -163,15 +189,22 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
             . 'JOIN application_domains c ON c.domain_key = w.character_key '
             . 'WHERE w.pending_requested_at IS NOT NULL ORDER BY w.pending_requested_at, w.character_key'
         )->fetchAll(PDO::FETCH_ASSOC);
-        $pending = [];
+        $pendingCounts = $pendingDeposits = [];
         foreach ($rows as $row) {
             $character = jsonColumn($row['character_payload']);
-            $count = walletPendingCount($character, jsonColumn($row['payload']));
-            if ($count === null) continue;
-            $pending[] = ['characterId' => substr($row['character_key'], strlen('character:')),
-                'characterName' => $character['name'] ?? '', ...$count];
+            $state = jsonColumn($row['payload']);
+            $entry = ['characterId' => substr($row['character_key'], strlen('character:')),
+                'characterName' => $character['name'] ?? ''];
+            $count = walletOwnedEvent($character, $state, 'pendingCount');
+            $deposit = walletOwnedEvent($character, $state, 'pendingDeposit');
+            if ($count !== null) $pendingCounts[] = [...$entry, ...$count];
+            if ($deposit !== null) $pendingDeposits[] = [...$entry, ...$deposit];
         }
-        return ['pendingCounts' => $pending];
+        $sort = static fn(array $left, array $right): int => ($left['requestedAt'] <=> $right['requestedAt'])
+            ?: strcmp($left['characterId'], $right['characterId']);
+        usort($pendingCounts, $sort);
+        usort($pendingDeposits, $sort);
+        return ['pendingCounts' => $pendingCounts, 'pendingDeposits' => $pendingDeposits];
     }
     $characterId = walletReference($rawId, 180);
     $statement = $connection->prepare(
@@ -187,10 +220,23 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
         $canManage)];
 }
 
-function walletApplyAction(array &$state, string $action, array $coins, ?string $countId,
+function walletCredit(array &$state, array $coins): void
+{
+    if (walletCoinValue($state['actual']) + walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) {
+        throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
+    }
+    foreach ($coins as $metal => $amount) {
+        $state['actual'][$metal] += $amount;
+        $state['coins'][$metal] += $amount;
+    }
+}
+
+function walletApplyAction(array &$state, string $action, array $coins, ?string $decisionId,
     array $character, int $now): void
 {
-    if (walletPendingCount($character, $state) === null) $state['pendingCount'] = null;
+    foreach (['pendingCount', 'pendingDeposit', 'lastDeposit'] as $key) {
+        if (walletOwnedEvent($character, $state, $key) === null) $state[$key] = null;
+    }
     switch ($action) {
         case 'refill':
             $capacity = walletCoinValue(XAR_WALLET_CAPACITY);
@@ -202,13 +248,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
             foreach (walletCoinsForValue($visibleCredit) as $metal => $amount) $state['coins'][$metal] += $amount;
             break;
         case 'credit':
-            foreach ($coins as $metal => $amount) {
-                $state['actual'][$metal] += $amount;
-                $state['coins'][$metal] += $amount;
-            }
-            if (walletCoinValue($state['actual']) > walletCoinValue(XAR_WALLET_CAPACITY)) {
-                throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
-            }
+            walletCredit($state, $coins);
             break;
         case 'withdraw':
         case 'steal':
@@ -232,7 +272,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
             break;
         case 'approve-count':
         case 'reject-count':
-            if (($state['pendingCount']['id'] ?? null) !== $countId) {
+            if (($state['pendingCount']['id'] ?? null) !== $decisionId) {
                 throw new WalletError(409, 'wallet_count_unavailable', 'Ce comptage n’est plus en attente.');
             }
             $state['pendingCount'] = null;
@@ -240,6 +280,25 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
                 $state['coins'] = $state['actual'];
                 $state['countedAt'] = $now;
             }
+            break;
+        case 'request-deposit':
+            if ($state['pendingDeposit'] !== null) {
+                throw new WalletError(409, 'wallet_deposit_pending', 'Un ajout est déjà en attente de validation.');
+            }
+            $state['pendingDeposit'] = ['id' => bin2hex(random_bytes(16)), 'requestedAt' => $now,
+                'accountId' => $character['ownerPlayerId'], 'coins' => $coins];
+            break;
+        case 'approve-deposit':
+        case 'reject-deposit':
+            $pending = $state['pendingDeposit'];
+            if (($pending['id'] ?? null) !== $decisionId) {
+                throw new WalletError(409, 'wallet_deposit_unavailable', 'Cet ajout n’est plus en attente.');
+            }
+            $approved = $action === 'approve-deposit';
+            if ($approved) walletCredit($state, $pending['coins']);
+            $state['lastDeposit'] = ['id' => $pending['id'], 'decidedAt' => $now, 'accountId' => $pending['accountId'],
+                'status' => $approved ? 'approved' : 'rejected', 'coins' => $pending['coins']];
+            $state['pendingDeposit'] = null;
             break;
     }
 }
@@ -249,17 +308,22 @@ function walletCommand(PDO $connection, array $identity, array $body): array
     $characterId = walletReference($body['characterId'] ?? null, 180);
     $requestId = walletReference($body['requestId'] ?? null, 80);
     $action = $body['action'] ?? null;
-    $playerOnly = in_array($action, ['withdraw', 'request-count'], true);
-    if (!$playerOnly && !in_array($action, ['credit', 'refill', 'steal', 'set-counterfeit', 'approve-count', 'reject-count'], true)) {
+    $playerOnly = in_array($action, ['withdraw', 'request-count', 'request-deposit'], true);
+    if (!$playerOnly && !in_array($action, ['credit', 'refill', 'steal', 'set-counterfeit', 'approve-count', 'reject-count',
+        'approve-deposit', 'reject-deposit'], true)) {
         walletInvalid();
     }
     $canManage = onlineIdentityIsGm($identity);
     if (!$playerOnly && !$canManage) walletGmOnly();
-    $coins = in_array($action, ['withdraw', 'credit', 'steal', 'set-counterfeit'], true)
+    $coins = in_array($action, ['withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit'], true)
         ? walletRequestCoins($body['coins'] ?? null, $action === 'set-counterfeit') : [];
-    $countId = in_array($action, ['approve-count', 'reject-count'], true)
-        ? walletReference($body['countRequestId'] ?? null, 80) : null;
-    $signature = hash('sha256', json_encode([$action, $coins, $countId], JSON_THROW_ON_ERROR));
+    if ($action === 'request-deposit' && walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) walletInvalid();
+    $decisionId = match ($action) {
+        'approve-count', 'reject-count' => walletReference($body['countRequestId'] ?? null, 80),
+        'approve-deposit', 'reject-deposit' => walletReference($body['depositRequestId'] ?? null, 80),
+        default => null,
+    };
+    $signature = hash('sha256', json_encode([$action, $coins, $decisionId], JSON_THROW_ON_ERROR));
     $characterKey = 'character:' . $characterId;
     $connection->beginTransaction();
     try {
@@ -279,13 +343,8 @@ function walletCommand(PDO $connection, array $identity, array $body): array
             }
         } else {
             $now = (int) floor(microtime(true) * 1000);
-            walletApplyAction($state, $action, $coins, $countId, $character, $now);
-            $write = $connection->prepare(
-                'INSERT INTO character_wallets (character_key, payload, pending_requested_at) VALUES (?, ?, ?) '
-                . 'ON DUPLICATE KEY UPDATE payload = VALUES(payload), pending_requested_at = VALUES(pending_requested_at)'
-            );
-            $write->execute([$characterKey, json_encode($state, JSON_THROW_ON_ERROR),
-                $state['pendingCount']['requestedAt'] ?? null]);
+            walletApplyAction($state, $action, $coins, $decisionId, $character, $now);
+            walletWriteState($connection, $characterKey, $state);
             $saveReceipt = $connection->prepare(
                 'INSERT INTO character_wallet_receipts (character_key, account_id, request_id, signature) VALUES (?, ?, ?, ?)'
             );
