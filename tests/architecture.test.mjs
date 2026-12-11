@@ -146,7 +146,7 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /if \(!\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
   assert.equal(JSON.parse(manifest).backendVersion, "0.19.39");
   assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.5");
-  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 31);
+  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 33);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
 });

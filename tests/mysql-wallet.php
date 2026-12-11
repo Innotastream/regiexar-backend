@@ -1,0 +1,200 @@
+<?php
+
+declare(strict_types=1);
+
+if (getenv('XAR_TEST_MYSQL_ALLOW_LOCAL') !== '1') {
+    echo "MySQL wallet test skipped: explicit local opt-in required.\n";
+    exit(0);
+}
+$dsn = (string) getenv('XAR_TEST_MYSQL_DSN');
+if (preg_match('/^mysql:host=127\.0\.0\.1;port=([1-9][0-9]{3,4});charset=utf8mb4$/D', $dsn, $port) !== 1
+    || (int) $port[1] > 65535) throw new RuntimeException('Explicit loopback DSN required.');
+
+require_once __DIR__ . '/../api/v1/domains.php';
+require_once __DIR__ . '/../api/v1/online.php';
+require_once __DIR__ . '/../api/v1/wallet.php';
+
+function assertWallet(bool $condition, string $label): void
+{
+    if (!$condition) throw new RuntimeException($label);
+    echo "PASS $label\n";
+}
+
+function refusesWallet(callable $action, int $status, string $reason, string $label): void
+{
+    try { $action(); }
+    catch (WalletError $error) {
+        assertWallet($error->status === $status && $error->reason === $reason, $label);
+        return;
+    }
+    throw new RuntimeException($label);
+}
+
+function walletTestCommand(string $action, array $fields = []): array
+{
+    return ['characterId' => 'ada', 'action' => $action, 'requestId' => bin2hex(random_bytes(16)), ...$fields];
+}
+
+$db = new PDO($dsn, (string) getenv('XAR_TEST_MYSQL_USER'), (string) getenv('XAR_TEST_MYSQL_PASSWORD'),
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$gm = ['id'=>'fiction-gm','permanent_role'=>'gm','effective_mode'=>'gm'];
+$ada = ['id'=>'fiction-ada','permanent_role'=>'player','effective_mode'=>'player'];
+$boris = ['id'=>'fiction-boris','permanent_role'=>'player','effective_mode'=>'player'];
+
+if (($argv[1] ?? '') === 'worker') {
+    $schema = $argv[2] ?? '';
+    if (preg_match('/^regie_wallet_[a-f0-9]{12}$/D', $schema) !== 1) throw new RuntimeException('Invalid fixture schema.');
+    $db->exec('USE `' . $schema . '`');
+    $command = json_decode(base64_decode($argv[3], true), true, 512, JSON_THROW_ON_ERROR);
+    try {
+        echo json_encode(['status'=>200, 'result'=>walletCommand($db, $ada, $command)], JSON_THROW_ON_ERROR);
+    } catch (WalletError $error) {
+        echo json_encode(['status'=>$error->status, 'reason'=>$error->reason], JSON_THROW_ON_ERROR);
+    }
+    exit(0);
+}
+
+function walletTestParallel(PDO $db, string $schema, array $commands): array
+{
+    $workers = [];
+    $db->beginTransaction();
+    walletLockCharacter($db, 'character:ada');
+    try {
+        foreach ($commands as $command) {
+            $worker = proc_open([PHP_BINARY, __FILE__, 'worker', $schema,
+                base64_encode(json_encode($command, JSON_THROW_ON_ERROR))], [1=>['pipe','w'], 2=>['pipe','w']], $pipes);
+            if (!is_resource($worker)) throw new RuntimeException('Wallet worker unavailable.');
+            $workers[] = [$worker, $pipes];
+        }
+    } finally {
+        $db->commit();
+    }
+    $results = [];
+    foreach ($workers as [$worker, $pipes]) {
+        $output = stream_get_contents($pipes[1]);
+        $errors = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        if (proc_close($worker) !== 0 || $errors !== '') throw new RuntimeException($output . $errors);
+        $results[] = json_decode($output, true, 512, JSON_THROW_ON_ERROR)['status'];
+    }
+    sort($results);
+    return $results;
+}
+
+$schema = 'regie_wallet_' . bin2hex(random_bytes(6));
+$db->exec('CREATE DATABASE `' . $schema . '` CHARACTER SET utf8mb4');
+try {
+    $db->exec('USE `' . $schema . '`');
+    $db->exec('CREATE TABLE schema_migrations (version INT PRIMARY KEY, name VARCHAR(120), checksum VARCHAR(64)) ENGINE=InnoDB');
+    $db->exec('CREATE TABLE application_domains (domain_key VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, '
+        . 'payload JSON NOT NULL) ENGINE=InnoDB');
+    $insert = $db->prepare('INSERT INTO application_domains VALUES (?, ?) ON DUPLICATE KEY UPDATE payload = VALUES(payload)');
+    $setOwner = static function (array $owner, int $fortune = 2) use ($insert): void {
+        $insert->execute(['character:ada', json_encode(['id'=>'ada','name'=>'Ada','ownerPlayerId'=>$owner['id'],
+            'fortune'=>$fortune], JSON_THROW_ON_ERROR)]);
+    };
+    $setOwner($ada);
+    $insert->execute(['character:boris', '{"id":"boris","name":"Boris","ownerPlayerId":"fiction-boris"}']);
+    migrateWallet($db);
+    migrateWallet($db);
+    assertWallet((int) $db->query('SELECT MAX(version) FROM schema_migrations')->fetchColumn() === 32,
+        'The standalone wallet migration is additive and repeatable.');
+    $view = static fn(array $viewer): array => walletView($db, $viewer, 'ada')['wallet'];
+    $write = static fn(array $actor, string $action, array $data = []): array =>
+        walletCommand($db, $actor, walletTestCommand($action, $data))['wallet'];
+    $gmAsPlayer = [...$gm, 'effective_mode'=>'player'];
+    $fakeGm = [...$ada, 'effective_mode'=>'gm'];
+    assertWallet($view($ada) === ['characterId'=>'ada','fortune'=>2,
+        'capacity'=>['copper'=>0,'silver'=>50,'gold'=>0], 'coins'=>walletZeroCoins(),
+        'pendingCount'=>null,'countedAt'=>null], 'An existing character has an empty wallet with the correct fortune cap.');
+    refusesWallet(fn() => $view($boris), 404, 'wallet_not_found', 'Another player cannot open the wallet.');
+    refusesWallet(fn() => $view($fakeGm), 404, 'wallet_not_found', 'An effective MJ badge is insufficient.');
+    refusesWallet(fn() => walletView($db, $gmAsPlayer, null), 403, 'wallet_mj_only', 'A permanent MJ in player mode cannot list counts.');
+    refusesWallet(fn() => $write($ada, 'credit', ['coins'=>['silver'=>1]]), 403, 'wallet_mj_only', 'Credit is rejected for a player.');
+    refusesWallet(fn() => $write($gm, 'request-count'), 404, 'wallet_not_found', 'An MJ does not request the count for the player.');
+    refusesWallet(fn() => $write($ada, 'withdraw', ['coins'=>['gold'=>-1]]), 422, 'invalid_wallet_request', 'Negative coins are rejected.');
+    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['gold'=>1]]), 409, 'wallet_capacity_exceeded', 'Capacity uses value across all denominations.');
+
+    $payment = walletTestCommand('credit', ['coins'=>['copper'=>100, 'silver'=>49]]);
+    $paid = walletCommand($db, $gm, $payment)['wallet'];
+    assertWallet($paid['actual'] === $view($ada)['coins'] && $paid['actual']['silver'] === 49, 'Credit adds visible physical money.');
+    assertWallet(walletCommand($db, $gm, $payment)['wallet'] === $paid, 'Identical retries do not duplicate money.');
+    refusesWallet(fn() => walletCommand($db, $gm, [...$payment,'coins'=>['silver'=>1]]), 409, 'wallet_request_conflict',
+        'A request ID cannot perform a different credit for the same wallet.');
+    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['copper'=>1]]), 409, 'wallet_capacity_exceeded', 'One copper above capacity is rejected.');
+    refusesWallet(fn() => $write($gm, 'set-counterfeit', ['coins'=>['silver'=>50]]), 422, 'invalid_wallet_request',
+        'Counterfeit designation is a subset of actual holdings.');
+    $write($gm, 'set-counterfeit', ['coins'=>['silver'=>5]]);
+    $beforeTheft = $view($ada);
+    $write($gm, 'steal', ['coins'=>['silver'=>43]]);
+    assertWallet($view($ada) === $beforeTheft && $view($gm)['actual']['silver'] === 6 && $view($gm)['counterfeit']['silver'] === 5,
+        'A theft removes real coins first and does not change the player snapshot.');
+    refusesWallet(fn() => $write($ada, 'withdraw', ['coins'=>['silver'=>7]]), 409, 'wallet_insufficient',
+        'Withdrawal cannot overdraw the secret physical balance.');
+    $withdrawn = $write($ada, 'withdraw', ['coins'=>['silver'=>2]]);
+    assertWallet($withdrawn['coins']['silver'] === 47 && !isset($withdrawn['actual'], $withdrawn['counterfeit'])
+        && $view($gm)['actual']['silver'] === 4 && $view($gm)['counterfeit']['silver'] === 4,
+        'The withdrawal consumes genuine coins first, then debits counterfeit ones where needed.');
+    $write($gm, 'credit', ['coins'=>['silver'=>1]]);
+    assertWallet($view($ada)['coins']['silver'] === 48 && $view($gm)['actual']['silver'] === 5,
+        'A later visible credit leaves unresolved discrepancies in place.');
+
+    $count = $write($ada, 'request-count')['pendingCount'];
+    assertWallet($count === $write($ada, 'request-count')['pendingCount'] && is_int($count['requestedAt'])
+        && array_keys($count) === ['id','requestedAt']
+        && walletView($db, $gm, null)['pendingCounts'] === [['characterId'=>'ada', 'characterName'=>'Ada', ...$count]],
+        'Only one count request is open and the MJ queue exposes only the intended data.');
+    $rejected = $write($gm, 'reject-count', ['countRequestId'=>$count['id']]);
+    assertWallet($rejected['pendingCount'] === null && $rejected['countedAt'] === null && $rejected['coins']['silver'] === 48,
+        'A refused count does not change visible funds or the last count date.');
+    $count = $write($ada, 'request-count')['pendingCount'];
+    $approval = walletTestCommand('approve-count', ['countRequestId'=>$count['id']]);
+    $approved = walletCommand($db, $gm, $approval)['wallet'];
+    assertWallet($approved['coins']['silver'] === 5 && is_int($approved['countedAt'])
+        && walletCommand($db, $gm, $approval)['wallet'] === $approved && !isset($view($ada)['counterfeit']),
+        'An approved count reconciles physical holdings without identifying counterfeit coins.');
+    refusesWallet(fn() => $write($gm, 'reject-count', ['countRequestId'=>$count['id']]), 409, 'wallet_count_unavailable',
+        'An already resolved count cannot be rejected from an old panel.');
+
+    $oldCount = $write($ada, 'request-count')['pendingCount'];
+    $setOwner($boris);
+    assertWallet($view($boris)['pendingCount'] === null && walletView($db, $gm, null)['pendingCounts'] === [],
+        'A transfer hides the former owner’s outstanding count request.');
+    refusesWallet(fn() => $write($gm, 'approve-count', ['countRequestId'=>$oldCount['id']]), 409, 'wallet_count_unavailable',
+        'A stale MJ confirmation is rejected after ownership changes.');
+    refusesWallet(fn() => $write($ada, 'request-count'), 404, 'wallet_not_found', 'The previous owner cannot send another request.');
+    $newCount = $write($boris, 'request-count')['pendingCount'];
+    assertWallet($newCount['id'] !== $oldCount['id'], 'A new owner can request a new count.');
+    $setOwner($ada);
+
+    $withdraw = walletTestCommand('withdraw', ['coins'=>['silver'=>3]]);
+    assertWallet(walletTestParallel($db, $schema, [$withdraw, $withdraw]) === [200,200]
+        && $view($ada)['coins']['silver'] === 2, 'Concurrent identical withdrawals debit once.');
+    $withdraw = walletTestCommand('withdraw', ['coins'=>['silver'=>2]]);
+    assertWallet(walletTestParallel($db, $schema, [$withdraw, [...$withdraw,'requestId'=>bin2hex(random_bytes(16))]]) === [200,409]
+        && $view($gm)['actual']['silver'] === 0, 'Concurrent different withdrawals cannot jointly overdraw.');
+    $write($gm, 'steal', ['coins'=>['copper'=>25]]);
+    $refill = walletTestCommand('refill');
+    $refilled = walletCommand($db, $gm, $refill)['wallet'];
+    assertWallet($refilled['actual'] === ['copper'=>100, 'silver'=>49, 'gold'=>0]
+        && $refilled['coins'] === ['copper'=>100, 'silver'=>49, 'gold'=>0]
+        && $refilled['countedAt'] === $approved['countedAt'],
+        'Refill after a theft tops up the physical and visible headrooms without changing the last count.');
+    assertWallet(walletCommand($db, $gm, $refill)['wallet'] === $refilled
+        && $write($gm, 'refill') === $refilled, 'A replay or a separate refill when already full does not duplicate money.');
+    $write($gm, 'steal', ['coins'=>['silver'=>49]]);
+    $knownFull = $view($ada);
+    assertWallet($write($gm, 'refill')['actual'] === $refilled['actual'] && $view($ada) === $knownFull,
+        'A secret theft from a visibly full wallet can be refilled without showing any change to the player.');
+    $setOwner($ada, 0);
+    assertWallet($write($gm, 'refill')['actual'] === $refilled['actual'], 'Refill leaves funds intact after a lower fortune cap.');
+    $db->exec("DELETE FROM application_domains WHERE domain_key = 'character:ada'");
+    $setOwner($boris);
+    assertWallet($view($boris)['coins'] === walletZeroCoins()
+        && (int) $db->query('SELECT COUNT(*) FROM character_wallet_receipts')->fetchColumn() === 0,
+        'Deleting a character removes its private wallet and receipts before any reuse of the identifier.');
+    echo "Local MySQL wallet integration passed.\n";
+} finally {
+    $db->exec('DROP DATABASE IF EXISTS `' . $schema . '`');
+}

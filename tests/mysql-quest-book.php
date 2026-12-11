@@ -13,6 +13,8 @@ if (preg_match('/^mysql:host=127\.0\.0\.1;port=([1-9][0-9]{3,4});charset=utf8mb4
 require_once __DIR__ . '/../api/v1/domains.php';
 require_once __DIR__ . '/../api/v1/online.php';
 require_once __DIR__ . '/../api/v1/quest-book.php';
+require_once __DIR__ . '/../api/v1/wallet.php';
+require_once __DIR__ . '/../api/v1/rest-presets.php';
 
 $source = file_get_contents(__DIR__ . '/../api/v1/index.php');
 $constantsStart = strpos($source, 'const XAR_API_HOST');
@@ -134,7 +136,7 @@ try {
     $db->exec('USE `' . $schema . '`');
     $db->exec('CREATE TABLE schema_migrations (version INT PRIMARY KEY, name VARCHAR(120), checksum VARCHAR(64)) ENGINE=InnoDB');
     $db->exec("INSERT INTO schema_migrations VALUES (29, 'fixture_v29', 'fixture')");
-    $db->exec('CREATE TABLE application_domains (domain_key VARCHAR(200) PRIMARY KEY, schema_version INT,
+    $db->exec('CREATE TABLE application_domains (domain_key VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, schema_version INT,
         revision BIGINT, payload JSON, updated_at DATETIME(3)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE application_state (singleton_id INT PRIMARY KEY, schema_version INT, revision INT, payload JSON) ENGINE=InnoDB');
     $db->exec("INSERT INTO application_state VALUES (1, 19, 7, '{\"fixture\":true}')");
@@ -149,10 +151,10 @@ try {
     ensureCurrentSchema($db);
     migrateQuestBook($db);
     migrateQuestBookImages($db);
-    questTestCheck((int) $db->query('SELECT MAX(version) FROM schema_migrations')->fetchColumn() === 31
-        && (int) $db->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn() === 3
+    questTestCheck((int) $db->query('SELECT MAX(version) FROM schema_migrations')->fetchColumn() === XAR_DATABASE_SCHEMA_VERSION
+        && (int) $db->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn() === XAR_DATABASE_SCHEMA_VERSION - 28
         && (int) $db->query('SELECT COUNT(*) FROM quest_book_lock')->fetchColumn() === 1,
-        'Additive migrations 29 through 31 are repeatable and have a single lock record');
+        'Additive migrations from 29 to the current schema are repeatable and have a single quest book lock record');
     $db->exec('CREATE TABLE media_objects (id VARCHAR(64) PRIMARY KEY, stored_name VARCHAR(96), original_name VARCHAR(180), '
         . 'content_type VARCHAR(96), byte_size INT, public_slug VARCHAR(64), published_at DATETIME(3), '
         . 'pending_delete_at DATETIME(3), uploaded_by_account_id VARCHAR(128)) ENGINE=InnoDB');

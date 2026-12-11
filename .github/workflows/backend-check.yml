@@ -273,6 +273,10 @@ jobs:
           grep -Fq 'Local MySQL domain schema integration passed.' mysql-domain-schema.log
           php tests/mysql-quest-book.php | tee mysql-quest-book.log
           grep -Fq 'Local MySQL quest book integration passed.' mysql-quest-book.log
+          php tests/mysql-wallet.php | tee mysql-wallet.log
+          grep -Fq 'Local MySQL wallet integration passed.' mysql-wallet.log
+          php tests/mysql-rest-presets.php | tee mysql-rest-presets.log
+          grep -Fq 'Local MySQL rest presets integration passed.' mysql-rest-presets.log
           php tests/mysql-domain-read-consistency.php | tee mysql-domain-read-consistency.log
           grep -Fq 'Local MySQL consistent domain read integration passed.' mysql-domain-read-consistency.log
           php tests/mysql-ability-stat-check.php | tee mysql-ability-stat-check.log

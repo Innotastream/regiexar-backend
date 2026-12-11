@@ -1,0 +1,313 @@
+<?php
+
+declare(strict_types=1);
+
+const XAR_WALLET_COIN_VALUES = ['copper' => 1, 'silver' => 100, 'gold' => 10000];
+const XAR_WALLET_CAPACITIES = [
+    ['copper' => 50], ['silver' => 8], ['silver' => 50],
+    ['gold' => 8], ['gold' => 30], ['gold' => 100],
+];
+
+final class WalletError extends RuntimeException
+{
+    public function __construct(public int $status, public string $reason, string $message)
+    {
+        parent::__construct($message);
+    }
+}
+
+function migrateWallet(PDO $connection): void
+{
+    $connection->exec(
+        'CREATE TABLE IF NOT EXISTS character_wallets ('
+        . 'character_key VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY, '
+        . 'payload JSON NOT NULL, pending_requested_at BIGINT UNSIGNED NULL, KEY (pending_requested_at), '
+        . 'CONSTRAINT fk_wallet_character FOREIGN KEY (character_key) REFERENCES application_domains (domain_key) ON DELETE CASCADE'
+        . ') ENGINE=InnoDB'
+    );
+    $connection->exec(
+        'CREATE TABLE IF NOT EXISTS character_wallet_receipts ('
+        . 'character_key VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, '
+        . 'account_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, '
+        . 'request_id VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, '
+        . 'signature CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, '
+        . 'PRIMARY KEY (character_key, account_id, request_id), '
+        . 'CONSTRAINT fk_wallet_receipt FOREIGN KEY (character_key) REFERENCES character_wallets (character_key) ON DELETE CASCADE'
+        . ') ENGINE=InnoDB'
+    );
+    $connection->prepare('INSERT IGNORE INTO schema_migrations (version,name,checksum) VALUES (32,:name,:checksum)')
+        ->execute([':name' => 'private_character_wallets',
+            ':checksum' => hash('sha256', 'character_wallets|character_wallet_receipts|1')]);
+}
+
+function walletInvalid(): never
+{
+    throw new WalletError(422, 'invalid_wallet_request', 'Vérifiez les données du porte-monnaie.');
+}
+
+function walletMissing(): never
+{
+    throw new WalletError(404, 'wallet_not_found', 'Ce porte-monnaie est introuvable.');
+}
+
+function walletGmOnly(): never
+{
+    throw new WalletError(403, 'wallet_mj_only', 'Cette action du porte-monnaie est réservée au MJ.');
+}
+
+function walletReference(mixed $value, int $maximum): string
+{
+    if (!validApplicationDomainIdentifier($value, $maximum)) walletInvalid();
+    return $value;
+}
+
+function walletZeroCoins(): array
+{
+    return array_fill_keys(array_keys(XAR_WALLET_COIN_VALUES), 0);
+}
+
+function walletInitialState(): array
+{
+    return ['actual' => walletZeroCoins(), 'coins' => walletZeroCoins(), 'counterfeit' => walletZeroCoins(),
+        'pendingCount' => null, 'countedAt' => null];
+}
+
+function walletRequestCoins(mixed $value, bool $allowEmpty = false): array
+{
+    if (!is_array($value) || array_diff_key($value, XAR_WALLET_COIN_VALUES) !== []) walletInvalid();
+    foreach ($value as $quantity) {
+        if (!is_int($quantity) || $quantity < 0 || $quantity > 1000000) walletInvalid();
+    }
+    $coins = array_replace(walletZeroCoins(), $value);
+    if (!$allowEmpty && array_sum($coins) === 0) walletInvalid();
+    return $coins;
+}
+
+function walletCapacity(array $character): array
+{
+    return array_replace(walletZeroCoins(), XAR_WALLET_CAPACITIES[normalizeApplicationFortune($character['fortune'] ?? null)]);
+}
+
+function walletCoinValue(array $coins): int
+{
+    $value = 0;
+    foreach (XAR_WALLET_COIN_VALUES as $metal => $unit) $value += $coins[$metal] * $unit;
+    return $value;
+}
+
+function walletCoinsForValue(int $value): array
+{
+    $coins = walletZeroCoins();
+    foreach (array_reverse(XAR_WALLET_COIN_VALUES, true) as $metal => $unit) {
+        $coins[$metal] = intdiv($value, $unit);
+        $value %= $unit;
+    }
+    return $coins;
+}
+
+function walletHasCoins(array $balance, array $coins): bool
+{
+    foreach ($coins as $metal => $quantity) {
+        if ($quantity > $balance[$metal]) return false;
+    }
+    return true;
+}
+
+function walletLockCharacter(PDO $connection, string $characterKey): array
+{
+    $statement = $connection->prepare('SELECT payload FROM application_domains WHERE domain_key = ? FOR UPDATE');
+    $statement->execute([$characterKey]);
+    $character = jsonColumn($statement->fetchColumn());
+    if ($character === []) walletMissing();
+    return $character;
+}
+
+function walletOwnsCharacter(array $identity, array $character): bool
+{
+    return ($identity['effective_mode'] ?? '') === 'player'
+        && !empty($identity['id']) && ($character['ownerPlayerId'] ?? null) === $identity['id'];
+}
+
+function walletReadState(PDO $connection, string $characterKey): array
+{
+    $statement = $connection->prepare('SELECT payload FROM character_wallets WHERE character_key = ?');
+    $statement->execute([$characterKey]);
+    return jsonColumn($statement->fetchColumn(), walletInitialState());
+}
+
+function walletProjection(string $characterId, array $character, array $state, bool $canManage): array
+{
+    return ['characterId' => $characterId, 'fortune' => normalizeApplicationFortune($character['fortune'] ?? null),
+        'capacity' => walletCapacity($character), 'coins' => $state['coins'],
+        'pendingCount' => walletPendingCount($character, $state),
+        'countedAt' => $state['countedAt'], ...($canManage ? ['actual' => $state['actual'],
+            'counterfeit' => $state['counterfeit']] : [])];
+}
+
+function walletPendingCount(array $character, array $state): ?array
+{
+    $pending = $state['pendingCount'] ?? null;
+    if ($pending === null || ($pending['accountId'] ?? null) !== ($character['ownerPlayerId'] ?? null)) return null;
+    return ['id' => $pending['id'], 'requestedAt' => $pending['requestedAt']];
+}
+
+function walletView(PDO $connection, array $identity, mixed $rawId): array
+{
+    $canManage = onlineIdentityIsGm($identity);
+    if ($rawId === null) {
+        if (!$canManage) walletGmOnly();
+        $rows = $connection->query(
+            'SELECT w.character_key, w.payload, c.payload AS character_payload FROM character_wallets w '
+            . 'JOIN application_domains c ON c.domain_key = w.character_key '
+            . 'WHERE w.pending_requested_at IS NOT NULL ORDER BY w.pending_requested_at, w.character_key'
+        )->fetchAll(PDO::FETCH_ASSOC);
+        $pending = [];
+        foreach ($rows as $row) {
+            $character = jsonColumn($row['character_payload']);
+            $count = walletPendingCount($character, jsonColumn($row['payload']));
+            if ($count === null) continue;
+            $pending[] = ['characterId' => substr($row['character_key'], strlen('character:')),
+                'characterName' => $character['name'] ?? '', ...$count];
+        }
+        return ['pendingCounts' => $pending];
+    }
+    $characterId = walletReference($rawId, 180);
+    $statement = $connection->prepare(
+        'SELECT c.payload AS character_payload, w.payload AS wallet_payload FROM application_domains c '
+        . 'LEFT JOIN character_wallets w ON w.character_key = c.domain_key WHERE c.domain_key = ?'
+    );
+    $statement->execute(['character:' . $characterId]);
+    $row = $statement->fetch(PDO::FETCH_ASSOC);
+    if ($row === false) walletMissing();
+    $character = jsonColumn($row['character_payload']);
+    if (!$canManage && !walletOwnsCharacter($identity, $character)) walletMissing();
+    return ['wallet' => walletProjection($characterId, $character, jsonColumn($row['wallet_payload'], walletInitialState()),
+        $canManage)];
+}
+
+function walletApplyAction(array &$state, string $action, array $coins, ?string $countId,
+    array $character, int $now): void
+{
+    if (walletPendingCount($character, $state) === null) $state['pendingCount'] = null;
+    switch ($action) {
+        case 'refill':
+            $capacity = walletCoinValue(walletCapacity($character));
+            $physicalCredit = max(0, $capacity - walletCoinValue($state['actual']));
+            // A secret theft may leave the known balance closer to capacity.
+            $visibleCredit = min($physicalCredit, max(0, $capacity - walletCoinValue($state['coins'])));
+            foreach (walletCoinsForValue($physicalCredit) as $metal => $amount) $state['actual'][$metal] += $amount;
+            foreach (walletCoinsForValue($visibleCredit) as $metal => $amount) $state['coins'][$metal] += $amount;
+            break;
+        case 'credit':
+            foreach ($coins as $metal => $amount) {
+                $state['actual'][$metal] += $amount;
+                $state['coins'][$metal] += $amount;
+            }
+            if (walletCoinValue($state['actual']) > walletCoinValue(walletCapacity($character))) {
+                throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
+            }
+            break;
+        case 'withdraw':
+        case 'steal':
+            $known = $action === 'withdraw';
+            if (!walletHasCoins($state['actual'], $coins) || ($known && !walletHasCoins($state['coins'], $coins))) {
+                throw new WalletError(409, 'wallet_insufficient', 'Ce retrait n’a pas pu être effectué.');
+            }
+            foreach ($coins as $metal => $amount) {
+                $state['actual'][$metal] -= $amount;
+                $state['counterfeit'][$metal] = min($state['counterfeit'][$metal], $state['actual'][$metal]);
+                if ($known) $state['coins'][$metal] -= $amount;
+            }
+            break;
+        case 'set-counterfeit':
+            if (!walletHasCoins($state['actual'], $coins)) walletInvalid();
+            $state['counterfeit'] = $coins;
+            break;
+        case 'request-count':
+            $state['pendingCount'] ??= ['id' => bin2hex(random_bytes(16)), 'requestedAt' => $now,
+                'accountId' => $character['ownerPlayerId']];
+            break;
+        case 'approve-count':
+        case 'reject-count':
+            if (($state['pendingCount']['id'] ?? null) !== $countId) {
+                throw new WalletError(409, 'wallet_count_unavailable', 'Ce comptage n’est plus en attente.');
+            }
+            $state['pendingCount'] = null;
+            if ($action === 'approve-count') {
+                $state['coins'] = $state['actual'];
+                $state['countedAt'] = $now;
+            }
+            break;
+    }
+}
+
+function walletCommand(PDO $connection, array $identity, array $body): array
+{
+    $characterId = walletReference($body['characterId'] ?? null, 180);
+    $requestId = walletReference($body['requestId'] ?? null, 80);
+    $action = $body['action'] ?? null;
+    $playerOnly = in_array($action, ['withdraw', 'request-count'], true);
+    if (!$playerOnly && !in_array($action, ['credit', 'refill', 'steal', 'set-counterfeit', 'approve-count', 'reject-count'], true)) {
+        walletInvalid();
+    }
+    $canManage = onlineIdentityIsGm($identity);
+    if (!$playerOnly && !$canManage) walletGmOnly();
+    $coins = in_array($action, ['withdraw', 'credit', 'steal', 'set-counterfeit'], true)
+        ? walletRequestCoins($body['coins'] ?? null, $action === 'set-counterfeit') : [];
+    $countId = in_array($action, ['approve-count', 'reject-count'], true)
+        ? walletReference($body['countRequestId'] ?? null, 80) : null;
+    $signature = hash('sha256', json_encode([$action, $coins, $countId], JSON_THROW_ON_ERROR));
+    $characterKey = 'character:' . $characterId;
+    $connection->beginTransaction();
+    try {
+        // Lock the authority record so a concurrent reassignment cannot overtake the ownership check.
+        $character = walletLockCharacter($connection, $characterKey);
+        if ($playerOnly && !walletOwnsCharacter($identity, $character)) walletMissing();
+        $state = walletReadState($connection, $characterKey);
+        $receiptKey = [$characterKey, $identity['id'], $requestId];
+        $receipt = $connection->prepare(
+            'SELECT signature FROM character_wallet_receipts WHERE character_key = ? AND account_id = ? AND request_id = ?'
+        );
+        $receipt->execute($receiptKey);
+        $previousSignature = $receipt->fetchColumn();
+        if (is_string($previousSignature)) {
+            if (!hash_equals($previousSignature, $signature)) {
+                throw new WalletError(409, 'wallet_request_conflict', 'Cette référence de demande a déjà été utilisée.');
+            }
+        } else {
+            $now = (int) floor(microtime(true) * 1000);
+            walletApplyAction($state, $action, $coins, $countId, $character, $now);
+            $write = $connection->prepare(
+                'INSERT INTO character_wallets (character_key, payload, pending_requested_at) VALUES (?, ?, ?) '
+                . 'ON DUPLICATE KEY UPDATE payload = VALUES(payload), pending_requested_at = VALUES(pending_requested_at)'
+            );
+            $write->execute([$characterKey, json_encode($state, JSON_THROW_ON_ERROR),
+                $state['pendingCount']['requestedAt'] ?? null]);
+            $saveReceipt = $connection->prepare(
+                'INSERT INTO character_wallet_receipts (character_key, account_id, request_id, signature) VALUES (?, ?, ?, ?)'
+            );
+            $saveReceipt->execute([...$receiptKey, $signature]);
+        }
+        $result = walletProjection($characterId, $character, $state, $canManage);
+        $connection->commit();
+        return ['wallet' => $result];
+    } catch (Throwable $error) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $error;
+    }
+}
+
+function serveWallet(PDO $connection, string $method, bool $headOnly): never
+{
+    requireMethod($method, ['GET', 'HEAD', 'POST']);
+    $identity = requireIdentity($connection);
+    ensureDomainStoreInitialized($connection);
+    try {
+        $body = $method === 'POST' ? readJsonBody() : null;
+        $result = $body !== null ? walletCommand($connection, $identity, $body)
+            : walletView($connection, $identity, $_GET['characterId'] ?? null);
+        sendJson(200, ['ok' => true, ...$result], $headOnly);
+    } catch (WalletError $error) {
+        sendError($error->status, $error->getMessage(), $error->reason);
+    }
+}

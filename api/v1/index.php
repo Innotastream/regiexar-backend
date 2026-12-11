@@ -9,7 +9,7 @@ const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.5';
 const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.5'];
 const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = null;
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
-const XAR_DATABASE_SCHEMA_VERSION = 31;
+const XAR_DATABASE_SCHEMA_VERSION = 33;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
 const XAR_SESSION_SECONDS = 43200;
 const XAR_SESSION_TOUCH_INTERVAL_SECONDS = 30;
@@ -1144,6 +1144,12 @@ function ensureCurrentSchema(PDO $connection): void
         if ($version < 31) {
             migrateQuestBookImages($connection);
         }
+        if ($version < 32) {
+            migrateWallet($connection);
+        }
+        if ($version < 33) {
+            migrateRestPresets($connection);
+        }
     } finally {
         try {
             $connection->query("SELECT RELEASE_LOCK('xar-regie-schema-v11')");
@@ -2175,6 +2181,8 @@ require_once __DIR__ . '/ability-assistant.php';
 require_once __DIR__ . '/image-studio.php';
 require_once __DIR__ . '/health-overlays.php';
 require_once __DIR__ . '/quest-book.php';
+require_once __DIR__ . '/rest-presets.php';
+require_once __DIR__ . '/wallet.php';
 
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $headOnly = $method === 'HEAD';
@@ -2423,6 +2431,12 @@ try {
     }
 
     if (handleDiagnosticRoute($connection, $route, $method, $headOnly)) exit;
+    if ($route === '/api/v1/wallet') {
+        serveWallet($connection, $method, $headOnly);
+    }
+    if ($route === '/api/v1/session/rest-presets') {
+        serveRestPresets($connection, $method, $headOnly);
+    }
     if ($route === '/api/v1/session/quests') {
         serveQuestBook($connection, $method, $headOnly);
     }
