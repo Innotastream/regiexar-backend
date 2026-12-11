@@ -146,6 +146,8 @@ jobs:
           php tests/precision-serpentaire.php
           php tests/equipment-target-counts.php
           php tests/player-stocks-authority.php
+          php tests/character-resource-import.php
+          php tests/character-pdf-recovery.php
           php tests/stream-combat-details.php
           php tests/map-time-weather.php
           php tests/map-animation.php

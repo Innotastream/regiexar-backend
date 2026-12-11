@@ -1,3 +1,9 @@
+## Candidat backend 0.19.40 pour le client 4.5.6 — 12 décembre 2026
+
+Le build `client-4-5-6-bourse-repos-pdf-secours-20261212-1` ajoute le porte-monnaie, les préréglages de repos partagés entre les MJ et la reprise des fiches de secours PDF. Les migrations SQL **32** et **33** ajoutent les tables dédiées au porte-monnaie et aux préréglages à partir du schéma **31**. Les soldes physiques, les contrefaçons et les données de comptage privées restent sous contrôle serveur. La reprise du PDF vérifie les valeurs de départ, la propriété et le mode effectif avant de modifier la fiche.
+
+La connexion exige le client **4.5.6**. Le drainage de **30 secondes** permet aux flux déjà ouverts de recevoir la relève avant leur fermeture et la révocation des anciennes sessions.
+
 ## Candidat backend 0.19.39 pour le client 4.5.5 — 10 décembre 2026
 
 Le build `client-4-5-5-scribe-correctifs-20261210-1` ajoute la délégation au scribe, le résumé, l’historique de rédaction et les chapitres à lectorat restreint. Révéler un chapitre conserve les droits de lecture des annotations rédigées en accès restreint. Les longs récits peuvent être enregistrés, modifiés et restaurés sans le plafond de 4 000 caractères par chapitre.
