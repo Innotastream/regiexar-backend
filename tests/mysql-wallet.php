@@ -121,26 +121,27 @@ try {
 
     $payment = walletTestCommand('credit', ['coins'=>['copper'=>100, 'silver'=>49]]);
     $paid = walletCommand($db, $gm, $payment)['wallet'];
-    assertWallet($paid['actual'] === $view($ada)['coins'] && $paid['actual']['silver'] === 49, 'Credit adds visible physical money.');
+    assertWallet($paid['actual'] === $view($ada)['coins'] && $paid['actual'] === ['copper'=>0,'silver'=>50,'gold'=>0],
+        'The credit normalizes 100 copper to one silver in both balances.');
     assertWallet(walletCommand($db, $gm, $payment)['wallet'] === $paid, 'Identical retries do not duplicate money.');
     refusesWallet(fn() => walletCommand($db, $gm, [...$payment,'coins'=>['silver'=>1]]), 409, 'wallet_request_conflict',
         'A request ID cannot perform a different credit for the same wallet.');
     refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['gold'=>100]]), 409, 'wallet_capacity_exceeded', 'Silver and copper already held count towards the cap.');
-    refusesWallet(fn() => $write($gm, 'set-counterfeit', ['coins'=>['silver'=>50]]), 422, 'invalid_wallet_request',
+    refusesWallet(fn() => $write($gm, 'set-counterfeit', ['coins'=>['silver'=>51]]), 422, 'invalid_wallet_request',
         'Counterfeit designation is a subset of actual holdings.');
     $write($gm, 'set-counterfeit', ['coins'=>['silver'=>5]]);
     $beforeTheft = $view($ada);
-    $write($gm, 'steal', ['coins'=>['silver'=>43]]);
+    $write($gm, 'steal', ['coins'=>['silver'=>44]]);
     assertWallet($view($ada) === $beforeTheft && $view($gm)['actual']['silver'] === 6 && $view($gm)['counterfeit']['silver'] === 5,
         'A theft removes real coins first and does not change the player snapshot.');
     refusesWallet(fn() => $write($ada, 'withdraw', ['coins'=>['silver'=>7]]), 409, 'wallet_insufficient',
         'Withdrawal cannot overdraw the secret physical balance.');
     $withdrawn = $write($ada, 'withdraw', ['coins'=>['silver'=>2]]);
-    assertWallet($withdrawn['coins']['silver'] === 47 && !isset($withdrawn['actual'], $withdrawn['counterfeit'])
+    assertWallet($withdrawn['coins']['silver'] === 48 && !isset($withdrawn['actual'], $withdrawn['counterfeit'])
         && $view($gm)['actual']['silver'] === 4 && $view($gm)['counterfeit']['silver'] === 4,
         'The withdrawal consumes genuine coins first, then debits counterfeit ones where needed.');
     $write($gm, 'credit', ['coins'=>['silver'=>1]]);
-    assertWallet($view($ada)['coins']['silver'] === 48 && $view($gm)['actual']['silver'] === 5,
+    assertWallet($view($ada)['coins']['silver'] === 49 && $view($gm)['actual']['silver'] === 5,
         'A later visible credit leaves unresolved discrepancies in place.');
 
     $count = $write($ada, 'request-count')['pendingCount'];
@@ -149,7 +150,7 @@ try {
         && walletView($db, $gm, null)['pendingCounts'] === [['characterId'=>'ada', 'characterName'=>'Ada', ...$count]],
         'Only one count request is open and the MJ queue exposes only the intended data.');
     $rejected = $write($gm, 'reject-count', ['countRequestId'=>$count['id']]);
-    assertWallet($rejected['pendingCount'] === null && $rejected['countedAt'] === null && $rejected['coins']['silver'] === 48,
+    assertWallet($rejected['pendingCount'] === null && $rejected['countedAt'] === null && $rejected['coins']['silver'] === 49,
         'A refused count does not change visible funds or the last count date.');
     $count = $write($ada, 'request-count')['pendingCount'];
     $approval = walletTestCommand('approve-count', ['countRequestId'=>$count['id']]);
@@ -177,38 +178,48 @@ try {
     $withdraw = walletTestCommand('withdraw', ['coins'=>['silver'=>2]]);
     assertWallet(walletTestParallel($db, $schema, [$withdraw, [...$withdraw,'requestId'=>bin2hex(random_bytes(16))]]) === [200,409]
         && $view($gm)['actual']['silver'] === 0, 'Concurrent different withdrawals cannot jointly overdraw.');
+    $write($gm, 'credit', ['coins'=>['copper'=>99]]);
+    $write($gm, 'set-counterfeit', ['coins'=>['copper'=>1]]);
+    $wrapped = $write($gm, 'credit', ['coins'=>['copper'=>1]]);
+    assertWallet($wrapped['actual'] === ['copper'=>0,'silver'=>1,'gold'=>0] && $wrapped['counterfeit']['copper'] === 1,
+        'An automatic copper-to-silver change keeps the exact counterfeit value, even when the real balance has no loose copper.');
+    $change = $write($ada, 'withdraw', ['coins'=>['copper'=>3]]);
+    assertWallet($change['coins'] === ['copper'=>97,'silver'=>0,'gold'=>0] && !isset($change['counterfeit'])
+        && $view($gm)['counterfeit']['copper'] === 1, 'A small withdrawal automatically makes change and spends genuine coins first.');
+    $write($ada, 'withdraw', ['coins'=>['copper'=>97]]);
+    assertWallet($view($gm)['counterfeit'] === walletZeroCoins(), 'A fully withdrawn balance cannot retain counterfeit value.');
     $setOwner($ada, 0);
     $beforeRefill = $write($gm, 'credit', ['coins'=>['gold'=>70]]);
-    assertWallet($beforeRefill['actual'] === ['copper'=>100, 'silver'=>0, 'gold'=>70]
+    assertWallet($beforeRefill['actual'] === ['copper'=>0, 'silver'=>0, 'gold'=>70]
         && $view($ada)['capacity'] === ['copper'=>0, 'silver'=>0, 'gold'=>100]
         && $beforeRefill['refill'] === ['copper'=>50, 'silver'=>0, 'gold'=>0]
         && $view($ada)['refill'] === $beforeRefill['refill'],
         'A ruined character can receive 70 gold in wages and receives a 50-copper allowance per refill.');
     $refill = walletTestCommand('refill');
     $refilled = walletCommand($db, $gm, $refill)['wallet'];
-    assertWallet($refilled['actual'] === ['copper'=>150, 'silver'=>0, 'gold'=>70]
+    assertWallet($refilled['actual'] === ['copper'=>50, 'silver'=>0, 'gold'=>70]
         && $refilled['coins'] === $refilled['actual']
         && $refilled['countedAt'] === $approved['countedAt'],
         'Refill adds the allowance without changing the last count.');
     assertWallet(walletCommand($db, $gm, $refill)['wallet'] === $refilled, 'A retry never consumes a second allowance.');
     $anotherGm = [...$gm, 'id'=>'fiction-other-gm'];
-    assertWallet($write($anotherGm, 'refill')['actual']['copper'] === 200,
-        'A separate refill by a second MJ adds a second allowance.');
+    assertWallet($write($anotherGm, 'refill')['actual'] === ['copper'=>0,'silver'=>1,'gold'=>70],
+        'A separate refill by a second MJ adds a second allowance and converts accumulated copper.');
 
-    $nearCapacity = $write($gm, 'credit', ['coins'=>['gold'=>29, 'silver'=>97,'copper'=>75]]);
-    assertWallet($nearCapacity['coins'] === ['copper'=>275,'silver'=>97,'gold'=>99],
+    $nearCapacity = $write($gm, 'credit', ['coins'=>['gold'=>29, 'silver'=>98,'copper'=>75]]);
+    assertWallet($nearCapacity['coins'] === ['copper'=>75,'silver'=>99,'gold'=>99],
         'A mixed purse can be credited to within 25 copper of the cap.');
     $full = $write($gm, 'refill');
-    assertWallet($full['actual'] === ['copper'=>300,'silver'=>97,'gold'=>99]
+    assertWallet($full['actual'] === ['copper'=>0,'silver'=>0,'gold'=>100]
         && $full['actual'] === $full['coins'] && $write($gm, 'refill') === $full,
-        'An allowance is truncated to 25 copper of physical space, and further refills at capacity add nothing.');
+        'A truncated allowance converts 100 copper to silver and 100 silver to gold, then stops at capacity.');
     refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['copper'=>1]]), 409, 'wallet_capacity_exceeded',
         'One copper above the mixed 100-gold cap is rejected.');
 
     $write($gm, 'steal', ['coins'=>['gold'=>70, 'copper'=>25]]);
     $knownFull = $view($ada);
     $refilledAfterTheft = $write($gm, 'refill');
-    assertWallet($refilledAfterTheft['actual'] === ['copper'=>325,'silver'=>97,'gold'=>29] && $view($ada) === $knownFull,
+    assertWallet($refilledAfterTheft['actual'] === ['copper'=>25,'silver'=>0,'gold'=>30] && $view($ada) === $knownFull,
         'A secret theft from a visibly full wallet receives one physical allowance without showing changes to the player.');
 
     $beforeDeposit = $view($gm);
@@ -252,12 +263,14 @@ try {
     refusesWallet(fn() => $write($gm, 'approve-deposit', $decision), 409, 'wallet_deposit_unavailable',
         'An old deposit cannot be approved after rejection.');
 
+    $rawCoins = ['copper'=>104,'silver'=>102,'gold'=>1];
     $coins = ['copper'=>4,'silver'=>3,'gold'=>2];
-    $deposit = $write($ada, 'request-deposit', ['coins'=>$coins])['pendingDeposit'];
+    $deposit = $write($ada, 'request-deposit', ['coins'=>$rawCoins])['pendingDeposit'];
+    assertWallet($deposit['coins'] === $coins, 'An add request normalizes its denominations before entering the MJ queue.');
     $approval = walletTestCommand('approve-deposit', ['depositRequestId'=>$deposit['id']]);
     $deposited = walletCommand($db, $gm, $approval)['wallet'];
-    assertWallet($deposited['actual'] === ['copper'=>329,'silver'=>100,'gold'=>31]
-        && $deposited['coins'] === ['copper'=>304,'silver'=>100,'gold'=>101]
+    assertWallet($deposited['actual'] === ['copper'=>29,'silver'=>3,'gold'=>32]
+        && $deposited['coins'] === ['copper'=>4,'silver'=>3,'gold'=>102]
         && $deposited['lastDeposit']['coins'] === $coins && $deposited['lastDeposit']['status'] === 'approved'
         && $deposited['countedAt'] === $beforeDeposit['countedAt'] && $deposited['pendingDeposit'] === null
         && walletCommand($db, $gm, $approval)['wallet'] === $deposited,
@@ -268,7 +281,7 @@ try {
     $refusal = walletTestCommand('reject-deposit', ['depositRequestId'=>$deposit['id']]);
     assertWallet(walletTestParallel($db, $schema, [$approval,$refusal], 'gm') === [200,409]
         && $view($ada)['pendingDeposit'] === null
-        && $view($gm)['actual']['copper'] === 329 + ($view($ada)['lastDeposit']['status'] === 'approved' ? 1 : 0),
+        && $view($gm)['actual']['copper'] === 29 + ($view($ada)['lastDeposit']['status'] === 'approved' ? 1 : 0),
         'Concurrent approve and reject can resolve a deposit only once.');
 
     $outdated = $write($ada, 'request-deposit', ['coins'=>['silver'=>2]])['pendingDeposit'];
@@ -306,6 +319,34 @@ try {
     refusesWallet(fn() => $write($gm, 'approve-deposit', ['depositRequestId'=>$borisWallet['pendingDeposit']['id']]), 409,
         'wallet_deposit_unavailable',
         'A stale approval cannot revive a deposit after the same account receives the character again.');
+    $legacy = [
+        ...walletInitialState(), 'actual'=>['copper'=>205,'silver'=>203,'gold'=>2],
+        'coins'=>['copper'=>350,'silver'=>4,'gold'=>1], 'counterfeit'=>['copper'=>150,'silver'=>1,'gold'=>1],
+        'countedAt'=>100, 'pendingDeposit'=>['id'=>'legacy-deposit','accountId'=>$boris['id'],'requestedAt'=>50,
+            'coins'=>['copper'=>1000,'silver'=>99,'gold'=>0]]
+    ];
+    $saveLegacy = $db->prepare('UPDATE character_wallets SET payload = ?, pending_requested_at = 50 WHERE character_key = ?');
+    $saveLegacy->execute([json_encode($legacy, JSON_THROW_ON_ERROR), 'character:ada']);
+    $converted = $view($gm);
+    assertWallet($converted['actual'] === ['copper'=>5,'silver'=>5,'gold'=>4]
+        && $converted['coins'] === ['copper'=>50,'silver'=>7,'gold'=>1]
+        && $converted['counterfeit'] === ['copper'=>50,'silver'=>2,'gold'=>1] && $converted['countedAt'] === 100,
+        'An old mixed balance converts on read without affecting its value, counterfeit value, or last count.');
+    assertWallet(walletView($db, $gm, null)['pendingDeposits'][0]['coins'] === ['copper'=>0,'silver'=>9,'gold'=>1],
+        'A previously stored deposit uses the same canonical denominations in the queue.');
+    $receipt = $db->prepare('INSERT INTO character_wallet_receipts (character_key, account_id, request_id, signature) VALUES (?, ?, ?, ?)');
+    $oldCredit = ['copper'=>100,'silver'=>0,'gold'=>0];
+    $receipt->execute(['character:ada', $gm['id'], 'old-credit',
+        hash('sha256', json_encode(['credit', $oldCredit, null], JSON_THROW_ON_ERROR))]);
+    $replayed = walletCommand($db, $gm, walletTestCommand('credit', ['requestId'=>'old-credit','coins'=>$oldCredit]))['wallet'];
+    assertWallet($replayed === $converted, 'A receipt saved before conversion still acknowledges the original coin quantities without applying them twice.');
+    $write($gm, 'credit', ['coins'=>['copper'=>1]]);
+    $persisted = jsonColumn($db->query("SELECT payload FROM character_wallets WHERE character_key = 'character:ada'")->fetchColumn());
+    assertWallet($persisted['actual'] === ['copper'=>6,'silver'=>5,'gold'=>4]
+        && $persisted['coins'] === ['copper'=>51,'silver'=>7,'gold'=>1]
+        && $persisted['counterfeit'] === $converted['counterfeit']
+        && $persisted['pendingDeposit']['coins'] === ['copper'=>0,'silver'=>9,'gold'=>1],
+        'The next normal write persists previous denominations canonically without a migration.');
     $db->exec("DELETE FROM application_domains WHERE domain_key = 'character:ada'");
     $setOwner($boris);
     assertWallet($view($boris)['coins'] === walletZeroCoins()

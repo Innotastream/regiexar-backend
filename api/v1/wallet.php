@@ -106,12 +106,18 @@ function walletCoinsForValue(int $value): array
     return $coins;
 }
 
-function walletHasCoins(array $balance, array $coins): bool
+function walletCanonicalCoins(array $coins): array
 {
-    foreach ($coins as $metal => $quantity) {
-        if ($quantity > $balance[$metal]) return false;
+    return walletCoinsForValue(walletCoinValue($coins));
+}
+
+function walletCanonicalState(array $state): array
+{
+    foreach (['actual', 'coins', 'counterfeit'] as $balance) $state[$balance] = walletCanonicalCoins($state[$balance]);
+    foreach (['pendingDeposit', 'lastDeposit'] as $entry) {
+        if (isset($state[$entry]['coins'])) $state[$entry]['coins'] = walletCanonicalCoins($state[$entry]['coins']);
     }
-    return true;
+    return $state;
 }
 
 function walletLockCharacter(PDO $connection, string $characterKey): array
@@ -133,7 +139,7 @@ function walletReadState(PDO $connection, string $characterKey): array
 {
     $statement = $connection->prepare('SELECT payload FROM character_wallets WHERE character_key = ?');
     $statement->execute([$characterKey]);
-    return jsonColumn($statement->fetchColumn(), walletInitialState());
+    return walletCanonicalState(jsonColumn($statement->fetchColumn(), walletInitialState()));
 }
 
 function walletWriteState(PDO $connection, string $characterKey, array $state): void
@@ -144,7 +150,7 @@ function walletWriteState(PDO $connection, string $characterKey, array $state): 
         'INSERT INTO character_wallets (character_key, payload, pending_requested_at) VALUES (?, ?, ?) '
         . 'ON DUPLICATE KEY UPDATE payload = VALUES(payload), pending_requested_at = VALUES(pending_requested_at)'
     );
-    $write->execute([$characterKey, json_encode($state, JSON_THROW_ON_ERROR),
+    $write->execute([$characterKey, json_encode(walletCanonicalState($state), JSON_THROW_ON_ERROR),
         $pendingTimes === [] ? null : min($pendingTimes)]);
 }
 
@@ -164,12 +170,14 @@ function walletOwnedEvent(array $character, array $state, string $key): ?array
     $accountId = $record['accountId'] ?? '';
     if ($accountId === '' || $accountId !== ($character['ownerPlayerId'] ?? null)) return null;
     unset($record['accountId']);
+    if (isset($record['coins'])) $record['coins'] = walletCanonicalCoins($record['coins']);
     return $record;
 }
 
 function walletProjection(string $characterId, array $character, array $state, bool $canManage): array
 {
     $fortune = normalizeApplicationFortune($character['fortune'] ?? null);
+    $state = walletCanonicalState($state);
     return ['characterId' => $characterId, 'fortune' => $fortune,
         'capacity' => XAR_WALLET_CAPACITY, 'refill' => walletRefillAllowance($fortune), 'coins' => $state['coins'],
         'pendingCount' => walletOwnedEvent($character, $state, 'pendingCount'),
@@ -222,13 +230,13 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
 
 function walletCredit(array &$state, array $coins): void
 {
-    if (walletCoinValue($state['actual']) + walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) {
+    $credit = walletCoinValue($coins);
+    $actual = walletCoinValue($state['actual']) + $credit;
+    if ($actual > walletCoinValue(XAR_WALLET_CAPACITY)) {
         throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
     }
-    foreach ($coins as $metal => $amount) {
-        $state['actual'][$metal] += $amount;
-        $state['coins'][$metal] += $amount;
-    }
+    $state['actual'] = walletCoinsForValue($actual);
+    $state['coins'] = walletCoinsForValue(walletCoinValue($state['coins']) + $credit);
 }
 
 function walletApplyAction(array &$state, string $action, array $coins, ?string $decisionId,
@@ -241,30 +249,33 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
         case 'refill':
             $capacity = walletCoinValue(XAR_WALLET_CAPACITY);
             $allowance = walletCoinValue(walletRefillAllowance(normalizeApplicationFortune($character['fortune'] ?? null)));
-            $physicalCredit = min($allowance, max(0, $capacity - walletCoinValue($state['actual'])));
+            $actual = walletCoinValue($state['actual']);
+            $known = walletCoinValue($state['coins']);
+            $physicalCredit = min($allowance, max(0, $capacity - $actual));
             // A secret theft may leave the known balance closer to capacity.
-            $visibleCredit = min($physicalCredit, max(0, $capacity - walletCoinValue($state['coins'])));
-            foreach (walletCoinsForValue($physicalCredit) as $metal => $amount) $state['actual'][$metal] += $amount;
-            foreach (walletCoinsForValue($visibleCredit) as $metal => $amount) $state['coins'][$metal] += $amount;
+            $visibleCredit = min($physicalCredit, max(0, $capacity - $known));
+            $state['actual'] = walletCoinsForValue($actual + $physicalCredit);
+            $state['coins'] = walletCoinsForValue($known + $visibleCredit);
             break;
         case 'credit':
             walletCredit($state, $coins);
             break;
         case 'withdraw':
         case 'steal':
-            $known = $action === 'withdraw';
-            if (!walletHasCoins($state['actual'], $coins) || ($known && !walletHasCoins($state['coins'], $coins))) {
+            $debit = walletCoinValue($coins);
+            $physicalLeft = walletCoinValue($state['actual']) - $debit;
+            $visibleLeft = walletCoinValue($state['coins']) - $debit;
+            if ($physicalLeft < 0 || ($action === 'withdraw' && $visibleLeft < 0)) {
                 throw new WalletError(409, 'wallet_insufficient', 'Ce retrait n’a pas pu être effectué.');
             }
-            foreach ($coins as $metal => $amount) {
-                $state['actual'][$metal] -= $amount;
-                $state['counterfeit'][$metal] = min($state['counterfeit'][$metal], $state['actual'][$metal]);
-                if ($known) $state['coins'][$metal] -= $amount;
-            }
+            $state['actual'] = walletCoinsForValue($physicalLeft);
+            // Change preserves the face value of counterfeits. Spend the genuine value first.
+            $state['counterfeit'] = walletCoinsForValue(min(walletCoinValue($state['counterfeit']), $physicalLeft));
+            if ($action === 'withdraw') $state['coins'] = walletCoinsForValue($visibleLeft);
             break;
         case 'set-counterfeit':
-            if (!walletHasCoins($state['actual'], $coins)) walletInvalid();
-            $state['counterfeit'] = $coins;
+            if (walletCoinValue($coins) > walletCoinValue($state['actual'])) walletInvalid();
+            $state['counterfeit'] = walletCanonicalCoins($coins);
             break;
         case 'request-count':
             $state['pendingCount'] ??= ['id' => bin2hex(random_bytes(16)), 'requestedAt' => $now,
@@ -286,7 +297,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
                 throw new WalletError(409, 'wallet_deposit_pending', 'Un ajout est déjà en attente de validation.');
             }
             $state['pendingDeposit'] = ['id' => bin2hex(random_bytes(16)), 'requestedAt' => $now,
-                'accountId' => $character['ownerPlayerId'], 'coins' => $coins];
+                'accountId' => $character['ownerPlayerId'], 'coins' => walletCanonicalCoins($coins)];
             break;
         case 'approve-deposit':
         case 'reject-deposit':
