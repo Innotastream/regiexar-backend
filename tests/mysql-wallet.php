@@ -106,15 +106,16 @@ try {
     $gmAsPlayer = [...$gm, 'effective_mode'=>'player'];
     $fakeGm = [...$ada, 'effective_mode'=>'gm'];
     assertWallet($view($ada) === ['characterId'=>'ada','fortune'=>2,
-        'capacity'=>['copper'=>0,'silver'=>50,'gold'=>0], 'coins'=>walletZeroCoins(),
-        'pendingCount'=>null,'countedAt'=>null], 'An existing character has an empty wallet with the correct fortune cap.');
+        'capacity'=>['copper'=>0,'silver'=>0,'gold'=>100], 'refill'=>['copper'=>0,'silver'=>50,'gold'=>0],
+        'coins'=>walletZeroCoins(), 'pendingCount'=>null,'countedAt'=>null],
+        'An existing character has an empty wallet with the common capacity and the fortune-based refill.');
     refusesWallet(fn() => $view($boris), 404, 'wallet_not_found', 'Another player cannot open the wallet.');
     refusesWallet(fn() => $view($fakeGm), 404, 'wallet_not_found', 'An effective MJ badge is insufficient.');
     refusesWallet(fn() => walletView($db, $gmAsPlayer, null), 403, 'wallet_mj_only', 'A permanent MJ in player mode cannot list counts.');
     refusesWallet(fn() => $write($ada, 'credit', ['coins'=>['silver'=>1]]), 403, 'wallet_mj_only', 'Credit is rejected for a player.');
     refusesWallet(fn() => $write($gm, 'request-count'), 404, 'wallet_not_found', 'An MJ does not request the count for the player.');
     refusesWallet(fn() => $write($ada, 'withdraw', ['coins'=>['gold'=>-1]]), 422, 'invalid_wallet_request', 'Negative coins are rejected.');
-    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['gold'=>1]]), 409, 'wallet_capacity_exceeded', 'Capacity uses value across all denominations.');
+    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['gold'=>101]]), 409, 'wallet_capacity_exceeded', 'Even an empty wallet cannot accept over 100 gold.');
 
     $payment = walletTestCommand('credit', ['coins'=>['copper'=>100, 'silver'=>49]]);
     $paid = walletCommand($db, $gm, $payment)['wallet'];
@@ -122,7 +123,7 @@ try {
     assertWallet(walletCommand($db, $gm, $payment)['wallet'] === $paid, 'Identical retries do not duplicate money.');
     refusesWallet(fn() => walletCommand($db, $gm, [...$payment,'coins'=>['silver'=>1]]), 409, 'wallet_request_conflict',
         'A request ID cannot perform a different credit for the same wallet.');
-    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['copper'=>1]]), 409, 'wallet_capacity_exceeded', 'One copper above capacity is rejected.');
+    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['gold'=>100]]), 409, 'wallet_capacity_exceeded', 'Silver and copper already held count towards the cap.');
     refusesWallet(fn() => $write($gm, 'set-counterfeit', ['coins'=>['silver'=>50]]), 422, 'invalid_wallet_request',
         'Counterfeit designation is a subset of actual holdings.');
     $write($gm, 'set-counterfeit', ['coins'=>['silver'=>5]]);
@@ -174,21 +175,39 @@ try {
     $withdraw = walletTestCommand('withdraw', ['coins'=>['silver'=>2]]);
     assertWallet(walletTestParallel($db, $schema, [$withdraw, [...$withdraw,'requestId'=>bin2hex(random_bytes(16))]]) === [200,409]
         && $view($gm)['actual']['silver'] === 0, 'Concurrent different withdrawals cannot jointly overdraw.');
-    $write($gm, 'steal', ['coins'=>['copper'=>25]]);
+    $setOwner($ada, 0);
+    $beforeRefill = $write($gm, 'credit', ['coins'=>['gold'=>70]]);
+    assertWallet($beforeRefill['actual'] === ['copper'=>100, 'silver'=>0, 'gold'=>70]
+        && $view($ada)['capacity'] === ['copper'=>0, 'silver'=>0, 'gold'=>100]
+        && $beforeRefill['refill'] === ['copper'=>50, 'silver'=>0, 'gold'=>0]
+        && $view($ada)['refill'] === $beforeRefill['refill'],
+        'A ruined character can receive 70 gold in wages and receives a 50-copper allowance per refill.');
     $refill = walletTestCommand('refill');
     $refilled = walletCommand($db, $gm, $refill)['wallet'];
-    assertWallet($refilled['actual'] === ['copper'=>100, 'silver'=>49, 'gold'=>0]
-        && $refilled['coins'] === ['copper'=>100, 'silver'=>49, 'gold'=>0]
+    assertWallet($refilled['actual'] === ['copper'=>150, 'silver'=>0, 'gold'=>70]
+        && $refilled['coins'] === $refilled['actual']
         && $refilled['countedAt'] === $approved['countedAt'],
-        'Refill after a theft tops up the physical and visible headrooms without changing the last count.');
-    assertWallet(walletCommand($db, $gm, $refill)['wallet'] === $refilled
-        && $write($gm, 'refill') === $refilled, 'A replay or a separate refill when already full does not duplicate money.');
-    $write($gm, 'steal', ['coins'=>['silver'=>49]]);
+        'Refill adds the allowance without changing the last count.');
+    assertWallet(walletCommand($db, $gm, $refill)['wallet'] === $refilled, 'A retry never consumes a second allowance.');
+    $anotherGm = [...$gm, 'id'=>'fiction-other-gm'];
+    assertWallet($write($anotherGm, 'refill')['actual']['copper'] === 200,
+        'A separate refill by a second MJ adds a second allowance.');
+
+    $nearCapacity = $write($gm, 'credit', ['coins'=>['gold'=>29, 'silver'=>97,'copper'=>75]]);
+    assertWallet($nearCapacity['coins'] === ['copper'=>275,'silver'=>97,'gold'=>99],
+        'A mixed purse can be credited to within 25 copper of the cap.');
+    $full = $write($gm, 'refill');
+    assertWallet($full['actual'] === ['copper'=>300,'silver'=>97,'gold'=>99]
+        && $full['actual'] === $full['coins'] && $write($gm, 'refill') === $full,
+        'An allowance is truncated to 25 copper of physical space, and further refills at capacity add nothing.');
+    refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['copper'=>1]]), 409, 'wallet_capacity_exceeded',
+        'One copper above the mixed 100-gold cap is rejected.');
+
+    $write($gm, 'steal', ['coins'=>['gold'=>70, 'copper'=>25]]);
     $knownFull = $view($ada);
-    assertWallet($write($gm, 'refill')['actual'] === $refilled['actual'] && $view($ada) === $knownFull,
-        'A secret theft from a visibly full wallet can be refilled without showing any change to the player.');
-    $setOwner($ada, 0);
-    assertWallet($write($gm, 'refill')['actual'] === $refilled['actual'], 'Refill leaves funds intact after a lower fortune cap.');
+    $refilledAfterTheft = $write($gm, 'refill');
+    assertWallet($refilledAfterTheft['actual'] === ['copper'=>325,'silver'=>97,'gold'=>29] && $view($ada) === $knownFull,
+        'A secret theft from a visibly full wallet receives one physical allowance without showing changes to the player.');
     $db->exec("DELETE FROM application_domains WHERE domain_key = 'character:ada'");
     $setOwner($boris);
     assertWallet($view($boris)['coins'] === walletZeroCoins()

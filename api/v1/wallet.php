@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 const XAR_WALLET_COIN_VALUES = ['copper' => 1, 'silver' => 100, 'gold' => 10000];
-const XAR_WALLET_CAPACITIES = [
+const XAR_WALLET_CAPACITY = ['copper' => 0, 'silver' => 0, 'gold' => 100];
+const XAR_WALLET_REFILLS = [
     ['copper' => 50], ['silver' => 8], ['silver' => 50],
     ['gold' => 8], ['gold' => 30], ['gold' => 100],
 ];
@@ -83,9 +84,9 @@ function walletRequestCoins(mixed $value, bool $allowEmpty = false): array
     return $coins;
 }
 
-function walletCapacity(array $character): array
+function walletRefillAllowance(int $fortune): array
 {
-    return array_replace(walletZeroCoins(), XAR_WALLET_CAPACITIES[normalizeApplicationFortune($character['fortune'] ?? null)]);
+    return array_replace(walletZeroCoins(), XAR_WALLET_REFILLS[$fortune]);
 }
 
 function walletCoinValue(array $coins): int
@@ -137,8 +138,9 @@ function walletReadState(PDO $connection, string $characterKey): array
 
 function walletProjection(string $characterId, array $character, array $state, bool $canManage): array
 {
-    return ['characterId' => $characterId, 'fortune' => normalizeApplicationFortune($character['fortune'] ?? null),
-        'capacity' => walletCapacity($character), 'coins' => $state['coins'],
+    $fortune = normalizeApplicationFortune($character['fortune'] ?? null);
+    return ['characterId' => $characterId, 'fortune' => $fortune,
+        'capacity' => XAR_WALLET_CAPACITY, 'refill' => walletRefillAllowance($fortune), 'coins' => $state['coins'],
         'pendingCount' => walletPendingCount($character, $state),
         'countedAt' => $state['countedAt'], ...($canManage ? ['actual' => $state['actual'],
             'counterfeit' => $state['counterfeit']] : [])];
@@ -191,8 +193,9 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
     if (walletPendingCount($character, $state) === null) $state['pendingCount'] = null;
     switch ($action) {
         case 'refill':
-            $capacity = walletCoinValue(walletCapacity($character));
-            $physicalCredit = max(0, $capacity - walletCoinValue($state['actual']));
+            $capacity = walletCoinValue(XAR_WALLET_CAPACITY);
+            $allowance = walletCoinValue(walletRefillAllowance(normalizeApplicationFortune($character['fortune'] ?? null)));
+            $physicalCredit = min($allowance, max(0, $capacity - walletCoinValue($state['actual'])));
             // A secret theft may leave the known balance closer to capacity.
             $visibleCredit = min($physicalCredit, max(0, $capacity - walletCoinValue($state['coins'])));
             foreach (walletCoinsForValue($physicalCredit) as $metal => $amount) $state['actual'][$metal] += $amount;
@@ -203,7 +206,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
                 $state['actual'][$metal] += $amount;
                 $state['coins'][$metal] += $amount;
             }
-            if (walletCoinValue($state['actual']) > walletCoinValue(walletCapacity($character))) {
+            if (walletCoinValue($state['actual']) > walletCoinValue(XAR_WALLET_CAPACITY)) {
                 throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
             }
             break;
