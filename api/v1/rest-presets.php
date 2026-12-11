@@ -77,7 +77,13 @@ function normalizeRestPreset(mixed $preset): array
         }
         $resources[$resource] = ['fixed' => $fixed, 'percent' => $percent, 'dice' => normalizeRestPresetDice($dice)];
     }
-    return ['id' => $id, 'kind' => $kind, 'name' => $name, 'resources' => $resources];
+    $result = ['id' => $id, 'kind' => $kind, 'name' => $name, 'resources' => $resources];
+    $targets = $preset['targetCharacterIds'] ?? null;
+    if ($targets === null) return $result;
+    if (!validApplicationDomainIdentifierList($targets, 40, 180)) {
+        restPresetsInvalid('La sélection mémorisée doit contenir au plus 40 fiches distinctes.');
+    }
+    return [...$result, 'targetCharacterIds' => $targets];
 }
 
 function restPresetsRecord(PDO $connection, string $accountId, bool $lock = false): array

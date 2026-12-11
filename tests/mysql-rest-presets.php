@@ -10,6 +10,7 @@ $dsn = (string) getenv('XAR_TEST_MYSQL_DSN');
 if (preg_match('/^mysql:host=127\.0\.0\.1;port=([1-9][0-9]{3,4});charset=utf8mb4$/D', $dsn, $port) !== 1
     || (int) $port[1] > 65535) throw new RuntimeException('Explicit loopback DSN required.');
 
+require_once __DIR__ . '/../api/v1/domains.php';
 require_once __DIR__ . '/../api/v1/online.php';
 require_once __DIR__ . '/../api/v1/rest-presets.php';
 
@@ -43,11 +44,12 @@ try {
     $other = [...$gm, 'id' => 'fiction-second-gm'];
     $player = [...$gm, 'effective_mode' => 'player'];
     $short = ['id' => 'preset-bivouac-fictif', 'kind' => 'short', 'name' => '  Refuge de la Brèche  ',
+        'targetCharacterIds' => ['fiche-fictive-actuelle', 'ancienne-fiche'],
         'resources' => [
             'hp' => ['percent' => 25, 'fixed' => 0, 'dice' => ' 1D25 '],
             'mana' => ['percent' => 50, 'fixed' => 25, 'dice' => ''],
         ]];
-    $long = [...$short, 'id' => 'preset-auberge-fictive', 'kind' => 'long', 'name' => 'Auberge'];
+    $long = [...$short, 'id' => 'preset-auberge-fictive', 'kind' => 'long', 'name' => 'Auberge', 'targetCharacterIds' => null];
     $save = static fn (array $preset, int $revision): array =>
         ['action' => 'save', 'expectedRevision' => $revision, 'preset' => $preset];
 
@@ -59,10 +61,16 @@ try {
     $bad = $short;
     $bad['resources']['hp']['dice'] = '90d6 + 11d4';
     refusesRestPreset(fn () => restPresetsCommand($db, $gm, $save($bad, 0)), 422, 'rest_presets_invalid', 'Limite de dés respectée');
+    foreach (['fiche', ['doublon', 'doublon'], ["invalide\n"], [str_repeat('x', 181)],
+        array_map(static fn(int $index): string => 'fiche-' . $index, range(1, 41))] as $targets) {
+        refusesRestPreset(fn () => restPresetsCommand($db, $gm, $save([...$short, 'targetCharacterIds' => $targets], 0)),
+            422, 'rest_presets_invalid', 'Sélection mémorisée invalide refusée');
+    }
     assertRestPreset(restPresetsCommand($db, $gm, null) === $empty, 'Écriture invalide annulée');
     $saved = restPresetsCommand($db, $gm, $save($short, 0));
     assertRestPreset($saved['revision'] === 1 && $saved['presets'][0]['name'] === 'Refuge de la Brèche'
         && $saved['presets'][0]['resources']['hp']['dice'] === '1d25', 'Création et normalisation');
+    assertRestPreset($saved['presets'][0]['targetCharacterIds'] === $short['targetCharacterIds'], 'Persistance des identifiants exacts');
     assertRestPreset(restPresetsCommand($db, $other, null) === $empty, 'Deux comptes MJ cloisonnés');
     $secondConnection = new PDO($dsn . ';dbname=' . $schema, (string) getenv('XAR_TEST_MYSQL_USER'),
         (string) getenv('XAR_TEST_MYSQL_PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -73,6 +81,10 @@ try {
     assertRestPreset($edited['revision'] === 3 && array_column($edited['presets'], 'name') === ['Bivouac', 'Auberge'], 'Modification du court sans écraser le long');
     $deleted = restPresetsCommand($db, $gm, ['action' => 'delete', 'expectedRevision' => 3, 'id' => $short['id']]);
     assertRestPreset($deleted['revision'] === 4 && $deleted['presets'] === [normalizeRestPreset($long)], 'Suppression persistante du seul repos court');
+    $cleared = restPresetsCommand($db, $gm, $save([...$long, 'targetCharacterIds' => []], 4));
+    assertRestPreset($cleared['presets'][0]['targetCharacterIds'] === [], 'Sélection vide mémorisée explicitement');
+    $removed = restPresetsCommand($db, $gm, $save($long, 5));
+    assertRestPreset(!array_key_exists('targetCharacterIds', $removed['presets'][0]), 'Mémorisation désactivée sur un préréglage existant');
 } finally {
     $db->exec("DROP DATABASE `$schema`");
 }
