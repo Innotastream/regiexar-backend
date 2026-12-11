@@ -2857,6 +2857,8 @@ function playerCharacterPatch(array $current, array $patch): array
     return $current;
 }
 
+require_once __DIR__ . '/character-resource-import.php';
+
 function legacyWholePlayerCharacterPatch(array $patch): bool
 {
     $legacySignature = [
@@ -7466,8 +7468,12 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     $commandActionAlreadyLogged = true;
                 }
             }
-        } elseif ($command === 'character.patch') {
-            if(!$isGm&&array_key_exists('passiveAbilities',$arguments['patch']??[]))rejectOnlineCommand($connection,403,'Seul le MJ ajoute les compétences passives.','passive_assignment_forbidden');
+        } elseif ($command === 'character.patch' || $command === 'character.import-resources') {
+            $resourceImport = $command === 'character.import-resources';
+            $rawPatch = $arguments['patch'] ?? null;
+            if (!$resourceImport && !$isGm && is_array($rawPatch) && array_key_exists('passiveAbilities', $rawPatch)) {
+                rejectOnlineCommand($connection,403,'Seul le MJ ajoute les compétences passives.','passive_assignment_forbidden');
+            }
             $characterId = trim((string) ($arguments['characterId'] ?? ''));
             $characterKey = 'character:' . $characterId;
             if (!validApplicationDomainKey($characterKey)) {
@@ -7478,7 +7484,22 @@ function commandOnlineState(PDO $connection, array $configuration): never
             if ($character === [] || ($character['ownerPlayerId'] ?? null) !== $accountId) {
                 rejectOnlineCommand($connection, 403, 'Cette fiche ne vous appartient pas.', 'character_forbidden');
             }
-            $patch = is_array($arguments['patch'] ?? null) ? $arguments['patch'] : [];
+            $patch = is_array($rawPatch) ? $rawPatch : [];
+            if ($resourceImport) {
+                try {
+                    $changed = applicationCharacterResourceImport($character, $rawPatch, $arguments['expectedResources'] ?? null);
+                } catch (CharacterResourceImportError $error) {
+                    rejectOnlineCommand($connection, $error->status, $error->getMessage(), $error->reason);
+                }
+                if ($changed !== $character) {
+                    $character = $changed;
+                    $character['_updatedAt'] = (int) floor(microtime(true) * 1000);
+                } else {
+                    $patch = [];
+                    $commandActionAlreadyLogged = true;
+                }
+                $command = 'character.patch';
+            }
             if (array_key_exists('lore', $patch) && $patch['lore'] !== ($character['lore'] ?? '')) {
                 rejectOnlineCommand($connection, 403, 'Le lore est en lecture seule.', 'readonly_character_lore');
             }
@@ -7493,7 +7514,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     'stale_full_character_patch'
                 );
             }
-            if (!$legacyWholePatch) {
+            if (!$legacyWholePatch && !$resourceImport) {
                 $statusToken=null;
                 $statusTarget=null;
                 $patch = mergeOnlineConditionPatch($connection,$character,$patch,static function(array $sheet,string $label)
@@ -7511,7 +7532,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 });
                 $character = playerCharacterPatch($character, $patch);
             }
-            queueOnlineDomainUpsert($pending, $records, $characterKey, $character);
+            if (!$resourceImport || $patch !== []) queueOnlineDomainUpsert($pending, $records, $characterKey, $character);
             $synchronizedFields = ['name', 'portrait', 'color', 'resources', 'conditions', 'armorCategory', 'armor', 'magicArmorCategory', 'magicArmor', 'elementalResistances', 'temporalPerception', 'visionDistance', 'darkVision', 'weaponText', 'weaponAttacks', 'stats', 'temporaryStats', 'fatigue', 'hitThreshold', 'abilities', 'initiativeBonus', 'linkedTokens', 'friendlyFire'];
             $synchronizedSceneIds = [];
             if (array_intersect(array_keys($patch), $synchronizedFields) !== []) {
