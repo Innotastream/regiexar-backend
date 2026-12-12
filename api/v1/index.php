@@ -3,13 +3,13 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.40';
-const XAR_BACKEND_BUILD = 'client-4-5-6-bourse-repos-pdf-secours-20261212-1';
+const XAR_BACKEND_VERSION = '0.19.41';
+const XAR_BACKEND_BUILD = 'client-4-5-6-clone-bourse-20261212-1';
 const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.5.6';
 const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.6'];
-const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = null;
+const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0.19.40';
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
-const XAR_DATABASE_SCHEMA_VERSION = 33;
+const XAR_DATABASE_SCHEMA_VERSION = 34;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
 const XAR_SESSION_SECONDS = 43200;
 const XAR_SESSION_TOUCH_INTERVAL_SECONDS = 30;
@@ -1150,6 +1150,9 @@ function ensureCurrentSchema(PDO $connection): void
         if ($version < 33) {
             migrateRestPresets($connection);
         }
+        if ($version < 34) {
+            migrateApplicationCloneTokenBindings($connection);
+        }
     } finally {
         try {
             $connection->query("SELECT RELEASE_LOCK('xar-regie-schema-v11')");
@@ -1245,10 +1248,15 @@ function synchronizeBackendRelease(PDO $connection): void
                     . 'WHERE EXISTS (SELECT 1 FROM auth_sessions s WHERE s.account_id = a.id '
                     . 'AND s.backend_version NOT IN (:backend_version, :retained_backend_version)) '
                     . 'AND NOT EXISTS (SELECT 1 FROM auth_sessions s WHERE s.account_id = a.id '
-                    . 'AND s.backend_version = :retained_account_version AND s.expires_at > UTC_TIMESTAMP(3) '
+                    . 'AND s.backend_version IN (:current_account_version, :retained_account_version) '
+                    . 'AND s.expires_at > UTC_TIMESTAMP(3) '
                     . 'AND s.auth_revision = a.auth_revision AND a.revoked_at IS NULL)'
                 );
-                $takeover->execute([...$sessionVersions, ':retained_account_version' => $sessionVersions[':retained_backend_version']]);
+                $takeover->execute([
+                    ...$sessionVersions,
+                    ':current_account_version' => XAR_BACKEND_VERSION,
+                    ':retained_account_version' => $sessionVersions[':retained_backend_version'],
+                ]);
                 $connection->commit();
             } catch (Throwable $error) {
                 if ($connection->inTransaction()) {

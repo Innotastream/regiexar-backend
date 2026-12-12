@@ -15,6 +15,14 @@ require_once __DIR__ . '/../api/v1/domains.php';
 require_once __DIR__ . '/../api/v1/online.php';
 require_once __DIR__ . '/../api/v1/map-scale-defaults.php';
 
+$source = file_get_contents(__DIR__ . '/../api/v1/index.php');
+$constantsStart = strpos($source, 'const XAR_API_HOST');
+$constantsEnd = strpos($source, 'date_default_timezone_set(');
+$schemaStart = strpos($source, 'function ensureCurrentSchema(');
+$schemaEnd = strpos($source, 'function backendReleaseState(');
+eval(substr($source, $constantsStart, $constantsEnd - $constantsStart));
+eval(substr($source, $schemaStart, $schemaEnd - $schemaStart));
+
 final class CapturedDomainSnapshot extends RuntimeException
 {
     public function __construct(public array $payload) { parent::__construct('Captured test response'); }
@@ -73,7 +81,7 @@ try {
         'abilities' => [['id' => 'fixture-ability', 'name' => 'Compétence conservée']]];
     $documents = ['character:fixture-character' => $character,
         'items' => ['templates' => [], 'instances' => []], 'table' => ['activeSceneId' => 'fixture-scene']];
-    $insert = $db->prepare('INSERT INTO application_domains VALUES (?, 1, ?, ?, ?)');
+    $insert = $db->prepare('INSERT INTO application_domains (domain_key, schema_version, revision, payload, updated_at) VALUES (?, 1, ?, ?, ?)');
     foreach ($documents as $key => $payload) {
         $insert->execute([$key, 11, json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), '2026-10-06 12:00:00.000']);
     }
@@ -158,6 +166,114 @@ try {
         && (int) $db->query('SELECT COUNT(*) FROM application_domain_changes WHERE global_revision = 75')->fetchColumn() === 2
         && (int) $db->query('SELECT COUNT(*) FROM schema_migrations WHERE version = 29')->fetchColumn() === 1,
         'Migration 29 records its changes and backups in one global revision.');
+
+    $db->exec("INSERT INTO schema_migrations VALUES (33, 'fixture_v33', 'fixture')");
+    $base = ['name'=>'Pion fictif', 'characterId'=>'fixture-character', 'x'=>34, 'y'=>57, 'size'=>40, 'layerId'=>'upper',
+        'hp'=>13, 'maxHp'=>70, 'mana'=>4.5, 'fatigue'=>['current'=>18,'max'=>150]];
+    $fromLinkedKey = 'token:ordinary-fixture:linked-clone';
+    $alreadyDetachedKey = 'token:route-fixture:detached-clone';
+    $controlledKey = 'token:ordinary-fixture:controlled-clone';
+    $linkedClone = ['id'=>'linked-clone', 'cloneSourceTokenId'=>'original-token',
+        'image'=>'/media/aaaaaaaaaaaaaaaaaaaaaaaa', ...$base];
+    $detachedClone = ['id'=>'detached-clone', 'cloneSourceTokenId'=>'original-token', 'followCharacter'=>false, ...$base];
+    $controlledClone = ['id'=>'controlled-clone', 'cloneSourceTokenId'=>'original-token', 'cloneSourceCharacterId'=>'previous-origin',
+        'controllerPlayerId'=>'other-player', ...$base];
+    $unaffected = [
+        'token:ordinary-fixture:original-linked' => ['id'=>'original-linked', 'followCharacter'=>true, ...$base],
+        'token:ordinary-fixture:companion' => ['id'=>'companion', 'linkedTokenId'=>'companion-profile',
+            'cloneSourceTokenId'=>'original-token', ...$base],
+        'token:ordinary-fixture:detached-original' => ['id'=>'detached-original', 'cloneSourceCharacterId'=>'fixture-character',
+            'followCharacter'=>false, ...$base],
+        'token:ordinary-fixture:current-clone' => ['id'=>'current-clone', ...$base, 'characterId'=>null,
+            'cloneSourceTokenId'=>'original-token', 'followCharacter'=>false],
+    ];
+    $snapshots = [
+        'detached-combat' => ['map'=>[...$map, 'tokens'=>[$linkedClone, $token]], 'initiative'=>['active'=>true]],
+        'presentation:ordinary-fixture' => ['map'=>[...$map, 'tokens'=>[$controlledClone]], 'initiative'=>['active'=>false]],
+        'scene:legacy' => ['metadata'=>['id'=>'legacy', 'name'=>'Scène héritée'],
+            'combat'=>['map'=>[...$map, 'tokens'=>[$linkedClone, $unaffected['token:ordinary-fixture:original-linked']]],
+                'initiative'=>['active'=>true]]],
+    ];
+    $beforeRepair = [$fromLinkedKey=>$linkedClone, $alreadyDetachedKey=>$detachedClone, $controlledKey=>$controlledClone] + $snapshots;
+    foreach ($beforeRepair + $unaffected as $key => $payload) {
+        $insert->execute([$key, 11, json_encode($payload, JSON_THROW_ON_ERROR), '2026-10-06 12:00:00.000']);
+    }
+
+    $db->exec("CREATE TRIGGER reject_fixture_migration BEFORE INSERT ON schema_migrations FOR EACH ROW
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'fixture rollback'");
+    $before = persistedDomainRows($db);
+    $historyBefore = $db->query('SELECT * FROM application_domain_history ORDER BY history_id')->fetchAll();
+    $refused = false;
+    try { ensureCurrentSchema($db); }
+    catch (PDOException $error) { $refused = str_contains($error->getMessage(), 'fixture rollback'); }
+    domainSchemaCheck($refused && !$db->inTransaction() && persistedDomainRows($db) === $before
+        && $db->query('SELECT * FROM application_domain_history ORDER BY history_id')->fetchAll() === $historyBefore,
+        'An interrupted clone migration rolls back payloads, revisions, deltas and history together.');
+    $db->exec('DROP TRIGGER reject_fixture_migration');
+
+    ensureCurrentSchema($db);
+    $converted = applicationDomainRecords($db, array_keys($beforeRepair + $unaffected));
+    $expectedClones = [
+        $fromLinkedKey => [...$linkedClone, 'characterId'=>null, 'followCharacter'=>false,
+            'cloneSourceCharacterId'=>'fixture-character', 'controllerPlayerId'=>'fixture-player'],
+        $alreadyDetachedKey => [...$detachedClone, 'characterId'=>null, 'cloneSourceCharacterId'=>'fixture-character'],
+        $controlledKey => [...$controlledClone, 'characterId'=>null, 'followCharacter'=>false],
+    ];
+    foreach ($expectedClones as $key => $payload) {
+        domainSchemaCheck($converted[$key]['revision'] === 12 && $converted[$key]['payload'] == $payload,
+            'Clone normalization preserves tactical state, provenance and control: ' . $payload['id']);
+    }
+    domainSchemaCheck($converted[$fromLinkedKey]['payload']['image'] === $linkedClone['image'],
+        'An unavailable historical image is left in place and cannot block the binding migration.');
+    $snapshots['detached-combat']['map']['tokens'][0] = $expectedClones[$fromLinkedKey];
+    $snapshots['presentation:ordinary-fixture']['map']['tokens'][0] = $expectedClones[$controlledKey];
+    $snapshots['scene:legacy']['combat']['map']['tokens'][0] = $expectedClones[$fromLinkedKey];
+    foreach ($snapshots as $key => $expected) {
+        domainSchemaCheck($converted[$key]['revision'] === 12 && $converted[$key]['payload'] == $expected,
+            'The same identity rules apply to saved map snapshots: ' . $key);
+    }
+    foreach ($unaffected as $key => $payload) {
+        domainSchemaCheck($converted[$key]['revision'] === 11 && $converted[$key]['payload'] === $payload,
+            'Unrelated token is untouched: ' . $payload['id']);
+    }
+    $delta = capturedSnapshot($db, 75);
+    $deltas = array_column($delta['domains'], null, 'key');
+    domainSchemaCheck($delta['revision'] === 76 && !$delta['reset'] && $delta['deleted'] === []
+        && count($deltas) === count($beforeRepair)
+        && ($deltas[$fromLinkedKey]['payload']['followCharacter'] ?? null) === false
+        && array_key_exists('characterId', $deltas[$fromLinkedKey]['payload'])
+        && $deltas[$fromLinkedKey]['payload']['characterId'] === null,
+        'An already connected GM receives corrected token domains in the ordinary incremental read.');
+    $embedded = $deltas['scene:legacy']['payload']['combat']['map']['tokens'];
+    domainSchemaCheck(!unitUsesCharacterSheet($embedded[0]) && $embedded[0]['characterId'] === null
+        && unitUsesCharacterSheet($embedded[1]) && $embedded[1]['characterId'] === 'fixture-character',
+        'The incremental legacy scene combat keeps its clone autonomous and its original linked.');
+    $backups = $db->query('SELECT domain_key, payload FROM application_domain_history WHERE global_revision = 76')->fetchAll();
+    domainSchemaCheck(count($backups) === count($beforeRepair)
+        && array_map('jsonColumn', array_column($backups, 'payload', 'domain_key')) == $beforeRepair,
+        'The migration leaves one history backup per untouched original token document.');
+    $after = persistedDomainRows($db);
+    ensureCurrentSchema($db);
+    domainSchemaCheck(persistedDomainRows($db) === $after
+        && (int) $db->query('SELECT COUNT(*) FROM schema_migrations WHERE version = 34')->fetchColumn() === 1,
+        'The upgrade marker prevents rewriting corrected clones at the next request.');
+
+    $stale = prepareApplicationDomainUpsert($controlledKey, [...$controlledClone, 'x'=>53], $converted[$controlledKey], true);
+    $db->beginTransaction();
+    persistDomainChangesInTransaction($db, [], domainClockRecord($db, true), [$stale]);
+    $db->commit();
+    $staleResult = applicationDomainRecords($db, [$controlledKey])[$controlledKey];
+    domainSchemaCheck($staleResult['payload']['x'] === 53 && !unitUsesCharacterSheet($staleResult['payload'])
+        && array_key_exists('characterId', $staleResult['payload']) && $staleResult['payload']['characterId'] === null,
+        'A subsequent stale token edit can move the clone without reintroducing a sheet binding.');
+    $relinked = prepareApplicationDomainUpsert($controlledKey,
+        [...$expectedClones[$controlledKey], 'characterId'=>'fixture-character', 'followCharacter'=>true,
+            'cloneSourceCharacterId'=>null, 'cloneSourceTokenId'=>null], $staleResult, true);
+    $db->beginTransaction();
+    persistDomainChangesInTransaction($db, [], domainClockRecord($db, true), [$relinked]);
+    $db->commit();
+    domainSchemaCheck(unitUsesCharacterSheet(applicationDomainRecords($db, [$controlledKey])[$controlledKey]['payload']),
+        'A deliberate sheet association that clears clone provenance stays available.');
     echo "Local MySQL domain schema integration passed.\n";
 } finally {
     if (preg_match('/^regie_domain_schema_[a-f0-9]{16}$/D', $schema) !== 1) throw new RuntimeException('Unsafe fixture cleanup target.');

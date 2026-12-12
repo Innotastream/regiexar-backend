@@ -59,7 +59,7 @@ try {
         expires_at DATETIME(3) NOT NULL, last_seen_at DATETIME(3) NOT NULL,
         KEY account_generation (account_id, backend_version)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE live_connections (id VARCHAR(128) PRIMARY KEY, session_token_hash BINARY(32) NOT NULL) ENGINE=InnoDB');
-    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.39', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
+    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.40', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
     $account = $db->prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, NULL)');
     $session = $db->prepare("INSERT INTO auth_sessions VALUES (?, ?, ?, 1, ?, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
         DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 45 SECOND))");
@@ -67,22 +67,23 @@ try {
 
     $sessions = [
         ['a', 'gm', 'gm', '0.19.34'],
-        ['b', 'player', 'player', '0.19.39'],
+        ['b', 'player', 'player', '0.19.40'],
         ['c', 'old', 'gm', '0.19.33'],
         ['d', 'gm', 'gm', '0.19.33'],
-        ['e', 'new', 'gm', '0.19.40'],
+        ['e', 'new', 'gm', '0.19.41'],
         ['f', 'new', 'gm', '0.19.39'],
+        ['g', 'player', 'player', '0.19.39'],
     ];
     foreach ($sessions as [$letter, $id, $mode, $generation]) {
-        if (!in_array($letter, ['d', 'f'], true)) $account->execute([$id, $id, $id, $mode, $mode === 'gm' ? 1 : 0]);
+        if (!in_array($letter, ['d', 'f', 'g'], true)) $account->execute([$id, $id, $id, $mode, $mode === 'gm' ? 1 : 0]);
         $hash = tokenHash(str_repeat($letter, 43));
         $session->execute([$hash, $id, $mode, $generation]);
         $stream->execute([$letter, $hash]);
     }
 
     synchronizeBackendRelease($db);
-    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.40.');
-    foreach (['a' => '0.19.34', 'b' => '0.19.39', 'c' => '0.19.33', 'd' => '0.19.33'] as $letter => $generation) {
+    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.41.');
+    foreach (['a' => '0.19.34', 'c' => '0.19.33', 'd' => '0.19.33'] as $letter => $generation) {
         $identity = resolveSession($db, str_repeat($letter, 43));
         sessionCheck($identity['session_backend_version'] === $generation && $identity['takeover_requested_at'] !== null
             && backendSessionNeedsHandoff($identity), "La session $generation reçoit la demande de relève.");
@@ -91,6 +92,12 @@ try {
     sessionCheck($currentIdentity['takeover_requested_at'] === null && !backendSessionNeedsHandoff($currentIdentity),
         'Une session de la génération courante ne reçoit pas de relève à cause d’un ancien jeton du même compte.');
     sessionCheck(backendSessionNeedsHandoff(resolveSession($db, str_repeat('f', 43))), 'L’ancien jeton du même compte reçoit sa propre relève.');
+    $retainedIdentity = resolveSession($db, str_repeat('b', 43));
+    sessionCheck($retainedIdentity['session_backend_version'] === XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION
+        && $retainedIdentity['takeover_requested_at'] === null && !backendSessionNeedsHandoff($retainedIdentity),
+        'Une session 0.19.40 reste active même si son compte possède un jeton antérieur.');
+    sessionCheck(backendSessionNeedsHandoff(resolveSession($db, str_repeat('g', 43))),
+        'Une session antérieure à 0.19.40 du même compte reçoit sa propre relève.');
 
     foreach (['a', 'b', 'e'] as $letter) {
         $_SERVER['HTTP_X_XAR_SESSION'] = str_repeat($letter, 43);
@@ -111,12 +118,14 @@ try {
     $db->exec('UPDATE backend_release_state SET activated_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 31 SECOND)');
     synchronizeBackendRelease($db);
     sessionCheck(backendReleaseState($db)['drain_completed_at'] !== null, 'Le drainage des anciennes générations s’achève.');
-    sessionCheck($db->query('SELECT id FROM live_connections ORDER BY id')->fetchAll(PDO::FETCH_COLUMN) === ['e'],
-        'Seul le flux de la génération courante survit au drainage.');
-    $identity = resolveSession($db, str_repeat('e', 43), false);
-    sessionCheck($identity['session_backend_version'] === XAR_BACKEND_VERSION && !backendSessionNeedsHandoff($identity),
-        'Le jeton de la génération courante reste utilisable après le drainage.');
-    foreach (['a', 'b', 'c', 'd', 'f'] as $letter) {
+    sessionCheck($db->query('SELECT id FROM live_connections ORDER BY id')->fetchAll(PDO::FETCH_COLUMN) === ['b', 'e'],
+        'Les flux 0.19.40 et 0.19.41 survivent au drainage.');
+    foreach (['b' => XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION, 'e' => XAR_BACKEND_VERSION] as $letter => $generation) {
+        $identity = resolveSession($db, str_repeat($letter, 43), false);
+        sessionCheck($identity['session_backend_version'] === $generation && !backendSessionNeedsHandoff($identity),
+            "Le jeton de la génération $generation reste utilisable après le drainage.");
+    }
+    foreach (['a', 'c', 'd', 'f', 'g'] as $letter) {
         sessionCheck(resolveSession($db, str_repeat($letter, 43), false) === null, "Le jeton obsolète $letter est révoqué.");
     }
     $state = backendReleaseState($db);

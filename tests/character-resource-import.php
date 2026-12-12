@@ -13,6 +13,24 @@ $sheet['secret'] = ['notes' => 'Secret de recette'];
 $sheet['resources']['mentalResistance'] = 7;
 $db->put($key, $sheet);
 
+$legacyCloneKey = 'token:scene-one:token-provenance-clone';
+$legacyClone = [
+    'id' => 'token-provenance-clone',
+    'characterId' => 'character-player',
+    'cloneSourceTokenId' => 'token-player',
+    'controllerPlayerId' => 'account-player',
+    'hp' => 28,
+    'maxHp' => 40,
+    'mana' => 9,
+    'maxMana' => 12,
+    'x' => 55,
+    'y' => 50,
+];
+$db->put($legacyCloneKey, $legacyClone);
+$tokenIndex = $db->payload('token-index:scene-one');
+$tokenIndex['order'][] = $legacyClone['id'];
+$db->put('token-index:scene-one', $tokenIndex);
+
 $request = [
     'characterId' => 'character-player',
     'patch' => ['resources' => ['hp' => -0.5, 'mana' => 0], 'fatigue' => ['current' => 0]],
@@ -56,6 +74,9 @@ requireTactical($record['resources'] === ['hp' => -0.5, 'maxHp' => 100, 'mana' =
 requireTactical($record['publicNotes'] === $noted['publicNotes'] && $record['secret'] === $sheet['secret'], 'Concurrent notes and GM fields are preserved.');
 requireTactical($db->payload('token:scene-one:token-player')['hp'] === -0.5 && $db->payload('token:scene-two:token-copy')['mana'] === 0
     && $db->payload('token:scene-one:token-independent')['hp'] === 40, 'Linked tokens track the sheet without changing the independent clone.');
+requireTactical($db->payload($legacyCloneKey) === $legacyClone
+    && unitIdForToken($legacyClone) === 'unit_token-provenance-clone',
+    'Legacy clone provenance alone keeps its own identity and resources when importing the original sheet.');
 
 $expected = $result->body['revision'];
 $result = $import([...$request, 'expectedResources' => ['hp' => -0.5, 'mana' => 0, 'fatigue' => 0]]);

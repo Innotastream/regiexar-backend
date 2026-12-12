@@ -136,6 +136,9 @@ try {
     $db->exec('USE `' . $schema . '`');
     $db->exec('CREATE TABLE schema_migrations (version INT PRIMARY KEY, name VARCHAR(120), checksum VARCHAR(64)) ENGINE=InnoDB');
     $db->exec("INSERT INTO schema_migrations VALUES (29, 'fixture_v29', 'fixture')");
+    $db->exec('CREATE TABLE application_domain_clock (singleton_id INT PRIMARY KEY, global_revision BIGINT,
+        state_schema_version INT, domain_schema_version INT, legacy_revision BIGINT NULL, initialized_at DATETIME(3)) ENGINE=InnoDB');
+    $db->exec("INSERT INTO application_domain_clock VALUES (1, 7, 19, 1, 7, '2026-12-01 10:00:00.000')");
     $db->exec('CREATE TABLE application_domains (domain_key VARCHAR(192) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, schema_version INT,
         revision BIGINT, payload JSON, updated_at DATETIME(3)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE application_state (singleton_id INT PRIMARY KEY, schema_version INT, revision INT, payload JSON) ENGINE=InnoDB');

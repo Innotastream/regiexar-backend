@@ -3127,14 +3127,37 @@ function insertDomainChange(
     ]);
 }
 
+function canonicalizeApplicationCloneMap(PDO $connection, array $map): array
+{
+    if (is_array($map['tokens'] ?? null)) {
+        foreach ($map['tokens'] as $index => $token) {
+            if (is_array($token)) $map['tokens'][$index] = canonicalizeApplicationCloneBinding($connection, $token);
+        }
+    }
+    return $map;
+}
+
+function canonicalizeApplicationCloneDomains(PDO $connection, string $key, array $payload): array
+{
+    if (str_starts_with($key, 'token:')) return canonicalizeApplicationCloneBinding($connection, $payload);
+    if (($key === 'detached-combat' || str_starts_with($key, 'presentation:')) && is_array($payload['map'] ?? null)) {
+        $payload['map'] = canonicalizeApplicationCloneMap($connection, $payload['map']);
+    } elseif (str_starts_with($key, 'scene:') && is_array($payload['combat']['map'] ?? null)) {
+        $payload['combat']['map'] = canonicalizeApplicationCloneMap($connection, $payload['combat']['map']);
+    }
+    return $payload;
+}
+
 function upsertApplicationDomain(
     PDO $connection,
     string $key,
     array $payload,
     int $revision,
-    ?string $accountId
+    ?string $accountId,
+    bool $reactivateMedia = true
 ): void {
-    reactivateDomainMedia($connection, $payload);
+    $payload = canonicalizeApplicationCloneDomains($connection, $key, $payload);
+    if ($reactivateMedia) reactivateDomainMedia($connection, $payload);
     $statement = $connection->prepare(
         'INSERT INTO application_domains '
         . '(domain_key, schema_version, revision, payload, updated_by_account_id) '
@@ -3149,6 +3172,39 @@ function upsertApplicationDomain(
         ':payload' => json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
         ':updated_by' => $accountId,
     ]);
+}
+
+function migrateApplicationCloneTokenBindings(PDO $connection): void
+{
+    $connection->beginTransaction();
+    try {
+        $clock = domainClockRecord($connection, true);
+        $keys = $connection->query(
+            "SELECT domain_key FROM application_domains WHERE domain_key = 'detached-combat' OR domain_key LIKE 'presentation:%' "
+            . "OR (domain_key LIKE 'scene:%' AND JSON_TYPE(JSON_EXTRACT(payload, '$.combat.map.tokens')) = 'ARRAY') "
+            . "OR (domain_key LIKE 'token:%' AND JSON_TYPE(JSON_EXTRACT(payload, '$.characterId')) = 'STRING' "
+            . "AND JSON_TYPE(JSON_EXTRACT(payload, '$.cloneSourceTokenId')) = 'STRING') ORDER BY domain_key"
+        )->fetchAll(PDO::FETCH_COLUMN);
+        foreach (array_chunk($keys, XAR_DOMAIN_MAINTENANCE_BATCH_SIZE) as $batch) {
+            $pending = [];
+            foreach (applicationDomainRecords($connection, $batch) as $key => $record) {
+                $before = $record['payload'];
+                $after = canonicalizeApplicationCloneDomains($connection, $key, $before);
+                if ($after !== $before) $pending[] = ['key' => $key, 'operation' => 'upsert', 'payload' => $after, 'current' => $record];
+            }
+            // This repair keeps existing media references, including old unavailable images.
+            if ($pending !== []) $clock['globalRevision'] = persistDomainChangesInTransaction(
+                $connection, [], $clock, $pending, reactivateMedia: false
+            );
+        }
+        $connection->prepare('INSERT INTO schema_migrations (version,name,checksum) VALUES (34,:name,:checksum)')
+            ->execute([':name' => 'independent_clone_token_bindings',
+                ':checksum' => hash('sha256', 'independent-clones|token-binding|preserve-source-and-controller')]);
+        $connection->commit();
+    } catch (Throwable $error) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $error;
+    }
 }
 
 function ensureDomainStoreInitialized(PDO $connection): void
@@ -3334,7 +3390,7 @@ function playerApplicationDomainRecords(PDO $connection): array
     return [$clock, $records];
 }
 
-function persistDomainChangesInTransaction(PDO $connection, array $identity, array $clock, array $pending, ?callable $reject = null): int
+function persistDomainChangesInTransaction(PDO $connection, array $identity, array $clock, array $pending, ?callable $reject = null, bool $reactivateMedia = true): int
 {
     // Les migrations historiques appellent cette fonction sans identité avant
     // la création des actifs 3.3.5. Les écritures produit, elles, doivent
@@ -3375,7 +3431,7 @@ function persistDomainChangesInTransaction(PDO $connection, array $identity, arr
                     ? applicationArchiveClosedAttackGroups($connection, $payload, $now)
                     : applicationArchiveIndependentAttacks($connection, $payload, $now);
             }
-            upsertApplicationDomain($connection, $key, $payload, $nextRevision, $accountId !== '' ? $accountId : null);
+            upsertApplicationDomain($connection, $key, $payload, $nextRevision, $accountId !== '' ? $accountId : null, $reactivateMedia);
             if ($identity !== [] && $current !== null && str_starts_with($key, 'character:')
                 && ($current['payload']['ownerPlayerId'] ?? '') !== ($payload['ownerPlayerId'] ?? '')
                 && function_exists('walletClearCharacterRequests')) {

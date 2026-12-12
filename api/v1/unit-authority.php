@@ -4,7 +4,8 @@ declare(strict_types=1);
 function unitFailure(string $message,int $status=409):never { throw new RuntimeException($message,$status); }
 function unitUsesCharacterSheet(array $token):bool {
     return is_string($token['characterId']??null)&&$token['characterId']!==''&&($token['followCharacter']??true)!==false&&($token['usesCharacterSheet']??true)!==false
-        &&($token['rollUsesCharacterSheet']??true)!==false&&empty($token['independent'])&&empty($token['independentClone'])&&empty($token['linkedTokenId']);
+        &&($token['rollUsesCharacterSheet']??true)!==false&&empty($token['independent'])&&empty($token['independentClone'])&&empty($token['linkedTokenId'])
+        &&($token['cloneSourceTokenId']??'')==='';
 }
 function unitIdForToken(array $token):string { return unitUsesCharacterSheet($token)?$token['characterId']:(is_string($token['id']??null)&&$token['id']!==''?'unit_'.$token['id']:''); }
 function applicationUnitControllerId(array $token,array $state=[]):string {

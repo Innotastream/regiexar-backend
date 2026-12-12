@@ -107,8 +107,8 @@ test("aucune source PHP ne redéclare une fonction de premier niveau", async () 
 
 test("le backend partage la file Codex, porte les nouveaux schémas et conserve le domaine chance", async () => {
   const [index, domains, manifest] = await Promise.all([read("api/v1/index.php"), read("api/v1/domains.php"), read("manifest.json")]);
-  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.40'/);
-  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-6-bourse-repos-pdf-secours-20261212-1'/);
+  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.41'/);
+  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-6-clone-bourse-20261212-1'/);
   assert.match(index, /'build' => XAR_BACKEND_BUILD/);
   assert.match(index, /revisioned_domains_and_media_retention/);
   assert.match(index, /private_codex_image_studio/);
@@ -145,9 +145,9 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /readonly_luck_domain/);
   assert.match(domains, /\['table', 'roster', 'luck', 'items', 'devices', 'activity', 'audio'\]/);
   assert.match(domains, /if \(!\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
-  assert.equal(JSON.parse(manifest).backendVersion, "0.19.40");
+  assert.equal(JSON.parse(manifest).backendVersion, "0.19.41");
   assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.6");
-  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 33);
+  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 34);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
 });
@@ -420,7 +420,7 @@ test("la santé reste publique et la politique Store admet uniquement 4.5.6", as
 test("la transition demande la relève des anciennes sessions et les purge après le drainage", async () => {
   const [index, online] = await Promise.all([read("api/v1/index.php"), read("api/v1/online.php")]);
   assert.match(index, /XAR_BACKEND_SESSION_DRAIN_SECONDS = 30/);
-  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = null/);
+  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0\.19\.40'/);
   assert.match(index, /ALTER TABLE auth_sessions ADD COLUMN backend_version/);
   assert.match(index, /CREATE TABLE IF NOT EXISTS backend_release_state/);
   assert.match(index, /backend_release_session_drain/);

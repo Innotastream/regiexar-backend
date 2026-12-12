@@ -64,6 +64,29 @@ function normalizeOnlineSceneTokenIdentity(array $token, array $map): array
     return $token;
 }
 
+function canonicalizeApplicationCloneBinding(PDO $connection, array $token, ?array $character = null): array
+{
+    $characterId = $token['characterId'] ?? null;
+    if (!validApplicationDomainIdentifier($characterId, 180)
+        || !validApplicationDomainIdentifier($token['cloneSourceTokenId'] ?? null, 80)
+        || !empty($token['linkedTokenId'])) return $token;
+
+    // A formerly linked clone may have relied on the sheet owner for control.
+    // Keep an explicit controller and leave already detached clones as they are.
+    if (empty($token['controllerPlayerId']) && empty($token['ownerPlayerId'])
+        && ($token['followCharacter'] ?? true) !== false && ($token['usesCharacterSheet'] ?? true) !== false
+        && ($token['rollUsesCharacterSheet'] ?? true) !== false && empty($token['independent']) && empty($token['independentClone'])) {
+        $key = 'character:' . $characterId;
+        $character ??= applicationDomainPayload(applicationDomainRecords($connection, [$key]), $key);
+        $owner = $character['ownerPlayerId'] ?? null;
+        if (validApplicationDomainIdentifier($owner, 128)) $token['controllerPlayerId'] = $owner;
+    }
+    if (empty($token['cloneSourceCharacterId'])) $token['cloneSourceCharacterId'] = $characterId;
+    $token['characterId'] = null;
+    $token['followCharacter'] = false;
+    return $token;
+}
+
 function onlineGroupTokenSize(array $token): float
 {
     return max(10.0, min(1000.0, (float) ($token['size'] ?? 40)));
@@ -378,10 +401,10 @@ function prepareOnlineSceneTokenChanges(PDO $connection, array &$records, array 
         $map = $byKey[$mapKey]['payload'] ?? applicationDomainPayload($records, $mapKey);
         $previous = $records[$key]['payload'] ?? null;
         $token = normalizeOnlineSceneTokenIdentity($token, $map);
-        if (!empty($token['characterId']) && ($byKey[$characterKey]['operation'] ?? '') !== 'delete') {
-            $character = $byKey[$characterKey]['payload'] ?? applicationDomainPayload($records, $characterKey);
-            if ($character !== []) $token = synchronizeOnlineCharacterToken($token, $character, $map);
-        }
+        $character = $characterKey !== '' && ($byKey[$characterKey]['operation'] ?? '') !== 'delete'
+            ? ($byKey[$characterKey]['payload'] ?? applicationDomainPayload($records, $characterKey)) : [];
+        $token = canonicalizeApplicationCloneBinding($connection, $token, $character);
+        if ($character !== [] && !empty($token['characterId'])) $token = synchronizeOnlineCharacterToken($token, $character, $map);
         if (!is_array($previous) || onlineTokenLayerId($previous, $map) !== $token['layerId']) {
             $token = applicationScaleUnitForMap($token, $map, $token['layerId']);
         }
