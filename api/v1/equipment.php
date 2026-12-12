@@ -84,8 +84,10 @@ function carriedTorch(array $state,array $source):?array {
     return null;
 }
 function effectiveEquipment(array $items,string $unitId,bool $torch=false):array {
-    $inventory=array_column(equipmentInventory($items,$unitId),null,'id');$loadout=equipmentLoadout($items,$unitId);$ids=$loadout['equippedItemIds'];
+    $loadout=equipmentLoadout($items,$unitId);$ids=$loadout['equippedItemIds'];
     foreach($loadout['sets'] as $set)if($set['id']===$loadout['activeSetId'])$ids=$set['itemIds'];
+    if ($ids === []) return [];
+    $inventory=array_column(equipmentInventory($items,$unitId),null,'id');
     $result=[];$remaining=2-($torch?1:0);foreach($ids as $index=>$id){$item=$inventory[$id]??null;if($item===null||$torch&&$index!==0||$item['hands']>$remaining)continue;$remaining-=$item['hands'];$result[]=$item;}
     return $result;
 }

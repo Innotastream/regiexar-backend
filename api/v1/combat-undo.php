@@ -5,6 +5,7 @@ require_once __DIR__.'/unit-authority.php';
 require_once __DIR__.'/trass-beam.php';
 require_once __DIR__.'/impact-bleeding.php';
 require_once __DIR__.'/experimental-mixture.php';
+require_once __DIR__.'/manaception.php';
 
 function combatUndoSame(mixed $a,mixed $b):bool{return json_encode($a)===json_encode($b);}
 function combatUndoLinked(array $t):bool{return unitUsesCharacterSheet($t);}
@@ -20,7 +21,10 @@ function combatUndoView(array $domains):array{
      if($key==='activity'){$result[$key]=[];foreach($collections as$k)$result[$key][$k]=$value[$k]??[];continue;}
      if(!in_array($key,['items','devices','luck'],true)&&!preg_match('/^(character|token|map|initiative):/',$key))continue;
      $result[$key]=$value;
-     if($key==='devices')unset($result[$key]['receipts']);
+     if($key==='devices'){
+         unset($result[$key]['receipts']);
+         $result[$key]['pendingStationMana'] ??= [];
+     }
      if(str_starts_with($key,'token:')){
          $result[$key]['experimentalMixtureCharges']=applicationExperimentalMixtureCharges($value);
          unset($result[$key]['experimentalMixture']);
@@ -30,6 +34,9 @@ function combatUndoView(array $domains):array{
  return $result;
 }
 function combatUndoDifference(mixed $before,mixed $after,string $domain,array $path,array &$out,bool $hasBefore=true,bool $hasAfter=true):void{
+ if ($domain === 'devices' && count($path) === 2 && $path[0] === 'pendingStationMana') {
+     $before ??= 0; $after ??= 0; $hasBefore = $hasAfter = true;
+ }
  if($hasBefore===$hasAfter&&combatUndoSame($before,$after))return;
  if($hasBefore&&$hasAfter&&!combatUndoImpactBleedingPath($domain,$path)&&is_array($before)&&is_array($after)&&(!array_is_list($before)||$before===[])&&(!array_is_list($after)||$after===[])){foreach(array_unique([...array_keys($before),...array_keys($after)])as$key)if(!preg_match('/^_|^(revision|createdAt|updatedAt|resolvedAt|requestedAt|__proto__|prototype|constructor)$/',(string)$key))combatUndoDifference($before[$key]??null,$after[$key]??null,$domain,[...$path,$key],$out,array_key_exists($key,$before),array_key_exists($key,$after));return;}
  if($hasBefore&&$hasAfter&&combatUndoIdentified($before)&&combatUndoIdentified($after)){$b=array_column($before,null,'id');$a=array_column($after,null,'id');foreach(array_unique([...array_keys($b),...array_keys($a)])as$id)combatUndoDifference($b[$id]??null,$a[$id]??null,$domain,[...$path,['id'=>$id]],$out,isset($b[$id]),isset($a[$id]));return;}
@@ -187,7 +194,7 @@ function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $comm
      return combatUndoFinishRecord($afterDomains, $activity, $list, $index, combatUndoCompactRecord($action));
  }
  foreach($changed as$attack)if(isset($attack['deviceBeamDelta'])){$action['deviceBeamDeltas']??=[];if(!in_array($attack['id'],array_column($action['deviceBeamDeltas'],'attackId'),true))$action['deviceBeamDeltas'][]=['attackId'=>$attack['id'],'delta'=>$attack['deviceBeamDelta']];}
- $action['aliases']=array_values(array_unique([...$action['aliases'],...$aliases]));$action['actionIds']=array_values(array_unique([...$action['actionIds'],...array_column($added,'id')]));$b=combatUndoView($beforeDomains);$a=combatUndoView($afterDomains);$newPatches=[];foreach(['activity','devices','items','luck']as$key)if(isset($a[$key])){$b[$key]??=[];foreach($a[$key]as$field=>$value)if(!array_key_exists($field,$b[$key])){if(is_array($value)&&array_is_list($value))$b[$key][$field]=[];elseif($field==='version')$b[$key][$field]=$value;}}foreach(array_unique([...array_keys($b),...array_keys($a)])as$key)combatUndoDifference($b[$key]??null,$a[$key]??null,$key,[],$newPatches,array_key_exists($key,$b),array_key_exists($key,$a));
+ $action['aliases']=array_values(array_unique([...$action['aliases'],...$aliases]));$action['actionIds']=array_values(array_unique([...$action['actionIds'],...array_column($added,'id')]));$b=combatUndoView($beforeDomains);$a=combatUndoView($afterDomains);$newPatches=[];foreach(['activity','devices','items','luck']as$key)if(isset($a[$key])){$b[$key]??=[];foreach($a[$key]as$field=>$value)if(!array_key_exists($field,$b[$key])){if(is_array($value)&&array_is_list($value)||$key==='devices'&&$field==='pendingStationMana')$b[$key][$field]=[];elseif($field==='version')$b[$key][$field]=$value;}}foreach(array_unique([...array_keys($b),...array_keys($a)])as$key)combatUndoDifference($b[$key]??null,$a[$key]??null,$key,[],$newPatches,array_key_exists($key,$b),array_key_exists($key,$a));
  if ($command === 'ability.mixture' && ($args['action'] ?? '') === 'resolve') {
      $chargeId = $result['mixture']['id'] ?? null;
      $isPreparation = static function (array $patch) use ($chargeId): bool {
@@ -204,7 +211,17 @@ function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $comm
      if ($matching === []) $action['complete'] = false;
  }
  foreach($newPatches as$p){$ancestor=-1;foreach($action['patches']as$i=>$old)if(!$old['hasBefore']&&$old['hasAfter']&&$old['domain']===$p['domain']&&count($old['path'])<=count($p['path'])&&combatUndoSame($old['path'],array_slice($p['path'],0,count($old['path'])))){$ancestor=$i;break;}if($ancestor>=0){$field=end($p['path']);if(count($p['path'])===count($action['patches'][$ancestor]['path'])+1&&in_array($field,['restUseCount','combatUseCount','percent','quantity','stackCount'],true)&&isset($p['before'],$p['after'])&&is_numeric($p['before'])&&is_numeric($p['after']))$action['patches'][$ancestor]['after'][$field]=($action['patches'][$ancestor]['after'][$field]??0)+$p['after']-$p['before'];}else $action['patches'][]=$p;}
- $damageEvents=[];foreach($changed as$attack)$damageEvents[]=['tokenId'=>$attack['targetTokenId'],'sceneId'=>$attack['sceneId'],'name'=>$attack['targetName']??'Cible','amount'=>combatUndoDamageAmount($attack)-combatUndoDamageAmount($old[$attack['id']]??null)];
+ $damageEvents=[];
+ foreach($changed as $attack) {
+     $previous = $old[$attack['id']] ?? null;
+     $manaAmount = ($attack['appliedManaDamage'] ?? 0) - ($previous['appliedManaDamage'] ?? 0);
+     $stationCredit = ($attack['manaceptionCredit'] ?? null) !== ($previous['manaceptionCredit'] ?? null)
+         ? ($attack['manaceptionCredit'] ?? null) : null;
+     $damageEvents[] = ['tokenId'=>$attack['targetTokenId'],'sceneId'=>$attack['sceneId'],'name'=>$attack['targetName']??'Cible',
+         'amount'=>combatUndoDamageAmount($attack)-combatUndoDamageAmount($previous),
+         ...($manaAmount > 0 ? ['manaAmount'=>$manaAmount] : []),
+         ...($stationCredit !== null ? ['manaceptionCredit'=>$stationCredit] : [])];
+ }
  if ($command === 'ability.mixture' || !empty($result['healingInverted']) || preg_match('/^(item\.|combat\.dot|mechanics\.)/', $command)) {
      $priorRollIds = array_column($beforeActivity['rolls'] ?? [], 'id');
      $changedAttackIds = array_column($changed, 'id');
@@ -213,10 +230,23 @@ function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $comm
          if (in_array($roll['id'], $priorRollIds, true) || ($event['kind'] ?? '') !== 'damage'
              || ($event['applied'] ?? false) !== true || in_array($event['attackId'] ?? '', $changedAttackIds, true)) continue;
          $damageEvents[] = ['tokenId'=>$event['targetTokenId'] ?? '', 'sceneId'=>$event['sceneId'] ?? '',
-             'name'=>$event['targetName'] ?? 'Cible', 'amount'=>(float) ($event['value'] ?? 0)];
+             'name'=>$event['targetName'] ?? 'Cible', 'amount'=>(float) ($event['value'] ?? 0),
+             ...(isset($roll['manaceptionCredit']) ? ['manaceptionCredit'=>$roll['manaceptionCredit']] : [])];
      }
  }
- foreach($damageEvents as$event){if($event['amount']<=0||$event['tokenId']==='')continue;$d=-1;foreach($action['damage']as$i=>$v)if($v['tokenId']===$event['tokenId']&&$v['sceneId']===$event['sceneId'])$d=$i;if($d<0){$d=count($action['damage']);$action['damage'][]=['tokenId'=>$event['tokenId'],'sceneId'=>$event['sceneId'],'entityKey'=>combatUndoEntityKey($afterDomains,$event['sceneId'],$event['tokenId']),'name'=>$event['name'],'amount'=>0,'refunded'=>0];}$action['damage'][$d]['amount']+=$event['amount'];}
+ foreach($damageEvents as$event){
+     if($event['amount']<=0||$event['tokenId']==='')continue;
+     $d=-1;
+     foreach($action['damage'] as $i=>$v)if($v['tokenId']===$event['tokenId']&&$v['sceneId']===$event['sceneId'])$d=$i;
+     if($d<0){
+         $d=count($action['damage']);
+         $action['damage'][]=['tokenId'=>$event['tokenId'],'sceneId'=>$event['sceneId'],'entityKey'=>combatUndoEntityKey($afterDomains,$event['sceneId'],$event['tokenId']),
+             'name'=>$event['name'],'amount'=>0,'refunded'=>0];
+     }
+     $action['damage'][$d]['amount']+=$event['amount'];
+     if(isset($event['manaAmount'])) $action['damage'][$d]['manaAmount']=($action['damage'][$d]['manaAmount']??0)+$event['manaAmount'];
+     if(isset($event['manaceptionCredit'])) $action['damage'][$d]['manaceptionCredits'][]=$event['manaceptionCredit'];
+ }
 
  return combatUndoFinishRecord($afterDomains, $activity, $list, $index, $action);
 }
@@ -235,6 +265,55 @@ function combatUndoBounded(?array $entity,array $path,float $value):float|int{
  if(in_array($field,['hp','mana'],true)){$holder=count($path)===2?($entity[$path[0]]??[]):$entity;$max=$holder[$field==='hp'?'maxHp':'maxMana']??null;if(is_numeric($max))$value=min($value,(float)$max);if($field==='mana')$value=max(0,$value);}
  if($field==='current'&&($path[count($path)-2]??'')==='fatigue')$value=max(0,$value);
  return max(-1e9,min(1e9,$value));
+}
+function combatUndoAdjustPendingStationMana(array &$domains, string $unitId, float $delta): float
+{
+    if (!is_array($domains['devices'] ?? null)) return 0;
+    $store = &$domains['devices'];
+    $stored = $store['pendingStationMana'][$unitId] ?? 0;
+    if ($delta < 0 && $stored <= 0 && ($index = applicationManaceptionStationIndex($store, $unitId)) !== null) {
+        $station = &$store['devices'][$index];
+        $previous = $station['mana'] ?? 0;
+        $station['mana'] = max(0, $previous + $delta);
+        return $station['mana'] - $previous;
+    }
+    $next = max(0, min(XAR_STATION_MANA_MAX, $stored + $delta));
+    if ($next > 0) $store['pendingStationMana'][$unitId] = $next;
+    else unset($store['pendingStationMana'][$unitId]);
+    return $next - $stored;
+}
+
+function combatUndoRemoveStationCredit(array &$domains, array &$action, array $credit): void
+{
+    $deviceId = $credit['deviceId'] ?? null;
+    if ($deviceId === null) {
+        $path = ['pendingStationMana', $credit['unitId']];
+        $delta = combatUndoAdjustPendingStationMana($domains, $credit['unitId'], -$credit['amount']);
+    } else {
+        $path = ['devices', ['id'=>$deviceId], 'mana'];
+        $patch = ['domain'=>'devices','path'=>$path];
+        [$exists, $previous] = combatUndoRead($domains, $patch);
+        if (!$exists || !is_numeric($previous)) return;
+        $next = max(0, $previous - $credit['amount']);
+        combatUndoPut($domains, $patch, $next, true);
+        $delta = $next - $previous;
+    }
+    if ($delta < 0) $action['credits'][] = ['domain'=>'devices','path'=>$path,'amount'=>$delta];
+}
+
+function combatUndoStationTransferBalances(array $domains, array $action): array
+{
+    $transfers = [];
+    foreach ($action['patches'] as $patch) {
+        $created = $patch['after'] ?? [];
+        if ($patch['domain'] !== 'devices' || ($patch['path'][0] ?? '') !== 'devices'
+            || count($patch['path']) !== 2 || $patch['hasBefore'] || !$patch['hasAfter']
+            || ($created['definition']['kind'] ?? '') !== 'battery' || ($created['mana'] ?? 0) <= 0) continue;
+        $path = ['devices', ['id'=>$created['id']], 'mana'];
+        [, $currentMana] = combatUndoRead($domains, ['domain'=>'devices','path'=>$path]);
+        $transfers[$created['creatorCharacterId']] = $currentMana ?? 0;
+    }
+    return $transfers;
 }
 function combatUndoRestoreImpactBleeding(array &$domains,array $patch,?array $current):void {
     $after = $patch['after'] ?? [];
@@ -305,7 +384,10 @@ function combatUndoRestore(array &$domains,array $p):void{
 function combatUndoMark(array &$activity,array $action,string $tokenId='',string $sceneId=''):void{
  $selected=static fn($a)=>is_array($a)&&(in_array('attack:'.($a['id']??''),$action['aliases'],true)||in_array('execution:'.($a['complexExecutionId']??''),$action['aliases'],true)||in_array('execution:'.($a['originExecutionId']??''),$action['aliases'],true))&&($tokenId===''||($a['targetTokenId']??'')===$tokenId&&($sceneId===''||($a['sceneId']??'')===$sceneId));
  if($tokenId===''){$activity['pendingAttacks']=array_values(array_filter($activity['pendingAttacks']??[],static fn($a)=>!$selected($a)));$activity['pendingAbilityCasts']=array_values(array_filter($activity['pendingAbilityCasts']??[],static fn($v)=>!in_array('validation:'.$v['id'],$action['aliases'],true)&&!in_array('request:'.($v['requestId']??''),$action['aliases'],true)));}
- foreach($activity['attackReceipts']??[]as$i=>$receipt)if($selected($receipt['attack']??null))$activity['attackReceipts'][$i]['attack']=[...$receipt['attack'],...($tokenId===''?['status'=>'cancelled','actionUndone'=>true]:['damageUndone'=>true]),'appliedDamage'=>0];
+ foreach($activity['attackReceipts']??[] as $i=>$receipt)if($selected($receipt['attack']??null)){
+     $activity['attackReceipts'][$i]['attack']=[...$receipt['attack'],...($tokenId===''?['status'=>'cancelled','actionUndone'=>true]:['damageUndone'=>true]),'appliedDamage'=>0];
+     unset($activity['attackReceipts'][$i]['attack']['appliedManaDamage']);
+ }
  if($tokenId==='')foreach($activity['resourceReceipts']??[]as$i=>$r){
   if(!isset($r['result'])||!in_array('request:'.($r['requestId']??''),$action['aliases'],true)&&!in_array($r['actionId']??'',$action['actionIds'],true))continue;
   $result=$r['result'];
@@ -485,6 +567,18 @@ function combatUndoApply(array &$domains,array $args):array{
     $next=combatUndoBounded($entity,$path,(float)$previous+$target['amount']-$target['refunded']);
     combatUndoPut($domains,$p,$next,true);$restoredDamage=$next-$previous;
     $action['damage'][$di]['refunded']=$target['amount'];$action['credits'][]=['domain'=>$entityKey,'path'=>$path,'amount'=>$restoredDamage];
+    if (($target['manaAmount'] ?? 0) > 0) {
+        $manaPath = isset($entity['resources']) ? ['resources','mana'] : ['mana'];
+        $manaPatch = ['domain'=>$entityKey,'path'=>$manaPath];
+        [$hasMana,$previousMana] = combatUndoRead($domains,$manaPatch);
+        if ($hasMana && is_numeric($previousMana)) {
+            $nextMana = combatUndoBounded($entity,$manaPath,(float) $previousMana+$target['manaAmount']);
+            combatUndoPut($domains,$manaPatch,$nextMana,true);
+            $action['credits'][] = ['domain'=>$entityKey,'path'=>$manaPath,'amount'=>$nextMana-$previousMana];
+        }
+    }
+    foreach ($target['manaceptionCredits'] ?? [] as $credit)
+        combatUndoRemoveStationCredit($domains, $action, $credit);
     foreach (array_reverse($action['patches']) as $patch) {
         if (combatUndoImpactBleedingPath($patch['domain'], $patch['path']) && ($patch['after']['targetTokenId'] ?? '') === $tokenId
             && ($targetScene === '' || ($patch['after']['sceneId'] ?? '') === $targetScene))
@@ -492,7 +586,22 @@ function combatUndoApply(array &$domains,array $args):array{
     }
     combatUndoMark($activity,$action,$tokenId,$targetScene);
  }
- else{combatUndoRestoreBeamDeltas($domains,$action,true);$previousConditions=$domains['devices']['timedConditions']??[];$executions=array_values(array_filter($activity['abilityExecutions']??[],static fn($e)=>in_array('execution:'.$e['id'],$action['aliases'],true)));$amounts=[];foreach($action['patches']as$p)if(combatUndoTimerId($p)===null&&combatUndoNumeric($p)){$key=json_encode([$p['domain'],$p['path']]);$amounts[$key]??=['patch'=>$p,'amount'=>0];$amounts[$key]['amount']+=$p['before']-$p['after'];}foreach($action['credits']as$c){$key=json_encode([$c['domain'],$c['path']]);$amounts[$key]??=['patch'=>['domain'=>$c['domain'],'path'=>$c['path']],'amount'=>0];$amounts[$key]['amount']-=$c['amount'];}foreach(array_reverse($action['patches'])as$p)if(combatUndoTimerId($p)===null&&!combatUndoNumeric($p)&&!combatUndoBeamWallPatch($p,$action))combatUndoRestore($domains,$p);combatUndoRestoreTimers($domains,$action);combatUndoRestoreBeamDeltas($domains,$action);applicationRemoveActionExplosionFire($domains,$action);foreach($amounts as$row){$p=$row['patch'];[$exists,$value]=combatUndoRead($domains,$p);if($exists&&(is_int($value)||is_float($value)))combatUndoPut($domains,$p,combatUndoBounded($domains[$p['domain']]??null,$p['path'],$value+$row['amount']),true);}foreach($executions as$e){$cancelled=[...$e,'status'=>'cancelled','revision'=>$e['revision']+1,'updatedAt'=>(int)floor(microtime(true)*1000),'completedAt'=>(int)floor(microtime(true)*1000)];$i=array_search($e['id'],array_column($activity['abilityExecutions']??[],'id'),true);if($i===false)$activity['abilityExecutions'][]=$cancelled;else $activity['abilityExecutions'][$i]=$cancelled;}$action['cancelled']=true;combatUndoMark($activity,$action);combatUndoDeviceReceipts($domains,$action);combatUndoPreserveTimed($domains,$action,$previousConditions);}
+ else{combatUndoRestoreBeamDeltas($domains,$action,true);$previousConditions=$domains['devices']['timedConditions']??[];$executions=array_values(array_filter($activity['abilityExecutions']??[],static fn($e)=>in_array('execution:'.$e['id'],$action['aliases'],true)));$amounts=[];foreach($action['patches']as$p)if(combatUndoTimerId($p)===null&&combatUndoNumeric($p)){$key=json_encode([$p['domain'],$p['path']]);$amounts[$key]??=['patch'=>$p,'amount'=>0];$amounts[$key]['amount']+=$p['before']-$p['after'];}foreach($action['credits']as$c){$key=json_encode([$c['domain'],$c['path']]);$amounts[$key]??=['patch'=>['domain'=>$c['domain'],'path'=>$c['path']],'amount'=>0];$amounts[$key]['amount']-=$c['amount'];}
+    $stationTransfers = combatUndoStationTransferBalances($domains, $action);
+    foreach(array_reverse($action['patches'])as$p)if(combatUndoTimerId($p)===null&&!combatUndoNumeric($p)&&!combatUndoBeamWallPatch($p,$action))combatUndoRestore($domains,$p);combatUndoRestoreTimers($domains,$action);combatUndoRestoreBeamDeltas($domains,$action);applicationRemoveActionExplosionFire($domains,$action);
+    foreach ($amounts as $row) {
+        $patch = $row['patch'];
+        if ($patch['domain'] === 'devices' && ($patch['path'][0] ?? '') === 'pendingStationMana' && count($patch['path']) === 2) {
+            $unitId = (string) $patch['path'][1];
+            $delta = $row['amount'] > 0 ? ($stationTransfers[$unitId] ?? $row['amount']) : $row['amount'];
+            if ($delta != 0) combatUndoAdjustPendingStationMana($domains, $unitId, $delta);
+            continue;
+        }
+        [$exists, $value] = combatUndoRead($domains, $patch);
+        if ($exists && (is_int($value) || is_float($value))) combatUndoPut($domains, $patch,
+            combatUndoBounded($domains[$patch['domain']] ?? null, $patch['path'], $value + $row['amount']), true);
+    }
+    foreach($executions as$e){$cancelled=[...$e,'status'=>'cancelled','revision'=>$e['revision']+1,'updatedAt'=>(int)floor(microtime(true)*1000),'completedAt'=>(int)floor(microtime(true)*1000)];$i=array_search($e['id'],array_column($activity['abilityExecutions']??[],'id'),true);if($i===false)$activity['abilityExecutions'][]=$cancelled;else $activity['abilityExecutions'][$i]=$cancelled;}$action['cancelled']=true;combatUndoMark($activity,$action);combatUndoDeviceReceipts($domains,$action);combatUndoPreserveTimed($domains,$action,$previousConditions);}
  $receipt=['requestId'=>$requestId,'actorId'=>$actorId,'actorName'=>$args['actorName']??'MJ','signature'=>$signature,'scope'=>$scope,'tokenId'=>$tokenId,'restoredDamage'=>$restoredDamage,'actionId'=>$action['id'],'createdAt'=>gmdate('c')];$action['undoReceipts'][]=$receipt;$activity['combatActions'][$index]=$action;return [...$receipt,'deduplicated'=>false];
 }
 

@@ -6,6 +6,13 @@ function onlinePerformTargetAttack(PDO $connection,array &$records,array &$pendi
     $accountId=(string)$identity['id'];$sceneId=(string)($context['sceneId']??onlineActiveSceneId($table));$now=(int)floor(microtime(true)*1000);
     $mechanicsApplied=$context['mechanicsApplied']??null;$mechanicsAbility=$context['mechanicsAbility']??null;$mechanicsStrikePosition=$context['mechanicsStrikePosition']??null;
     $result=[];$defenseApproval=$context['defenseApproval']??null;$authorizedOpposed=null;$prepareDefenseOnly=($context['prepareDefenseOnly']??false)===true;
+    $reaction = null;
+    if (($arguments['attackKind'] ?? '') === 'weapon') {
+        $reaction = $mechanicsApplied !== null
+            ? ['statId' => $arguments['statId'], 'strikeTargetPosition' => $mechanicsStrikePosition]
+            : ($defenseApproval['gate']['preparedHit']['reaction'] ?? null);
+        $mechanicsStrikePosition ??= $reaction['strikeTargetPosition'] ?? null;
+    }
 if (($table['tacticalSync']['paused'] ?? false) === true) {
     rejectOnlineCommand($connection, 423, 'La table est temporairement verrouillée.', 'table_locked');
 }
@@ -525,20 +532,15 @@ if (is_array($deduplicatedAttack)) {
     }
     $isolatedFields=applicationSingleEnemyAttackFields($mechanicsDefinition,$liveAreaTargets,$source,$target,static fn($token)=>onlineTokenControllerIdFromRecords($connection,$records,$token));
     $abilityForAttack = $attackKind === 'ability' && $chainDefinition === null ? $abilities[$abilityIndex] : null;
-    $selectedStatId = (string) (($arguments['statId'] ?? '') ?: ($abilityForAttack['castingStatId'] ?? ''));
+    $hasPlannedWeaponStat = !empty($planned['statId']) || !empty($plan['statId']);
+    $usesWeaponStat = $attackKind === 'weapon' && !$hasPlannedWeaponStat && $chainGate === null && $reaction === null;
+    $selectedStatId = $usesWeaponStat
+        ? applicationWeaponAttackStatId($weapons[$weaponIndex])
+        : (string) ($reaction['statId'] ?? (($arguments['statId'] ?? '') ?: ($abilityForAttack['castingStatId'] ?? '')));
     $noCastingRoll = $abilityForAttack !== null && array_key_exists('castingStatId', $abilityForAttack)
         && $abilityForAttack['castingStatId'] === '';
-    if (!$noCastingRoll && $selectedStatId === 'weapon-skill') {
-        $rawSkill = $arguments['weaponSkill'] ?? null;
-        if (!is_numeric($rawSkill) || (float) $rawSkill != (int) $rawSkill
-            || (int) $rawSkill < 0 || (int) $rawSkill > 100) {
-            rejectOnlineCommand($connection, 400, 'La compétence d’arme doit être un entier de 0 à 100.', 'attack_weapon_skill_invalid');
-        }
-        $fatiguePenalty = $sourceCharacter !== []
-            ? max(0, (int) floor(normalizeApplicationFatigue($source['fatigue'] ?? null)['current'] - 50)) : 0;
-        $source['weaponSkillBefore'] = (int) $rawSkill;
-        $source['stats'][] = ['id' => 'weapon-skill', 'label' => 'Compétence d’arme',
-            'value' => max(1, (int) $rawSkill - $fatiguePenalty)];
+    if (!$usesWeaponStat && ($selectedStatId === 'weapon-skill' || isset($arguments['weaponSkill']))) {
+        rejectOnlineCommand($connection, 400, 'La compétence d’arme manuelle ne peut plus servir à toucher.', 'attack_weapon_skill_removed');
     }
     if ($abilityForAttack !== null && !$noCastingRoll) {
         if(!empty($abilityForAttack['castingChoices'])&&!in_array($selectedStatId,$abilityForAttack['castingChoices'],true))rejectOnlineCommand($connection,400,'Choisissez une des caractéristiques prévues par cette compétence.','ability_stat_choice_required');
@@ -565,7 +567,7 @@ if (is_array($deduplicatedAttack)) {
 
     $spellCanInfuse = $abilityForAttack !== null && $mechanicsAbility === null;
     $infusionDefinition = $spellCanInfuse ? ['infusion'=>applicationSpellInfusion($abilityForAttack)] : $mechanicsDefinition;
-    try { $infusion=onlineDeviceInfusion($connection,$records,$pending,$identity,$infusionDefinition,$arguments,$source,(int)($castingPlan['manaCost']??0)); }
+    try { $infusion=onlineDeviceInfusion($connection,$records,$pending,$identity,$infusionDefinition,$arguments,$source,$castingPlan); }
     catch(RuntimeException $error){rejectOnlineCommand($connection,$error->getCode()?:409,$error->getMessage(),'infusion_rejected');}
     if (($infusion['damage'] ?? 0) > 0) {
         try { $infused = applicationInfusedDamageComponents($damageComponents, $damageFormula, $damageType, $infusion['damage'], $damageElement); }
@@ -583,11 +585,16 @@ if (is_array($deduplicatedAttack)) {
     }
     $stats = onlineEnhancedStatRows($connection,$records,$pending,$source,$sceneId);
     if (($custom['customStat'] ?? false) === true) $stats = [['id' => 'custom', 'label' => $custom['statLabel'], 'value' => $custom['threshold']]];
-    $statIndex = findEntryIndex($stats, $castingPlan !== null ? $castingPlan['statId'] : (($custom['customStat'] ?? false) === true ? 'custom' : (string) ($arguments['statId'] ?? '')));
-    if ($hasCastingCheck && ($statIndex < 0 || !is_numeric($stats[$statIndex]['value'] ?? null))) {
+    $hitStatId = $castingPlan['statId'] ?? (($custom['customStat'] ?? false) === true ? 'custom' : $selectedStatId);
+    $stat = $usesWeaponStat ? applicationResolveCharacterStat($stats, $hitStatId)
+        : ($stats[findEntryIndex($stats, $hitStatId)] ?? null);
+    if ($usesWeaponStat && !is_numeric($stat['value'] ?? null)) {
+        $stat = ['id'=>$hitStatId, 'label'=>applicationStatLabels()[applicationStatKey(['id'=>$hitStatId])], 'value'=>0];
+    }
+    if ($hasCastingCheck && !is_numeric($stat['value'] ?? null)) {
         rejectOnlineCommand($connection, 404, 'Cette statistique d’attaque n’existe plus sur le token.', 'attack_stat_missing');
     }
-    $threshold = $hasCastingCheck ? max(0, min(100, (int) $stats[$statIndex]['value'])) : null;
+    $threshold = $hasCastingCheck ? max(0, min(100, (int) $stat['value'])) : null;
     $hitModifierValue = normalizeOnlineD100Modifier($arguments['hitModifier'] ?? 0);
     $hitModifierMode = ($arguments['hitModifierMode'] ?? '') === 'result' ? 'result' : 'threshold';
     $passiveState=onlineDeviceState($connection,$records,$pending);$passiveAttack=!empty($mechanicsDefinition['useWeaponDamage'])&&$selectedWeapon!==[]?[...$mechanicsDefinition,'reach'=>applicationWeaponReach($selectedWeapon)]:($mechanicsDefinition??[]);$targetPassivePenalty=static fn(array $recipient):int=>applicationPassiveRangedAttackPenalty($recipient,$passiveAttack,$passiveState);
@@ -598,7 +605,7 @@ if (is_array($deduplicatedAttack)) {
     $thresholdModifier = ($hitModifierMode === 'threshold' ? $hitModifierValue : 0) - ($castingPlan['difficultyPenalty'] ?? 0) - $conditionAttackPenalty - $blindAttackPenalty;
     $targetResultBonus = applicationPredatoryResultBonus($source, (string) $target['id'], 'attack') + $attackResultBonus;
     $resultModifier = normalizeOnlineD100Modifier(($hitModifierMode === 'result' ? $hitModifierValue : 0) - $targetResultBonus + $blindAttackPenalty);
-    $rollMode = applicationOverdriveRollMode($source,$activity,$sceneId,(string)($stats[$statIndex]['id']??''),normalizeOnlineRollMode($arguments['rollMode'] ?? 'normal'));
+    $rollMode = applicationOverdriveRollMode($source,$activity,$sceneId,(string)($stat['id']??''),normalizeOnlineRollMode($arguments['rollMode'] ?? 'normal'));
     $hitFormula = '1d100' . ($resultModifier !== 0 ? ($resultModifier > 0 ? '+' : '') . $resultModifier : '');
     onlineCloseFixedEscapeWindows($connection,$records,$pending,(string)$source['id'],$sceneId);
     $joker=applicationRequestsSpecialSuccess($arguments);
@@ -621,7 +628,7 @@ if (is_array($deduplicatedAttack)) {
     }
     applyOnlineD100ResultToRoll($hitRolled, $hitOutcome);
     if ($hasCastingCheck && $hitOutcome !== null) {
-        $fatigue = onlineStatFatigueDetails($source, (string) ($stats[$statIndex]['id'] ?? ''), $sourceCharacter);
+        $fatigue = onlineStatFatigueDetails($source, (string) ($stat['id'] ?? ''), $sourceCharacter);
         if ($fatigue !== null) $hitOutcome['fatigue'] = $fatigue;
     }
     if ($castingPlan === null && $chainGate === null) onlineRecordCharacterLuckD100($connection, $records, $pending, $identity, $characterId, $hitRolled);
@@ -632,13 +639,24 @@ if (is_array($deduplicatedAttack)) {
     $sharedWeaponCast=($abilityForAttack['id']??'')===XAR_PRECISION_SERPENTAIRE_ID;
     $weaponOutcomes=[];
     foreach($weaponTargets as $recipient){$id=(string)$recipient['id'];$weaponOutcomes[$id]=$sharedWeaponCast||$joker||!empty($hitOutcome['automatic'])||$id===$target['id']?$hitOutcome:[...$hitOutcome,...classifyOnlineD100Outcome($hitOutcome['raw'],$threshold,($hitOutcome['modifier']??0)+$conditionAttackPenalty-applicationTimedAttackPenalty($passiveState,$source,$id,$sceneId)-$targetPassivePenalty($recipient),($hitOutcome['resultModifier']??0)+(applicationPredatoryResultBonus($source,(string)$target['id'],'attack')+$attackResultBonus)-(applicationPredatoryResultBonus($source,$id,'attack')+$attackResultBonus),true,true,applicationRollCriticalFailureProtected($source,$pending['activity']['payload']??applicationDomainPayload($records,'activity'),$sceneId))];}
-    if($prepareDefenseOnly){$outcomes=[];foreach($liveAreaTargets as$recipient)$outcomes[$recipient['id']]=$weaponOutcomes[$recipient['id']]??$hitOutcome;return ['rolled'=>$hitRolled,'hasStatCheck'=>$hasCastingCheck,'blindAttackPenalty'=>$blindAttackPenalty,'hit'=>['raw'=>$hitRolled['rawD100']??null,'total'=>$hitRolled['total'],'formula'=>$hitRolled['formula']??$hitFormula,'statId'=>$hasCastingCheck?($stats[$statIndex]['id']??''):'','statLabel'=>$hasCastingCheck?($stats[$statIndex]['label']??'Statistique'):'Sans jet','outcome'=>$hitOutcome],'outcomes'=>$outcomes,...($weaponDraw!==null?['drawnItemId'=>$drawnItemId]:[])];}
+    if ($prepareDefenseOnly) {
+        $outcomes = [];
+        foreach ($liveAreaTargets as $recipient) $outcomes[$recipient['id']] = $weaponOutcomes[$recipient['id']] ?? $hitOutcome;
+        return [
+            'rolled'=>$hitRolled, 'hasStatCheck'=>$hasCastingCheck, 'blindAttackPenalty'=>$blindAttackPenalty,
+            'hit'=>['raw'=>$hitRolled['rawD100']??null,'total'=>$hitRolled['total'],'formula'=>$hitRolled['formula']??$hitFormula,
+                'statId'=>$hasCastingCheck?($stat['id']??''):'','statLabel'=>$hasCastingCheck?($stat['label']??'Statistique'):'Sans jet','outcome'=>$hitOutcome],
+            'outcomes'=>$outcomes,
+            ...($weaponDraw!==null?['drawnItemId'=>$drawnItemId]:[]),
+            ...($reaction !== null ? ['reaction'=>$reaction] : []),
+        ];
+    }
     $infusionMissed=$weaponOutcomes!==[]?!array_filter($weaponOutcomes,static fn($o)=>!empty($o['success'])):!($hitOutcome['success']??false);
     if(!empty($infusion['payment'])&&$infusion['refundOnMiss']&&$infusionMissed)onlineDeviceRefund($connection,$records,$pending,$infusion['payment']);
     $baseDamagePercent=$damagePercent;
     $projectileGate=($hitOutcome['success']??false)?onlineDeviceProjectile($connection,$records,$pending,$identity,$source,$target,($mechanicsDefinition['projectile']??false)===true,(int)($castingPlan['fatigueCost']??0),$sceneId):['percent'=>100,'checks'=>[],'pending'=>false];
     $damagePercent=(int)round($damagePercent*$projectileGate['percent']/100);$activity=$pending['activity']['payload']??$activity;
-    $statLabel = $hasCastingCheck ? substr(trim((string) ($stats[$statIndex]['label'] ?? 'Statistique')), 0, 120) : 'Sans jet';
+    $statLabel = $hasCastingCheck ? substr(trim((string) ($stat['label'] ?? 'Statistique')), 0, 120) : 'Sans jet';
     $hitRoll = ($hitOutcome['automatic'] ?? false) === true ? null : onlineRollEntry($identity, $hitRolled, $attackName . ' · ' . $statLabel, (string) ($source['name'] ?? 'Token'), $hitOutcome);
     if ($hitRoll !== null && !empty($chainGate['rollId'])) $hitRoll['id'] = $chainGate['rollId'];
     $attackVisibleToPlayers = $sceneId === onlineActiveSceneId($table)
@@ -680,15 +698,27 @@ if (is_array($deduplicatedAttack)) {
     $weaponDot=$attackKind==='weapon'?($weapons[$weaponIndex]['weaponDamageOverTime']??null):($selectedWeapon['weaponDamageOverTime']??null);
     if($weaponDot!==null)$damageSpecification['weaponDamageOverTime']=$weaponDot;
     if ($damageElement !== null) $damageSpecification['damageElement'] = $damageElement;
+    if ($attackKind === 'ability' && $complexExecutionId === ''
+        && ($manaDamageRatio = applicationAbilityManaDamageRatio($mechanicsDefinition)) !== null) {
+        $damageSpecification['manaDamageRatio'] = $manaDamageRatio;
+    }
     if(!empty($isolatedFields['conditionRider'])||!empty($chargeStrike['conditionRider'])||!empty($mechanicsDefinition['conditionRider']))$damageSpecification['conditionRider']=$isolatedFields['conditionRider']??$chargeStrike['conditionRider']??$mechanicsDefinition['conditionRider'];
     if(!empty($mechanicsDefinition['knockback']))$damageSpecification['knockback']=$mechanicsDefinition['knockback'];
     if($projectileGate['checks']!==[])$damageSpecification['projectileGate']=$projectileGate;
     if($infusion!==null)$damageSpecification['infusion']=['mana'=>$infusion['mana'],'damage'=>$infusion['damage'],'refunded'=>$infusionMissed&&$infusion['refundOnMiss'],
         ...(!empty($infusion['bonusOnFirstStrike']) ? ['bonusOnFirstStrike'=>$infusion['bonusOnFirstStrike']] : [])];
+    $sharedAreaDamage = validApplicationDamageTargeting($damageTargeting) && !$singleAreaTarget && count($liveAreaTargets)>1;
+    $damageBatches = [];
+    $damageDraws = null;
+    if ($sharedAreaDamage && $primaryAffects && ($hitOutcome['success'] ?? false) && $projectileGate['percent'] > 0) {
+        $batch = onlineSharedAttackDamageBatch($damageSpecification,$damageBatches);
+        $damageSpecification += ['sharedDamageBatchId'=>$batch['id'],'sharedDamageAnchorId'=>$newAttackId];
+        $damageDraws = $batch['draws'];
+    }
     $damageRoll = null;
     $damageSummary = ['rawDamage' => 0, 'armorPercent' => 0, 'preventedDamage' => 0, 'finalDamage' => 0];
     if (($hitOutcome['success'] ?? false) === true && $projectileGate['percent'] > 0 && !$oppositionRequired && $primaryAffects) {
-        $damageResult = onlineRollAttackDamage([...$damageSpecification,'sceneId'=>$sceneId], $target,null,onlineAttackEnhancementState($connection,$records,$pending,$sceneId),$source);
+        $damageResult = onlineRollAttackDamage([...$damageSpecification,'sceneId'=>$sceneId], $target,null,onlineAttackEnhancementState($connection,$records,$pending,$sceneId),$source,$damageDraws);
         $damageRolled = $damageResult['rolled']; $damageSummary = $damageResult['damage'];
         $damageRoll = onlineRollEntry($identity, $damageRolled, $attackName . ' · Dégâts', (string) ($source['name'] ?? 'Token'));
         $damageRoll['visibility'] = 'gm';
@@ -736,7 +766,7 @@ if (is_array($deduplicatedAttack)) {
         'hit' => [
             'rollId' => $hitRoll['id'] ?? null, 'diceAppearance' => $diceAppearance,
             'label' => $hitRoll['label'] ?? ($attackName . ' · Sans jet'), 'characterName' => $hitRoll['characterName'] ?? (string) ($source['name'] ?? 'Token'),
-            'statId' => (string) ($stats[$statIndex]['id'] ?? ''), 'statLabel' => $statLabel,
+            'statId' => (string) ($stat['id'] ?? ''), 'statLabel' => $statLabel,
             'raw' => $hitRolled['rawD100'] ?? null, 'total' => $hitRolled['total'],
             'formula' => $hitRolled['formula'], 'breakdown' => $hitRolled['breakdown'],
             'rollMode' => $hitRolled['rollMode'] ?? 'normal',
@@ -798,7 +828,8 @@ if (is_array($deduplicatedAttack)) {
         $attack['status'] = 'blocked';
         $result['discordContent'] = onlineAttackDiscordContent($attack);
     } elseif ($combatActive) {
-        $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, (int) $damageSummary['finalDamage'], true, [...$damageSummary, 'damageType'=>$attack['damageType']]);
+        $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, (int) $damageSummary['finalDamage'], true,
+            [...$damageSummary, 'damageType'=>$attack['damageType']], manaDamageRatio: $attack['manaDamageRatio'] ?? null);
         $attack = onlineRecordAttackGuard($attack, $health);
         $attack['status'] = $health['appliedDamage'] > 0 ? 'applied' : 'blocked';
         $result['discordContent'] = onlineAttackDiscordContent($attack);
@@ -893,7 +924,7 @@ if (is_array($deduplicatedAttack)) {
             if (onlineResourceNumber($areaTarget['maxHp'] ?? 0) <= 0 || onlineTokenIsDead($areaTarget, $areaController !== '')) continue;
             $areaAttack = $attack;
             unset($areaAttack['drowCoating']);
-            foreach (['damage', 'damageRoll', 'cast', 'deferredAbilityCast', 'deferredCompletionSound', 'resolvedAt', 'appliedDamage', 'previousHp', 'currentHp', 'maximumHp', 'validationKind', 'provisionalStatus', 'effectsApplied', 'dotApplied', 'weaponDotApplied', 'reflection', 'guardPercent', 'guardPreventedDamage', 'passivePercent', 'passivePreventedDamage', 'resourcePulse', 'characterId', 'areaAnchorOnly', 'terrainBarrier', 'terrainCreated', 'structureContactProcessed', 'poisonStacksProcessed', 'poisonApplications','attackApproach','approachPoint','approachApplied','mountedMovement', 'riderApplied', 'opposition', 'projectileGate', 'echoDefinitions', 'echoProcessed', 'echoAttacks'] as $field) unset($areaAttack[$field]);
+            foreach (['damage', 'damageRoll', 'sharedDamageBatchId', 'sharedDamageAnchorId', 'cast', 'deferredAbilityCast', 'deferredCompletionSound', 'resolvedAt', 'appliedDamage', 'previousHp', 'currentHp', 'maximumHp', 'validationKind', 'provisionalStatus', 'effectsApplied', 'dotApplied', 'weaponDotApplied', 'reflection', 'guardPercent', 'guardPreventedDamage', 'passivePercent', 'passivePreventedDamage', 'resourcePulse', 'characterId', 'areaAnchorOnly', 'terrainBarrier', 'terrainCreated', 'structureContactProcessed', 'poisonStacksProcessed', 'poisonApplications','attackApproach','approachPoint','approachApplied','mountedMovement', 'riderApplied', 'opposition', 'projectileGate', 'echoDefinitions', 'echoProcessed', 'echoAttacks'] as $field) unset($areaAttack[$field]);
             $areaAttack['id'] = 'attack-' . randomToken(12);
             $areaAttack['requestId'] = 'area-' . randomToken(12);
             $areaAttack['targetTokenId'] = $areaId;
@@ -919,13 +950,19 @@ if (is_array($deduplicatedAttack)) {
             $areaIdentity=$concealed?['id'=>'mechanics-authority','display_name'=>'Régie','effective_mode'=>'gm','permanent_role'=>'gm']:$identity;
             $areaAttack['opposed'] = $defensePossible && !applicationIsNonCombatant($areaTarget)
                 && ($defenseApproval!==null?in_array($areaTarget['id'],$defenseApproval['defenseTokenIds'],true):($arguments['opposed']??false)===true) && (float) ($areaTarget['hp'] ?? 0) > 0;
+            $areaDraws = null;
+            if ($sharedAreaDamage && ($targetOutcome['success'] ?? false) && $targetGate['percent'] > 0) {
+                $batch = onlineSharedAttackDamageBatch($areaAttack,$damageBatches);
+                $areaAttack += ['sharedDamageBatchId'=>$batch['id'],'sharedDamageAnchorId'=>$newAttackId];
+                $areaDraws = $batch['draws'];
+            }
             if(!($targetOutcome['success']??false)||$targetGate['percent']===0){
                 $areaAttack['status']=!empty($targetOutcome['requiresGmValidation'])||$targetGate['pending']?'pending':'missed';
                 if($areaAttack['status']==='pending'){$areaAttack['validationKind']='outcome';$areaAttack['provisionalStatus']='missed';}
             } elseif (empty($targetOutcome['requiresGmValidation'])&&!$targetGate['pending']&&$areaAttack['opposed'] && ($targetOutcome['breaksOpposition'] ?? false) !== true) {
                 $areaAttack['status'] = 'awaiting-opposition';
             } else {
-                $areaResult = onlineRollAttackDamage($areaAttack, $areaTarget,null,onlineAttackEnhancementState($connection,$records,$pending,$sceneId),$source);
+                $areaResult = onlineRollAttackDamage($areaAttack, $areaTarget,null,onlineAttackEnhancementState($connection,$records,$pending,$sceneId),$source,$areaDraws);
                 $areaSummary = $areaResult['damage'];
                 $areaRolled = $areaResult['rolled'];
                 $areaRoll = onlineRollEntry($identity, $areaRolled, $attackName . ' · Dégâts', (string) ($source['name'] ?? 'Attaquant'));
@@ -978,6 +1015,7 @@ if (is_array($deduplicatedAttack)) {
         'accountId' => $accountId,
         'requestSignature' => $attackRequestSignature,
         'expiresAt' => $now + XAR_ATTACK_RECEIPT_TTL_MILLISECONDS,
+        ...($damageBatches!==[]?['sharedDamageBatches'=>array_column($damageBatches,'draws','id')]:[]),
         'attack' => $attack,
     ];
     $visualMap=$map;$visualTokenIds=array_fill_keys(array_column($visualMap['tokens']??[],'id'),true);

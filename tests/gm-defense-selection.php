@@ -210,4 +210,59 @@ $autoRetry = runCommand($automaticDb, 'token.attack.resolve', $autoArgs, true);
 specialCheck($autoRetry->status === 200 && ($autoRetry->body['attackCount'] ?? -1) === 0 && ($autoRetry->body['deduplicated'] ?? false)
     && $automaticDb->payload('token:scene-one:token-monster')['hp'] === $targetsBefore['token-monster'] - 7, 'A retried batch does not apply damage twice');
 
+$diceDb = specialFixture();
+$diceSheet = $before;
+$diceSheet['abilities'][0]['formula'] = '20d6';
+$diceSheet['abilities'][0]['damageType'] = 'physical';
+$diceSheet['abilities'][0]['damageTargeting']['origin'] = 'target';
+$diceDb->put('character:character-player',$diceSheet);
+$diceDb->put('map:scene-one',$map);
+foreach (['token-player'=>20,'token-monster'=>25,'token-monster-two'=>27] as $id=>$x) {
+    $key='token:scene-one:'.$id;
+    $token=[...$diceDb->payload($key),'x'=>$x,'y'=>50,'layerId'=>'ground'];
+    if ($id!=='token-player') {
+        $token['hp']=$token['maxHp']=500;
+        $token['armorCategory']=$id==='token-monster'?'special':'none';
+        $token['armor']=$id==='token-monster'?50:0;
+    }
+    $diceDb->put($key,$token);
+}
+$prep=runCommand($diceDb,'token.attack',[...$args,'targetTokenId'=>'token-monster','requestId'=>'shared-damage-prep-'.randomToken(12)]);
+$choice=runCommand($diceDb,'token.attack.area.resolve',[...$decision,'attackId'=>$prep->body['attack']['id'],
+    'requestId'=>'shared-damage-choice-'.randomToken(12)],true);
+specialCheck($choice->status===200,'The target-centred area with actual dice is approved: '.json_encode($choice->body));
+$damageChildren=array_column($choice->body['areaAttacks'],null,'targetTokenId');
+$protected=$damageChildren['token-monster'];
+$unprotected=$damageChildren['token-monster-two'];
+$storedActivity=$diceDb->payload('activity');
+$anchor=$protected['sharedDamageAnchorId'];
+$batchId=$protected['sharedDamageBatchId'];
+$anchorReceipts=array_values(array_filter($storedActivity['attackReceipts'],static fn($receipt)=>isset($receipt['sharedDamageBatches'])));
+specialCheck(count($anchorReceipts)===1 && $anchorReceipts[0]['attack']['id']===$anchor
+    && count($anchorReceipts[0]['sharedDamageBatches'][$batchId])===1
+    && $unprotected['sharedDamageBatchId']===$batchId && $protected['status']==='awaiting-opposition',
+    'Only the anchor receipt stores the damage draw, even when the primary target still has a defense.');
+$total=$unprotected['damageRoll']['total'];
+specialCheck($unprotected['damageRoll']['damageDiceCount']===20 && $unprotected['damageRoll']['summedDamageDice']===true
+    && $unprotected['damageRoll']['damageBatchId']===$batchId && $unprotected['appliedDamage']===$total,
+    'A visible unprotected target receives one total from all twenty real dice.');
+$projected=publicOnlineAttackRoll($unprotected['damageRoll'],false,'damage');
+specialCheck($projected['damageBatchId']===$batchId && $projected['summedDamageDice']===true
+    && !isset($projected['damageDiceCount']) && $projected['formula']===(string)$total,
+    'Projection transmits the presentation flag and visible value without revealing the roll formula or number of dice.');
+$retained=onlineRetainedAttackReceipts($storedActivity,PHP_INT_MAX);
+specialCheck(in_array($anchor,array_column(array_column($retained,'attack'),'id'),true),
+    'A live opposition protects the original damage batch after the ordinary retention period.');
+$skip=['attackId'=>$protected['id'],'decision'=>'skip','requestId'=>'shared-damage-skip-'.randomToken(12)];
+$late=runCommand($diceDb,'token.attack.oppose',$skip,true);
+specialCheck($late->status===200 && $late->body['damageRoll']['damageBatchId']===$batchId
+    && $late->body['damageRoll']['breakdown']===$unprotected['damageRoll']['breakdown']
+    && $late->body['damageRoll']['id']!==$unprotected['damageRoll']['id']
+    && $late->body['attack']['appliedDamage']===(int)round($total*0.5),
+    'A later opposition reuses exactly the same faces and separately applies the target armor: '.json_encode($late->body));
+$lateAgain=runCommand($diceDb,'token.attack.oppose',$skip,true);
+specialCheck(($lateAgain->body['deduplicated']??false)===true
+    && $lateAgain->body['damageRoll']['id']===$late->body['damageRoll']['id'],
+    'Replaying the later opposition keeps the original impact and presentation identity.');
+
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");

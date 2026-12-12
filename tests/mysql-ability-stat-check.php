@@ -15,12 +15,29 @@ function duelAssert(bool $condition,string $label):void{if(!$condition)throw new
 function duelCommand(PDO $db,array $actor,array $args):array{
     $db->beginTransaction();
     try{$clock=domainClockRecord($db,true);$records=applicationDomainRecords($db,['table']);$pending=[];$table=applicationDomainPayload($records,'table');
-        $result=($args['action']??'')==='cast'?onlineUseAbility($db,$records,$pending,$table,$actor,$args,$actor['effective_mode']==='gm')
-            :onlineRespondStatCheck($db,$records,$pending,$table,$actor,$args,$actor['effective_mode']==='gm');
+        $isGm=$actor['effective_mode']==='gm';
+        $result=match($args['action']??''){
+            'cast'=>onlineUseAbility($db,$records,$pending,$table,$actor,$args,$isGm),
+            'start'=>onlineStartStatDuel($db,$records,$pending,$table,$actor,$args,$isGm),
+            default=>onlineRespondStatCheck($db,$records,$pending,$table,$actor,$args,$isGm),
+        };
         if($pending!==[])persistDomainChangesInTransaction($db,$actor,$clock,array_values($pending));$db->commit();return $result;
     }catch(Throwable $error){if($db->inTransaction())$db->rollBack();throw $error;}
 }
-$admin=duelDb();$schema='regie_duel_'.bin2hex(random_bytes(8));$db=null;
+
+if (($argv[1]??'')==='context-worker') {
+    $worker=duelDb((string)($argv[2]??''));
+    $worker->exec('SET SESSION innodb_lock_wait_timeout=8');
+    echo "READY\n"; flush();
+    $command=json_decode((string)fgets(STDIN),true,512,JSON_THROW_ON_ERROR);
+    $gm=['id'=>'duel-gm','display_name'=>'MJ fictif','permanent_role'=>'gm','effective_mode'=>'gm'];
+    try { $reply=['status'=>200,'data'=>duelCommand($worker,$gm,$command)]; }
+    catch (RuntimeException $error) { $reply=['status'=>$error->getCode(),'error'=>$error->getMessage()]; }
+    echo json_encode($reply,JSON_THROW_ON_ERROR)."\n";
+    exit;
+}
+
+$admin=duelDb();$schema='regie_duel_'.bin2hex(random_bytes(8));$db=null;$workers=[];
 try{
     $admin->exec('CREATE DATABASE `'.$schema.'` CHARACTER SET utf8mb4');$db=duelDb($schema);
     $db->exec('CREATE TABLE application_domain_clock (singleton_id INT PRIMARY KEY,global_revision BIGINT,state_schema_version INT,domain_schema_version INT,legacy_revision BIGINT NULL,initialized_at DATETIME(3)) ENGINE=InnoDB');
@@ -64,5 +81,65 @@ try{
     $activity=applicationDomainPayload(applicationDomainRecords($db),'activity');
     $receipt=array_values(array_filter($activity['resourceReceipts'],static fn($value)=>$value['kind']==='ability-check'));
     duelAssert(count($receipt)>=2&&isset($receipt[0]['actionId']),'Stage receipts survive independent transactions');
+
+    $attraction=['version'=>1,'id'=>'fixture-attraction','kind'=>'social-duel-disadvantage','enabled'=>true];
+    upsertApplicationDomain($db,'token:duel-scene:duel-target',[...$target,'passiveAbilities'=>[$attraction]],3,null);
+    $request=['requestId'=>'sql-generic-duel-request-001','action'=>'start','sceneId'=>'duel-scene','layerId'=>'ground',
+        'sourceTokenId'=>$source['id'],'targetTokenId'=>$target['id'],'sourceStatId'=>$social,'defenseStatId'=>$social];
+    $opened=duelCommand($db,$owner,$request);
+    $reopened=duelCommand(duelDb($schema),$owner,$request);
+    duelAssert($opened['check']['status']==='awaiting-context'&&($opened['rolls']??null)===[]
+        &&$reopened['deduplicated']&&$reopened['check']['id']===$opened['check']['id'],
+        'The standalone duel waits for verified context and can be reopened through a durable SQL receipt');
+
+    $db->beginTransaction();
+    $before=domainClockRecord($db,true)['globalRevision'];
+    $requests=[];
+    foreach ([true,false] as $i=>$male) {
+        $process=proc_open([PHP_BINARY,__FILE__,'context-worker',$schema],
+            [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,__DIR__,getenv());
+        if (!is_resource($process)) throw new RuntimeException('Unable to start a local SQL worker.');
+        $workers[]=[$process,$pipes];
+        stream_set_timeout($pipes[1],12);
+        duelAssert(trim((string)fgets($pipes[1]))==='READY','SQL context worker reaches the InnoDB barrier');
+        $requests[$i]=['action'=>'set-context','checkId'=>$opened['check']['id'],'expectedRevision'=>1,
+            'requestId'=>'sql-generic-context-'.$i.'-0001','sourceIsMan'=>$male];
+        fwrite($pipes[0],json_encode($requests[$i],JSON_THROW_ON_ERROR)."\n"); fflush($pipes[0]);
+    }
+    duelAssert((int)$db->query('SELECT global_revision FROM application_domain_clock')->fetchColumn()===$before,
+        'Neither context can write before release of the real InnoDB lock');
+    $db->commit();
+    $replies=[];
+    foreach ($workers as [$process,$pipes]) {
+        $replies[]=json_decode((string)fgets($pipes[1]),true,512,JSON_THROW_ON_ERROR);
+        $stderr=stream_get_contents($pipes[2]);
+        foreach($pipes as $pipe)fclose($pipe);
+        duelAssert(proc_close($process)===0&&$stderr==='','SQL context worker completes independently');
+    }
+    $workers=[];
+    $accepted=array_keys(array_filter($replies,static fn(array $reply):bool=>$reply['status']===200));
+    $rejected=array_filter($replies,static fn(array $reply):bool=>$reply['status']===409);
+    duelAssert(count($accepted)===1&&count($rejected)===1,'Only one concurrent context decision can launch the initiating roll');
+    $fresh=duelDb($schema);
+    $activity=applicationDomainPayload(applicationDomainRecords($fresh),'activity');
+    $newCheck=current(array_filter($activity['statChecks'],static fn(array $value):bool=>$value['id']===$opened['check']['id']));
+    $winner=$accepted[0];$appliedContext=$requests[$winner]['sourceIsMan'];
+    $roll=$newCheck['sourceRoll'];
+    duelAssert($newCheck['revision']===2&&$newCheck['context']['sourceIsMan']===$appliedContext
+        &&$roll['rollMode']===($appliedContext?'disadvantage':'normal')
+        &&count(array_filter($activity['rolls'],static fn(array $entry):bool=>$entry['id']===$roll['id']))===1,
+        'The persisted roll agrees with the sole applied MJ context and appears once');
+    $repeat=duelCommand($fresh,$gm,$requests[$winner]);
+    duelAssert($repeat['deduplicated']&&$repeat['rolls'][0]['id']===$roll['id'],
+        'The winning simultaneous command can be replayed after reconnecting');
     echo "Local MySQL stat check integration passed.\n";
-}finally{if($db?->inTransaction())$db->rollBack();if(!preg_match('/^regie_duel_[a-f0-9]{16}$/D',$schema))throw new RuntimeException('Unsafe fixture cleanup');$admin->exec('DROP DATABASE IF EXISTS `'.$schema.'`');}
+}finally{
+    if($db?->inTransaction())$db->rollBack();
+    foreach ($workers as [$process,$pipes]) {
+        if (is_resource($process)) proc_terminate($process);
+        foreach ($pipes as $pipe) if (is_resource($pipe)) fclose($pipe);
+        if (is_resource($process)) proc_close($process);
+    }
+    if(!preg_match('/^regie_duel_[a-f0-9]{16}$/D',$schema))throw new RuntimeException('Unsafe fixture cleanup');
+    $admin->exec('DROP DATABASE IF EXISTS `'.$schema.'`');
+}

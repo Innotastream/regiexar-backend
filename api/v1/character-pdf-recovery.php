@@ -37,32 +37,9 @@ function characterPdfRecoveryMatchTimer(array $timer, array $character, array $a
 /** @return bool|null null for spells with no applicable recharge in this scene. */
 function characterPdfRecoveryAbilityState(array $character, array $ability, string $scene, array $initiative, array $timers): ?bool
 {
-    $usesRest = in_array($ability['restRecharge'] ?? '', ['short', 'long'], true);
-    $active = ($initiative['active'] ?? false) === true;
-    $combatId = $active ? ($initiative['combatId'] ?? '') : '';
-    $usesCombat = $active && ((int) ($ability['cooldownRounds'] ?? 0) > 0
-        || $combatId !== '' && (int) ($ability['usesPerCombat'] ?? 0) > 0);
-    if (!$usesRest && !$usesCombat) return null;
-
-    $used = array_sum(applicationAbilityRestUsesByScene($timers, $ability['id'], ['characterId' => $character['id'], 'tokenId' => ''], $scene));
-    $quota = max(1, (int) ($ability['usesPerRest'] ?? 1));
-    $cost = max(1, min(100, (int) ($ability['restUseCost'] ?? 1)));
-    if ($usesRest && isset($ability['restUseCost']) && $used + $cost > $quota) return false;
-    $round = max(1, (int) ($initiative['round'] ?? 1));
-    $turn = applicationAbilityTurnKey($initiative);
-    $reusable = false;
-    foreach ($timers as $timer) {
-        if (!characterPdfRecoveryMatchTimer($timer, $character, $ability) || ($timer['sceneId'] ?? '') !== $scene) continue;
-        $combatLimit = (int) ($ability['usesPerCombat'] ?? 0);
-        if ($combatId !== '' && ($timer['combatId'] ?? '') === $combatId && $combatLimit > 0
-            && (int) ($timer['combatUseCount'] ?? 0) >= $combatLimit) return false;
-        if ($turn !== '' && ($timer['turnKey'] ?? '') === $turn && ($timer['reusableInTurn'] ?? false) === true) {
-            $reusable = true;
-            continue;
-        }
-        if ($active && ($timer['cooldownActive'] ?? true) !== false && (int) ($timer['readyRound'] ?? 1) > $round) return false;
-    }
-    return $reusable || !$usesRest || $used < $quota;
+    return applicationAbilityCooldownReadiness(
+        ['characterId' => $character['id'], 'tokenId' => ''], $ability, $scene, $initiative, $timers
+    );
 }
 
 function characterPdfRecoveryTimerState(array $character, array $ability, string $scene, array $initiative, array $timers, bool $ready): array

@@ -3,6 +3,7 @@ declare(strict_types=1);
 require_once __DIR__.'/token-map-scale.php';
 require_once __DIR__.'/impact-bleeding.php';
 require_once __DIR__.'/combat-round-lifecycle.php';
+require_once __DIR__.'/manaception.php';
 function applicationItemPayload(array &$state,array $template,array &$unit,array $token,array $a,int $index,array $context,array &$result):void {
  $scene=$state['activeSceneId'];$clock=$state['initiative']??[];$id=$context['id'];
  $family=applicationEffectFamily($a)?:applicationEffectFamily($template);
@@ -26,25 +27,42 @@ function applicationItemPayload(array &$state,array $template,array &$unit,array
   }
   unset($part);
   $rules=[...$token,...$unit['resources']];foreach(['armor','armorCategory','magicArmor','magicArmorCategory','elementalResistances'] as $key)if(isset($unit[$key]))$rules[$key]=$unit[$key];
+  if (isset($unit['passiveAbilities'])) $rules['passiveAbilities'] = $unit['passiveAbilities'];
   $rolled=onlineRollAttackDamage(['damageComponents'=>$components],$rules,static fn($formula)=>($context['rollFormula'])($formula,$template['name'],$unit['name']),$state);$damage=$rolled['damage'];
   $conversion=applicationPoisonHealthSplit($unit,$damage['finalDamage'],[...$damage,'family'=>$family],$state);
   $guards=[];$indices=[];$first=null;foreach($state['nextAttackGuards']??[] as $i=>$g)if($conversion['damage']>0&&$g['sceneId']===$scene&&$g['targetTokenId']===$token['id']&&(($g['lifecycle']??'')==='status'||!empty($clock['active'])&&($g['combatId']??'')===($clock['combatId']??''))&&applicationGuardCoversDamage($g,$conversion['basis'])){if($first===null)$first=$g;if($g===$first||!empty($first['stackGroup'])&&($g['stackGroup']??'')===$first['stackGroup']){$guards[]=$g;$indices[]=$i;}}
-  $guarded=applicationMitigateGuardedDamage($conversion['damage'],$guards,$conversion['basis']);
-  $remainingParts=applicationGuardDamageParts($conversion['damage'],$conversion['basis']);
-  $poisonParts=array_values(array_filter($remainingParts,static fn(array $part):bool=>applicationDamageElement($part['damageElement']??$part['type'])==='poison'));
-  $guardedPoison=$poisonParts===[]?0:applicationMitigateGuardedDamage(
-      array_sum(array_column($poisonParts,'finalDamage')),$guards,[...($conversion['basis']??[]),'components'=>$poisonParts])['damage'];
-  $guardedOther=max(0,$guarded['damage']-$guardedPoison);
   $sourceItemKind=$template['kind']??'';
-  $otherPassive=applicationPassiveDamageReduction($unit,$guardedOther,[
-      'family'=>$family==='poison'&&$poisonParts!==[]?'':$family,'sourceItemKind'=>$sourceItemKind],$state);
-  $poisonPassive=$guardedPoison>0
-      ?applicationPassiveDamageReduction($unit,$guardedPoison,['family'=>'poison','sourceItemKind'=>$sourceItemKind],$state)
-      :['damage'=>0,'prevented'=>0,'percent'=>0];
-  $reducedDamage=$poisonPassive['damage']+$otherPassive['damage'];
-  $passivePrevented=$poisonPassive['prevented']+$otherPassive['prevented'];
-  $passivePercent=$guardedPoison===0?$otherPassive['percent']:($guardedOther===0?$poisonPassive['percent']
-      :(int)round(100*$passivePrevented/$guarded['damage']));
+  $resolveDamage = static function(int $amount, ?array $basis) use ($guards, $unit, $family, $sourceItemKind, $state): array {
+   $guarded = applicationMitigateGuardedDamage($amount, $guards, $basis)['damage'];
+   $parts = applicationGuardDamageParts($amount, $basis);
+   $poisonParts = array_values(array_filter($parts,
+       static fn(array $part): bool => applicationDamageElement($part['damageElement'] ?? $part['type']) === 'poison'));
+   $guardedPoison = $poisonParts === [] ? 0 : applicationMitigateGuardedDamage(
+       array_sum(array_column($poisonParts, 'finalDamage')), $guards, [...($basis ?? []), 'components'=>$poisonParts])['damage'];
+   $guardedOther = max(0, $guarded - $guardedPoison);
+   $other = applicationPassiveDamageReduction($unit, $guardedOther, [
+       'family'=>$family === 'poison' && $poisonParts !== [] ? '' : $family, 'sourceItemKind'=>$sourceItemKind], $state);
+   $poison = $guardedPoison > 0
+       ? applicationPassiveDamageReduction($unit, $guardedPoison, ['family'=>'poison','sourceItemKind'=>$sourceItemKind], $state)
+       : ['damage'=>0,'prevented'=>0,'percent'=>0];
+   $prevented = $poison['prevented'] + $other['prevented'];
+   $percent = $guardedPoison === 0 ? $other['percent'] : ($guardedOther === 0 ? $poison['percent']
+       : (int) round(100 * $prevented / $guarded));
+   return ['damage'=>$poison['damage'] + $other['damage'], 'percent'=>$percent, 'prevented'=>$prevented];
+  };
+  $resolved = $resolveDamage($conversion['damage'], $conversion['basis']);
+  $reducedDamage = $resolved['damage'];
+  $manaceptionCredit = null;
+  $counterfactual = applicationManaceptionDamageCounterfactual($conversion['damage'], $conversion['basis']);
+  if ($counterfactual !== null) {
+   $without = $resolveDamage($counterfactual['finalDamage'], $counterfactual)['damage'];
+   $hpMargin = $unit['resources']['hp'] + 1000000000;
+   $absorbed = (int) (min($hpMargin, $without) - min($hpMargin, $reducedDamage));
+   if ($absorbed > 0) {
+    $state['devices'] ??= dsEmpty();
+    $manaceptionCredit = applicationManaceptionCredit($state['devices'], $token, $absorbed);
+   }
+  }
   $state['nextAttackGuards']=applicationConsumeGuardIndices($state['nextAttackGuards']??[],$indices);
   $before=$unit['resources']['hp'];$afterDamage=max(-1000000000,$before-$reducedDamage);$next=min($unit['resources']['maxHp'],$afterDamage+$conversion['healing']);
   if($next!==$before){$unit['resources']['hp']=$next;persistUnitResources($state,$unit);}
@@ -69,9 +87,11 @@ function applicationItemPayload(array &$state,array $template,array &$unit,array
    }
   }
   $roll=isset($context['rollRecord'])?($context['rollRecord'])($rolled['rolled'],$template['name'],$unit['name']):[...$rolled['rolled'],'id'=>$id('roll'),'label'=>$template['name'],'characterName'=>$unit['name']];
+  $roll=onlineDamageRollPresentation($roll);
   $roll['damageMitigation']=[...$damage,'finalDamage'=>$reducedDamage,
-   'passivePercent'=>$passivePercent,'passivePreventedDamage'=>$passivePrevented,
+   'passivePercent'=>$resolved['percent'],'passivePreventedDamage'=>$resolved['prevented'],
    ...($conversion['healing']>0?['poisonConvertedDamage'=>$conversion['healing'],'appliedHealing'=>$healed]:[])];
+  if ($manaceptionCredit !== null) $roll['manaceptionCredit'] = $manaceptionCredit;
   $roll['mapEvent']=['kind'=>($healed>0&&$applied===0?'roll':'damage'),'applied'=>$applied>0,'value'=>$healed>0&&$applied===0?$healed:$applied,
    'label'=>$healed>0&&$applied===0?'Corps toxique':$template['name'],'attackId'=>$id('item-damage'),'sceneId'=>$scene,'layerId'=>$token['layerId']??'ground','tokenId'=>$token['id'],'targetTokenId'=>$token['id'],'sourceTokenId'=>($context['sourceTokenId']??'')?:$token['id'],'anchorTokenId'=>$token['id']];
   $result['rolls'][]=$roll;$result['damage']=($result['damage']??0)+$applied;$result['healing']=($result['healing']??0)+$healed;

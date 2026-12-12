@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 // Public narrative requested by the owner; provenance in provenance-20261016.json.
-return <<<'ADA_ORIGIN_TEXT'
+return str_replace("\r\n", "\n", <<<'ADA_ORIGIN_TEXT'
 # Origine — Ada de Kasillon
 
 Récit des origines
@@ -826,4 +826,4 @@ Quelque part, un sas finit par s’ouvrir dans un bruit de ventilation. À l’i
 L’aventurier qui se tenait devant l’ouverture la prit dans ses bras et l’emporta. Elle était si froide.
 
 Pourtant, un instant, la petite main d’Ada serra la sienne.
-ADA_ORIGIN_TEXT;
+ADA_ORIGIN_TEXT);

@@ -13,6 +13,11 @@ function applicationTargetIgnoresRange(array $target):bool {
 function applicationWeaponReach(array $weapon):string {
     return in_array($weapon['reach']??'', ['melee','reach','ranged'],true)?$weapon['reach']:(!empty($weapon['projectile'])?'ranged':'melee');
 }
+function applicationWeaponAttackStatId(array $weapon): string
+{
+    if (applicationWeaponReach($weapon) === 'ranged') return 'character-stat-dexterity';
+    return ($weapon['finesse'] ?? false) === true ? 'character-stat-agility' : 'character-stat-force';
+}
 function applicationWeaponRangeCells(array $weapon):int {
     return applicationSharedReachPolicy()[applicationWeaponReach($weapon)];
 }

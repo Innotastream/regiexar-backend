@@ -1032,7 +1032,8 @@ foreach (array_diff(array_keys(applicationExperimentalMixtureOutcomes()), ['mixt
         $roll = $state['rolls'][0];
         $afterArmor = (int)round($roll['total']*.8);
         $firstDamage = $afterArmor - (int)round($afterArmor/2);
-        requireTactical($roll['formula']==='10d10+25'&&$resolved->body['damage']===$firstDamage&&$target['hp']===200-$firstDamage,
+        requireTactical($roll['formula']==='10d10+25'&&$roll['damageDiceCount']===10&&$roll['summedDamageDice']===true
+            &&$resolved->body['damage']===$firstDamage&&$target['hp']===200-$firstDamage,
             'Molecular acid hits with the original physical armor and guard before acid removes the armor');
         $acid = array_values(array_filter($state['attackEnhancements'],static fn(array $effect):bool=>($effect['mode']??'')==='molecular-acid'));
         requireTactical(count($acid)===1&&applicationHasMolecularAcid($target,$state,'scene-one')

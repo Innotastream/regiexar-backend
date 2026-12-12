@@ -145,6 +145,44 @@ function applicationTransferPassageDots(array &$state, string $tokenId, string $
     }
 }
 
+function passageInitiative(array $state, string $sceneId): array
+{
+    if ($sceneId === ($state['activeSceneId'] ?? '')) return $state['initiative'] ?? [];
+    foreach ($state['scenes'] ?? [] as $scene) {
+        if ($scene['id'] === $sceneId) return $scene['combat']['initiative'] ?? [];
+    }
+    return [];
+}
+
+function applicationTransferPassageTimers(
+    array &$state, string $tokenId, string $fromSceneId, string $toSceneId, array $source, array $destination, int $movedAt
+): void {
+    $fromActive = ($source['active'] ?? false) === true;
+    $toActive = ($destination['active'] ?? false) === true;
+    $fromRound = $fromActive ? max(1, (int) ($source['round'] ?? 1)) : 1;
+    $toRound = $toActive ? max(1, (int) ($destination['round'] ?? 1)) : 1;
+    foreach ($state['actionTimers'] ?? [] as $index => $timer) {
+        if (($timer['sceneId'] ?? '') !== $fromSceneId || ($timer['tokenId'] ?? '') !== $tokenId
+            || ($timer['characterId'] ?? '') !== '') continue;
+        $timer['sceneId'] = $toSceneId;
+        if (($timer['abilityId'] ?? '') !== '' && ($timer['kind'] ?? '') !== 'weapon-turn-limit') {
+            $remaining = $fromActive && $toActive && ($timer['cooldownActive'] ?? true) !== false
+                ? max(0, (int) ($timer['readyRound'] ?? 1) - $fromRound) : 0;
+            $timer['usedRound'] = $toRound;
+            $timer['readyRound'] = $toRound + $remaining;
+            $timer['cooldown'] = $remaining;
+            $timer['cooldownActive'] = $remaining > 0;
+            $timer['combatId'] = '';
+            $timer['combatUseCount'] = 0;
+            $timer['useCount'] = 0;
+            $timer['turnKey'] = '';
+            $timer['reusableInTurn'] = false;
+            $timer['updatedAt'] = gmdate('c', intdiv($movedAt, 1000));
+        }
+        $state['actionTimers'][$index] = $timer;
+    }
+}
+
 function applicationApplyPassageCommand(array $state,array $identity,string $command,array $args,array $context=[]):array {
     $isGm=($identity['role']??'')==='gm';
     if($command!=='passage.use'&&!$isGm)passageFailure('La gestion des passages est réservée au MJ.',403);
@@ -218,7 +256,7 @@ function applicationApplyPassageCommand(array $state,array $identity,string $com
         $level=array_replace($map,$map['layers'][$entry['layerId']]??[]);
         if(!onlineDeviceDirect($token,$entry,$level))passageFailure('Un mur empêche d’atteindre ce passage.');
         if(!$isGm&&isset($context['visible'])&&!($context['visible'])($entry))passageFailure('Ce passage n’est pas visible.',403);
-        $initiative=$sceneId===$state['activeSceneId']?($state['initiative']??[]):[];
+        $initiative=passageInitiative($state,$sceneId);
         if(!$isGm&&($initiative['active']??false)&&($initiative['order'][$initiative['currentIndex']??0]??'')!==$token['id']&&($pilot===null||($initiative['order'][$initiative['currentIndex']??0]??'')!==$pilot['id'])
             &&($initiative['movementOverrides'][$token['id']]??false)!==true&&($pilot===null||($initiative['movementOverrides'][$pilot['id']]??false)!==true))passageFailure('Attendez le tour de ce pion ou de son pilote.',403);
         if(!$entry['destination'])passageFailure('Le MJ doit relier ce passage avant de l’utiliser.');
@@ -235,6 +273,7 @@ function applicationApplyPassageCommand(array $state,array $identity,string $com
         $position=nearestOnlineGroupPosition($desired,$arrivalToken,$destination,$occupied,$target,0,passageArrivalValidator($destination,$target),true,(float)($destination['gridSize']??50));
         if(!$position)passageFailure('Aucune place libre accessible sans traverser un mur, un bloqueur ou le brouillard autour de l’arrivée. Le pion reste au départ.');
         $leaderId=$token['id'];$movedAt=$context['now']??(int)round(microtime(true)*1000);
+        $destinationInitiative=$targetScene===$sceneId?$initiative:passageInitiative($state,$targetScene);
         foreach($travelers as $traveler){
         $index=array_search($traveler['id'],array_column($map['tokens'],'id'),true);
         $token=array_replace($traveler,$position,['layerId'=>$target['layerId'],'targetTokenId'=>null,'_updatedAt'=>$movedAt,'_movedAt'=>$movedAt]);
@@ -255,9 +294,7 @@ function applicationApplyPassageCommand(array $state,array $identity,string $com
                 if($layerId===($map['activeLayerId']??'ground'))$map['lights']=$map['layers'][$layerId]['lights']??[];
             }
             if(($targetMap['activeLayerId']??'ground')===$token['layerId'])$targetMap['lights']=$targetMap['layers'][$token['layerId']]['lights']??($targetMap['lights']??[]);
-            foreach(array_keys($state['actionTimers']??[]) as $i)if($state['actionTimers'][$i]['sceneId']===$sceneId&&($state['actionTimers'][$i]['tokenId']??'')===$token['id'])$state['actionTimers'][$i]['sceneId']=$targetScene;
-            $destinationInitiative=$targetScene===$state['activeSceneId']?($state['initiative']??[]):[];
-            if($targetScene!==$state['activeSceneId'])foreach($state['scenes']??[] as $scene)if($scene['id']===$targetScene)$destinationInitiative=$scene['combat']['initiative']??[];
+            applicationTransferPassageTimers($state,$token['id'],$sceneId,$targetScene,$initiative,$destinationInitiative,$movedAt);
             if(isset($state['attackEnhancements']))$state['attackEnhancements']=applicationTransferAttackEnhancements($state['attackEnhancements'],$token,$sceneId,$targetScene,$destinationInitiative);
             applicationTransferPassageDots($state,$token['id'],$sceneId,$targetScene,$destinationInitiative);
         }

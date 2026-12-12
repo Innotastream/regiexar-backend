@@ -25,7 +25,11 @@ if(($argv[1]??'')==='worker'){
   if(isset($argv[3])){
    $command=json_decode($argv[3],true,512,JSON_THROW_ON_ERROR);
    $actor=!empty($command['gm'])?[...$identity,'permanent_role'=>'gm','effective_mode'=>'gm']:$identity;
-   $applied=($command['kind']??'')==='mechanics'?onlineDeviceCommands($db,$records,$pending,$actor,['command'=>$command['command'],'arguments'=>['requestId'=>$argv[2],'sceneId'=>'fixture-scene',...$command['arguments']]])
+   if (($command['kind']??'')==='manaception-hit') {
+    $target=applicationDomainPayload($records,'token:fixture-scene:fixture-maker-token');
+    $state=onlineAttackEnhancementState($db,$records,$pending,'fixture-scene');
+    $applied=['result'=>onlineApplyMixtureDamage($db,$records,$pending,'fixture-scene',$target,'magical',100,$state,true),'effects'=>[]];
+   } else $applied=($command['kind']??'')==='mechanics'?onlineDeviceCommands($db,$records,$pending,$actor,['command'=>$command['command'],'arguments'=>['requestId'=>$argv[2],'sceneId'=>'fixture-scene',...$command['arguments']]])
     :['result'=>onlineItemCommand($db,$records,$pending,applicationDomainPayload($records,'table'),$actor,$command['command'],['requestId'=>$argv[2],'characterId'=>'fixture-user-character',...$command['arguments']],!empty($command['gm'])),'effects'=>[]];
   }else $applied=onlineDeviceCommands($db,$records,$pending,$identity,['command'=>'launcher.fire','arguments'=>['requestId'=>$argv[2],'sceneId'=>'fixture-scene','characterId'=>'fixture-user-character','sourceTokenId'=>'fixture-user-token','deviceId'=>'fixture-launcher','targetTokenId'=>'fixture-maker-token','statId'=>'character-stat-dexterity','mana'=>5,'opposed'=>false]]);
   $revision=$pending===[]?$clock['globalRevision']:persistDomainChangesInTransaction($db,$identity,$clock,array_values($pending));$db->commit();
@@ -148,6 +152,42 @@ try{
  deviceSqlCheck(count(array_filter($results,static fn($r)=>isset($r['result'])))===1&&count(array_filter($results,static fn($r)=>($r['status']??0)===409))===1,'Global equipment edit and transfer serialize under the real clock; a stale snapshot rolls back completely.');
  $records=applicationDomainRecords(devicesSqlConnection($schema));$held=applicationDomainPayload($records,'items');$actual=$held['instances'][dsIndex($held['instances'],$weapon['id'])];
  deviceSqlCheck($actual['revision']===$weapon['revision']+1&&count($held['instances'])===count($inventory['instances'])&&applicationDomainPayload($records,'character:fixture-user-character')===$beforeCharacter,'The winner persists across SQL connections without a partial second mutation.');
+
+ // Two different magical impacts must both reach a stored battery, at the same time as their HP debit.
+ $maker=applicationDomainPayload($records,'character:fixture-maker-character');
+ $maker['resources']['hp']=$maker['resources']['maxHp']=250;
+ $maker['magicArmor']=10;
+ $maker['passiveAbilities']=[['version'=>1,'id'=>'fixture-manaception','kind'=>'manaception','enabled'=>true]];
+ $makerToken=applicationDomainPayload($records,'token:fixture-scene:fixture-maker-token');
+ upsertApplicationDomain($db,'character:fixture-maker-character',$maker,60,null);
+ upsertApplicationDomain($db,'token:fixture-scene:fixture-maker-token',synchronizeOnlineCharacterToken($makerToken,$maker),60,null);
+ $station=['id'=>'sql-stored-station','revision'=>11,'status'=>'inventory','creatorCharacterId'=>$maker['id'],
+     'ownerUnitId'=>$maker['id'],'abilityId'=>'sql-manaception-station','name'=>'Station SQL fictive','sceneId'=>'fixture-arrival',
+     'layerId'=>'upper','x'=>50,'y'=>50,'definition'=>dsDefinition(['kind'=>'battery']),'mana'=>9,'itemId'=>'sql-stored-station-item'];
+ $held['templates'][]=['id'=>'sql-stored-station-model','kind'=>'object','name'=>'Station SQL fictive','description'=>'Recette',
+     'sourceAbilityId'=>$station['abilityId'],'creatorCharacterId'=>$maker['id']];
+ $held['instances'][]=['id'=>$station['itemId'],'templateId'=>'sql-stored-station-model','revision'=>1,
+     'location'=>['kind'=>'inventory','characterId'=>$maker['id']]];
+ $devices=applicationDomainPayload($records,'devices');
+ $devices['devices'][]=$station;
+ upsertApplicationDomain($db,'items',normalizeItemStore($held),60,null);
+ upsertApplicationDomain($db,'devices',$devices,60,null);
+ $db->beginTransaction();domainClockRecord($db,true);
+ $workers=[
+     startDeviceSqlWorker($schema,'manaception-impact-sql-one',['kind'=>'manaception-hit']),
+     startDeviceSqlWorker($schema,'manaception-impact-sql-two',['kind'=>'manaception-hit']),
+ ];
+ foreach($workers as $worker){fwrite($worker[1][0],"GO\n");fflush($worker[1][0]);}
+ $db->commit();$results=array_map('finishDeviceSqlWorker',$workers);$workers=[];
+ deviceSqlCheck(count(array_filter($results,static fn(array $reply):bool=>($reply['result']['appliedDamage']??0)===90))===2,
+     'Both concurrent magical hits apply native 10% resistance exactly once.');
+ $records=applicationDomainRecords(devicesSqlConnection($schema));
+ $devices=applicationDomainPayload($records,'devices');
+ $actual=$devices['devices'][dsDevice($devices,$station['id'],false)];
+ deviceSqlCheck($actual['status']==='inventory'&&$actual['mana']===29&&$actual['revision']===13
+     &&applicationDomainPayload($records,'character:fixture-maker-character')['resources']['hp']===70
+     &&applicationDomainPayload($records,'token:fixture-scene:fixture-maker-token')['hp']===70
+     &&empty($devices['pendingStationMana']),'Both credits and HP debits persist on the same distant stored station and linked sheet.');
  echo "Local MySQL device concurrency integration passed.\n";
 }finally{
  foreach($workers as [$process,$pipes]){foreach($pipes as $pipe)if(is_resource($pipe))fclose($pipe);if(is_resource($process)){proc_terminate($process);proc_close($process);}}

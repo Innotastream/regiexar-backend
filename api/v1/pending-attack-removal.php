@@ -207,12 +207,40 @@ function applicationPruneActiveAllocatedStrikes(array $activity, array $removed,
     return $activity;
 }
 
+function applicationPruneRemovedTokenAbilityTimers(
+    array $activity, array $removed, string $deletedAt, array $stored = [], array $removedScenes = [], array $arrivals = []
+): array {
+    $timers = array_column([...($stored['actionTimers'] ?? []), ...($activity['actionTimers'] ?? [])], null, 'id');
+    $removedTimers = [];
+    foreach ($timers as $id => $timer) {
+        $tokenId = (string) ($timer['tokenId'] ?? '');
+        if ($id === '' || $tokenId === '' || ($timer['characterId'] ?? '') !== ''
+            || ($timer['abilityId'] ?? '') === '' || ($timer['kind'] ?? '') === 'weapon-turn-limit') continue;
+        $sceneId = (string) ($timer['sceneId'] ?? '');
+        if (isset($removedScenes[$sceneId]) || (isset($removed[$sceneId][$tokenId]) && !isset($arrivals[$tokenId]))) {
+            $removedTimers[$id] = true;
+        }
+    }
+    if ($removedTimers !== []) {
+        $activity['actionTimers'] = array_values(array_filter($activity['actionTimers'] ?? [],
+            static fn(mixed $timer): bool => !isset($removedTimers[$timer['id'] ?? ''])));
+        $tombstones = array_column($activity['actionTimerTombstones'] ?? [], null, 'id');
+        foreach (array_keys($removedTimers) as $id) {
+            unset($tombstones[$id]);
+            $tombstones[$id] = ['id' => $id, 'deletedAt' => $deletedAt];
+        }
+        $activity['actionTimerTombstones'] = array_slice(array_values($tombstones), -1000);
+    }
+    return $activity;
+}
+
 function applicationCancelPendingAttacksForRemovedTokens(
     array $activity, array $removed, int $now, ?array $stored = null, array $removedScenes = [], array $arrivals = []
 ): array
 {
     if ($removed === [] && $removedScenes === []) return $activity;
     $stored ??= $activity;
+    $activity = applicationPruneRemovedTokenAbilityTimers($activity, $removed, gmdate('c', intdiv($now, 1000)), $stored, $removedScenes, $arrivals);
     foreach ($activity['abilityExecutions'] ?? [] as $index => $execution) {
         if (($execution['status'] ?? '') !== 'active' || !applicationIsBodyCharge($execution)) continue;
         $sceneId = $execution['sceneId'];

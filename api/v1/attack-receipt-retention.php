@@ -50,7 +50,7 @@ function onlineRetainedAttackReceipts(array $activity, int $now, ?string $resolv
     $register = static function (mixed $attack, bool $live, array $children = []) use (&$protected, $activeExecutions, $link): void {
         $id = $attack['id'] ?? null;
         if (!is_array($attack) || !is_string($id) || $id === '') return;
-        foreach (['areaGateParentId', 'weaponAttackParentId', 'echoParentId'] as $field) {
+        foreach (['areaGateParentId', 'weaponAttackParentId', 'echoParentId', 'sharedDamageAnchorId'] as $field) {
             $link($id, $attack[$field] ?? null);
         }
         foreach ($children as $child) $link($id, $child);

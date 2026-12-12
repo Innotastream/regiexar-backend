@@ -34,6 +34,17 @@ function parseEffectFormula(mixed $value): array {
     $tree=$expression();if($cursor!==strlen($formula))$invalid();return ['formula'=>$formula,...$tree];
 }
 function validEffectFormula(mixed $value):bool {try{parseEffectFormula($value);return true;}catch(InvalidArgumentException){return false;}}
+function effectFormulaDiceCount(mixed $value): int {
+    $countDice = static function (array $tree) use (&$countDice): int {
+        $count = 0;
+        foreach ($tree['terms'] as ['term'=>$term]) {
+            $count += isset($term['terms']) ? $countDice($term) : ($term['dice'] ?? 0);
+        }
+        return $count;
+    };
+    try { return $countDice(parseEffectFormula($value)); }
+    catch (InvalidArgumentException) { return 0; }
+}
 function meanEffectFormula(string $value): float {
     $mean = static function (array $tree) use (&$mean): float {
         $total = 0.0;

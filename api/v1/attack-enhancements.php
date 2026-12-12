@@ -338,7 +338,7 @@ function applicationEffectiveElementalResistanceOverrides(array $source, array $
     }
     $result=[];
     if($totals!==[]){
-        $base=applicationBaseElementalResistances($source);
+        $base=applicationBaseElementalResistances($source,$state);
         foreach($totals as $element=>$amount){
             $effective=max(XAR_ELEMENTAL_RESISTANCE_MINIMUM,min(100,$base[$element]+$amount));
             if($effective!==$base[$element])$result[$element]=$effective;
@@ -347,15 +347,16 @@ function applicationEffectiveElementalResistanceOverrides(array $source, array $
     return [...$result,...$overrides];
 }
 
-function applicationBaseElementalResistances(array $source): array {
+function applicationBaseElementalResistances(array $source,array $state=[]): array {
     $resistances=normalizeApplicationElementalResistances($source['elementalResistances']??null);
-    if(applicationPoisonHeals($source))$resistances['poison']=0;
-    if(applicationHasPassive($source,'poison-resilience'))$resistances['poison']=min(100,$resistances['poison']+25);
+    $resistances['poison']=applicationPoisonHeals($source,$state)
+        ? 0
+        : min(100,$resistances['poison']+applicationPoisonResilience($source,$state)['percent']);
     return $resistances;
 }
 
 function applicationEffectiveElementalResistances(array $source, array $state, string $sceneId): array {
-    return [...applicationBaseElementalResistances($source),
+    return [...applicationBaseElementalResistances($source,$state),
         ...(is_array($source['elementalResistanceOverrides']??null)?$source['elementalResistanceOverrides']:[]),
         ...applicationEffectiveElementalResistanceOverrides($source,$state,$sceneId)];
 }
@@ -373,8 +374,8 @@ function applicationElementalResistanceTarget(array $source,array $state,string 
     }
     if($sheet!==null&&$sheet!==[])$source['elementalResistances']=$sheet['elementalResistances']??[];
     $overrides=applicationEffectiveElementalResistanceOverrides($source,$state,$sceneId);
-    if(applicationPoisonHeals($source)||applicationHasPassive($source,'poison-resilience'))
-        $overrides['poison']??=applicationBaseElementalResistances($source)['poison'];
+    if(applicationPoisonHeals($source,$state)||applicationPoisonResilience($source,$state)['percent']>0)
+        $overrides['poison']??=applicationBaseElementalResistances($source,$state)['poison'];
     return $overrides===[]?$source:[...$source,'elementalResistanceOverrides'=>$overrides];
 }
 
@@ -676,8 +677,7 @@ function applicationEnhancedStatRows(array $source,array $activity,string $scene
     }
     if($character!==null){
         $rows=applicationEffectiveCharacterStats($character,$bonuses);$ids=array_column($rows,'id');
-        // An attack may add an already resolved weapon-skill row. Keep these
-        // contextual tests alongside the shared character scores.
+        // Keep token-specific statistics alongside the shared character scores.
         foreach($source['stats']??[] as $row)if(is_array($row)&&isset($row['id'])&&!in_array($row['id'],$ids,true))$rows[]=$row;
         return $rows;
     }

@@ -87,6 +87,14 @@ function applicationAreaTargetPoint(mixed $value, string $layerId): ?array {
     if(array_key_exists('rotation',$value)&&(!is_int($rotation)||$rotation<0||$rotation>=180))return null;
     return ['x'=>$value['x'],'y'=>$value['y'],'layerId'=>$layerId,...($rotation===null?[]:['rotation'=>$rotation])];
 }
+function applicationAbilityManaDamageRatio(array $entry): ?float {
+    $ratio = $entry['manaDamageRatio'] ?? null;
+    if ((!is_int($ratio) && !is_float($ratio)) || !is_finite((float) $ratio) || $ratio <= 0 || $ratio > 1
+        || ($entry['effect'] ?? 'damage') !== 'damage' || ($entry['damageTargeting']['mode'] ?? '') === 'area'
+        || !empty($entry['useWeaponTargetCount']) || !empty($entry['manualAction'])) return null;
+    return (float) $ratio;
+}
+
 function validApplicationAbilityEffects(array $entry): bool {
     if(isset($entry['mountedMovement'])&&!is_bool($entry['mountedMovement']))return false;
     if(array_key_exists('rulePreset',$entry)&&applicationAbilityRulePreset($entry['rulePreset'])===null)return false;
@@ -127,6 +135,7 @@ function validApplicationAbilityEffects(array $entry): bool {
     if(array_key_exists('reach',$entry)&&!in_array($entry['reach'],['melee','reach','ranged'],true))return false;
     if (array_key_exists('onHitConditions', $entry) && !validApplicationConditions($entry['onHitConditions'])) return false;
     $effect = $entry['effect'] ?? 'damage';
+    if (array_key_exists('manaDamageRatio', $entry) && applicationAbilityManaDamageRatio($entry) === null) return false;
     foreach (['formDurationTurns' => 1000, 'formBonusHp' => 1000000000] as $field => $maximum) if (array_key_exists($field, $entry)
         && ($effect !== 'metamorphosis' || !is_int($entry[$field]) || $entry[$field] < 0 || $entry[$field] > $maximum)) return false;
     if (!in_array($effect, ['damage', 'healing', 'metamorphosis', 'movement', 'summoning', 'complex', 'opposition', 'device', 'enhancement', 'check'], true)) return false;
@@ -173,6 +182,7 @@ function applicationAbilityEffectFields(array $entry): array {
     $cue = ($effect === 'complex' || array_key_exists('completionCue', $entry))
         ? ['completionCue' => normalizeApplicationAbilityCompletionCue($entry['completionCue'] ?? null)] : [];
     $conditions = array_key_exists('onHitConditions', $entry) ? ['onHitConditions' => normalizeOnlineConditions($entry['onHitConditions'])] : [];
+    if (($manaDamageRatio = applicationAbilityManaDamageRatio($entry)) !== null) $conditions['manaDamageRatio'] = $manaDamageRatio;
     if($gate=applicationChanceCastGate($entry['castGate']??null))$conditions['castGate']=$gate;
     if($variants=applicationDamageVariants($entry['damageVariants']??null,$entry['id']??null))$conditions['damageVariants']=$variants;
     if($variants=applicationAreaVariants($entry['areaVariants']??null))$conditions['areaVariants']=$variants;
@@ -257,11 +267,12 @@ function applicationSpellInfusion(array $ability): ?array {
     return null;
 }
 
-function applicationInfusionAmount(?array $definition, mixed $value): int {
+function applicationInfusionAmount(?array $definition, mixed $value, mixed $maxMana): int {
     $value ??= 0;
-    if (!is_int($value) || $value < ($definition['minimumMana'] ?? 0) || $value > 1000000)
+    if (!is_int($value) || $value < ($definition['minimumMana'] ?? 0) || $value > XAR_MAX_INFUSION_MANA)
         throw new RuntimeException('Renseignez une quantité entière de mana autorisée pour cette infusion.', 400);
     if ($value && $definition === null) throw new RuntimeException('L’infusion est interdite pour ce lanceur ou cette compétence.', 400);
+    if ($value) applicationAssertInfusionManaLimit($value, $maxMana);
     return $value;
 }
 
@@ -277,18 +288,68 @@ function applicationInfusedDamageComponents(array $parts, string $formula, strin
     return $parts;
 }
 
-function onlineRollAttackDamage(array $attack, array $target, ?callable $rollFormula = null,array $state=[],?array $source=null): array {
+function onlineAttackDamageStrikes(array $attack): array {
+    $count = max(1,min(10,(int)($attack['damageRepetitions']??1)));
+    if ($count === 1) return [$attack];
+    $once = $attack['infusion']['bonusOnFirstStrike'] ?? 0;
+    $strikes = array_fill(0,$count,$attack);
+    if ($once) {
+        $strikes[0]['damageComponents'] = applicationInfusedDamageComponents($attack['damageComponents'] ?? [],
+            $attack['damageFormula'], $attack['damageType'], $once, applicationDamageElement($attack['damageElement'] ?? null));
+    }
+    return $strikes;
+}
+
+function onlineSharedAttackDamageBatch(array $attack, array &$batches): array {
+    $attack['damageRepetitions'] = max(1,min(10,(int)($attack['damageRepetitions']??1)));
+    $key = json_encode(canonicalApplicationDomainValue(array_intersect_key($attack, array_flip([
+        'damageFormula','damageType','damageElement','damageComponents','damageRepetitions','damagePercent','knockback','infusion',
+    ]))),JSON_THROW_ON_ERROR);
+    if (isset($batches[$key])) return $batches[$key];
+    $draws = [];
+    foreach (onlineAttackDamageStrikes($attack) as $strike) {
+        $parts = applicationDamageComponents($strike['damageComponents'] ?? []);
+        $formulas = $parts === [] ? [$strike['damageFormula']] : array_column($parts,'formula');
+        foreach ($formulas as $formula) {
+            $rolled = applicationKnockback($strike['knockback'] ?? null) !== null ? evaluateEffectFormula($formula)
+                : ($parts === [] ? onlineRollFormulaWithMode($formula,'normal') : onlineRollFormula($formula));
+            $draws[] = $rolled;
+        }
+    }
+    return $batches[$key] = ['id'=>'damage-'.randomToken(20),'draws'=>$draws];
+}
+
+function onlineStoredAttackDamageDraws(PDO $connection,array &$records,array $pending,array $attack): ?array {
+    $batchId = $attack['sharedDamageBatchId'] ?? null;
+    if ($batchId === null) return null;
+    if (!isset($pending['activity']['payload']) && !isset($records['activity']))
+        $records = array_replace($records,applicationDomainRecords($connection,['activity']));
+    $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records,'activity');
+    foreach ($activity['attackReceipts'] ?? [] as $receipt) {
+        if (($receipt['attack']['id'] ?? '') !== ($attack['sharedDamageAnchorId'] ?? '')) continue;
+        $draws = $receipt['sharedDamageBatches'][$batchId] ?? null;
+        if (is_array($draws) && $draws !== []) return $draws;
+        break;
+    }
+    throw new RuntimeException('Le jet de dégâts de cette zone n’est plus disponible.',409);
+}
+
+function onlineRollAttackDamage(array $attack, array $target, ?callable $rollFormula = null,array $state=[],?array $source=null,?array $sharedDraws=null): array {
     $sceneId = (string)($attack['sceneId'] ?? $state['activeSceneId'] ?? '');
     if($state!==[])$target=applicationEnhancedResistanceTarget($target,$state,$sceneId);
     $acid = $source !== null && applicationHasMolecularAcid($source,$state,$sceneId);
-    $count=max(1,min(10,(int)($attack['damageRepetitions']??1)));if($count===1)return onlineRollSingleAttackDamage($attack,$target,$rollFormula,$acid);
-    $once = $attack['infusion']['bonusOnFirstStrike'] ?? 0;
-    $strikes = [];
-    for ($i=0; $i<$count; $i++) {
-        $strike = $i === 0 && $once ? [...$attack, 'damageComponents'=>applicationInfusedDamageComponents(
-            $attack['damageComponents'] ?? [], $attack['damageFormula'], $attack['damageType'], $once, applicationDamageElement($attack['damageElement'] ?? null))] : $attack;
-        $strikes[] = onlineRollSingleAttackDamage($strike, $target, $rollFormula, $acid);
+    if ($rollFormula === null && $sharedDraws !== null) {
+        $offset = 0;
+        $rollFormula = static function(string $formula) use ($sharedDraws,&$offset): array {
+            $rolled = $sharedDraws[$offset++] ?? [];
+            if (($rolled['formula'] ?? null) !== normalizeEffectFormula($formula))
+                throw new LogicException('Le jet de dégâts partagé ne correspond plus à la frappe.');
+            return $rolled;
+        };
     }
+    $strikes = array_map(static fn(array $strike):array=>onlineRollSingleAttackDamage($strike,$target,$rollFormula,$acid),
+        onlineAttackDamageStrikes($attack));
+    if (count($strikes) === 1) return $strikes[0];
     $damageRows = array_column($strikes, 'damage');
     $raw = array_sum(array_column($damageRows, 'rawDamage'));
     $final = array_sum(array_column($damageRows, 'finalDamage'));
@@ -296,8 +357,9 @@ function onlineRollAttackDamage(array $attack, array $target, ?callable $rollFor
     $poisonHealing = array_sum(array_column($damageRows, 'poisonHealing'));
     $components = [];
     $preservePhysicalArmor = ($attack['damageType'] ?? 'physical') === 'physical' && !empty($target['mixturePetrified']);
+    $preserveManaception = array_filter($damageRows, 'applicationDamageHasManaception') !== [];
     foreach ($damageRows as $row) {
-        array_push($components, ...($row['components'] ?? ($preservePhysicalArmor || isset($row['damageElement']) || isset($row['baseDamageBeforeMixture'])
+        array_push($components, ...($row['components'] ?? ($preservePhysicalArmor || $preserveManaception || isset($row['damageElement']) || isset($row['baseDamageBeforeMixture'])
             ? [['type'=>$attack['damageType'] ?? 'physical', ...$row]] : [])));
     }
     return ['rolled'=>[...$strikes[0]['rolled'],'total'=>$raw,'strikes'=>array_column($strikes,'rolled'),'breakdown'=>implode(' ; ',array_map(static fn($strike,$index)=>'Frappe '.($index+1).' : '.$strike['rolled']['breakdown'],$strikes,array_keys($strikes)))],
@@ -430,7 +492,7 @@ function preserveApplicationAbilityExtensions(string $key, array $payload, array
         // Older client normalizers cannot represent casting receipts. Preserve
         // immutable, unexpired authority receipts across their activity writes.
         $now = (int) floor(microtime(true) * 1000);
-        $serverReceiptKinds = ['ability-check', 'ability-cast', 'ability-workflow', 'ability-validation', 'attack-series', 'planned-strikes', 'token-roll', 'combat-effect', 'effect-stack', 'manual-hp-effect', 'shortcut-roll', 'character-create', 'timer-create', 'token-clone', 'token-reinforcement', 'studio-conversation-create', 'map-time-weather', 'item-command', 'passage-command', 'luck-reset', 'strategy-break', 'chrono', 'table-tokens', 'experimental-mixture'];
+        $serverReceiptKinds = ['ability-check', 'ability-cast', 'ability-workflow', 'ability-validation', 'ability-cooldown', 'attack-series', 'planned-strikes', 'token-roll', 'combat-effect', 'effect-stack', 'manual-hp-effect', 'shortcut-roll', 'character-create', 'timer-create', 'token-clone', 'token-reinforcement', 'studio-conversation-create', 'map-time-weather', 'item-command', 'passage-command', 'luck-reset', 'strategy-break', 'chrono', 'table-tokens', 'experimental-mixture'];
         $receipts = [];
         foreach ($payload['resourceReceipts'] ?? [] as $receipt) if (is_array($receipt) && !in_array($receipt['kind'] ?? '', $serverReceiptKinds, true) && ($receipt['expiresAt'] ?? 0) > $now) $receipts[$receipt['requestId'] ?? ''] = $receipt;
         foreach ($previous['resourceReceipts'] ?? [] as $receipt) if (is_array($receipt) && in_array($receipt['kind'] ?? '', $serverReceiptKinds, true) && ($receipt['expiresAt'] ?? 0) > $now) $receipts[$receipt['requestId'] ?? ''] = $receipt;

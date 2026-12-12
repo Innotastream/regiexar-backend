@@ -24,10 +24,7 @@ function onlineStatFatigueDetails(array $source, string $statId, ?array $charact
     $effective = max(1, min(100, (int) $source['stats'][$index]['value']));
     $before = !unitUsesCharacterSheet($source) ? max(0,min(100,(int)$source['stats'][$index]['value'])) : ($effective > 0 ? min(100, $effective + $penalty) : null);
     $key = substr($statId, strlen('character-stat-'));
-    if ($statId === 'weapon-skill' && is_numeric($source['weaponSkillBefore'] ?? null)) {
-        $before = max(0, min(100, (int) $source['weaponSkillBefore']));
-    }
-    if ($statId !== 'weapon-skill' && is_array($character) && $character !== []) {
+    if (is_array($character) && $character !== []) {
         $original = $key === 'mentalResistance'
             ? ($character['resources']['mentalResistance'] ?? $character['secret']['mentalResistance'] ?? null)
             : applicationCharacterStatTotal($character,$key);
@@ -365,6 +362,7 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     $roll = onlineRollEntry($identity, $rolled, $spec['label'], (string) ($source['name'] ?? 'Personnage'), $outcome);
     onlineAwardNaturalJoker($connection,$records,$pending,$source,$roll,$outcome,$sceneId);
     $roll['rollKind'] = $spec['kind'];
+    if (in_array($spec['kind'], ['damage','custom-damage'], true)) $roll = onlineDamageRollPresentation($roll);
     if ($sceneId !== '') $roll['sourceSceneId'] = $sceneId;
     $roll['diceAppearance'] = onlineDiceAppearance($source, !empty($source['controllerPlayerId']), $character ?? null);
     if ($tokenId !== '' && !in_array($spec['kind'], ['damage', 'custom-damage'], true)) $roll['mapEvent'] = ['kind' => 'roll', 'sceneId' => $sceneId, 'layerId' => onlineTokenLayerId($source, $map), 'anchorTokenId' => $tokenId, 'tokenId' => $tokenId, 'value' => $outcome['result'] ?? $rolled['total'], 'label' => $spec['label'], 'tone' => $outcome['code'] ?? 'normal', 'diceAppearance' => $roll['diceAppearance']];

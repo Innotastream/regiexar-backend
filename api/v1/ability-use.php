@@ -134,14 +134,15 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     if ($continuation === null && !$returning) onlineAssertAbilityValidationAvailable($connection, $activity, $ability, $rules);
     $infusion = $continuation['plan']['healingInfusion'] ?? null;
     if ($continuation === null) {
+        $infusionSource = $character !== [] ? $character : $rules;
         $definition = !$returning && ($ability['effect'] ?? '') === 'healing'
-            ? applicationCombatInfusion(applicationSpellInfusion($ability), $character !== [] ? $character : $rules) : null;
-        try { $infusedMana = applicationInfusionAmount($definition, $arguments['infusionMana'] ?? 0); }
+            ? applicationCombatInfusion(applicationSpellInfusion($ability), $infusionSource) : null;
+        try { $infusedMana = applicationInfusionAmount($definition, $arguments['infusionMana'] ?? 0, $infusionSource['resources']['maxMana'] ?? $infusionSource['maxMana'] ?? 0); }
         catch (RuntimeException $error) { rejectOnlineCommand($connection, 400, $error->getMessage(), 'infusion_rejected'); }
         if ($infusedMana) $infusion = ['mana'=>$infusedMana, 'bonus'=>$infusedMana * $definition['ratio'], 'refundOnMiss'=>$definition['refundOnMiss']];
     }
-    $costedAbility = $infusion !== null ? [...$ability, 'manaCost' => ($ability['manaCost'] ?? 0) + $infusion['mana']] : $ability;
-    $plan = $continuation['plan'] ?? ($returning ? null : onlinePrepareAbilityCasting($connection, $costedAbility, $rules, $sceneId, applicationDomainPayload($records, 'initiative:' . $sceneId), $activity));
+    $plan = $continuation['plan'] ?? ($returning ? null : onlinePrepareAbilityCasting($connection, $ability, $rules, $sceneId, applicationDomainPayload($records, 'initiative:' . $sceneId), $activity,
+        personalInfusionMana: $infusion['mana'] ?? 0));
     if ($plan !== null && $sourceSight) $plan['sourceSight'] = true;
     if ($infusion !== null) $plan['healingInfusion'] = $infusion;
     if($continuation===null&&$plan!==null&&empty(applicationSpellVisualBindings()[$ability['id']??'']['onResolvedDamage'])){
@@ -171,11 +172,15 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
         return onlineDeferAbilityCasting($connection, $records, $pending, 'ability.use', $identity, $arguments, $isGm, $ability, $rules, $plan, $cast, $signature, $target);
     }
     if ($infusion !== null && $infusion['refundOnMiss'] && !$cast['success']) {
+        $splitInfusion = isset($plan['personalInfusionMana']);
+        $refundPlan = $plan;
+        if ($splitInfusion) unset($refundPlan['manaProviderDeviceId']);
         if ($continuation !== null) onlineRefundAbilityValidation($connection, $records, $pending, [
             'sceneId'=>$sceneId, 'sourceTokenId'=>$source['id'], 'characterId'=>$plan['characterId'],
-            'cast'=>['manaSpent'=>$infusion['mana']], '_private'=>['plan'=>$plan],
+            'cast'=>['manaSpent'=>$infusion['mana']], '_private'=>['plan'=>$refundPlan],
         ], $identity);
-        $plan['manaCost'] -= $infusion['mana'];
+        if ($splitInfusion) $plan['personalInfusionMana'] = 0;
+        else $plan['manaCost'] -= $infusion['mana'];
     }
     // Pay at the attempted cast before effects: a self-heal must be capped
     // against HP after payment, and a transformation must debit its base form.

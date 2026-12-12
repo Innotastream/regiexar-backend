@@ -133,18 +133,40 @@ function queueLegacySceneIdentityRepair(PDO $connection, array &$pending, string
 
 function repairLegacySceneIdentities(PDO $connection, array $identity): int
 {
-    if (legacySceneTokenOccurrences($connection) === []) return 0;
+    $groups = legacySceneTokenOccurrences($connection);
+    if ($groups === []) return 0;
+    // Linked copies and active scenes can leave duplicate IDs without anything to repair.
+    // Avoid taking the global write lock when the read snapshot rules them all out.
+    $repairable = applicationConsistentDomainRead($connection,
+        static fn(): bool => legacySceneIdentityRepairs($connection, $groups) !== []);
+    if (!$repairable) return 0;
     $connection->beginTransaction();
     try {
         $clock = domainClockRecord($connection, true);
         $groups = legacySceneTokenOccurrences($connection);
         $pending = [];
         $repairs = $groups === [] ? [] : legacySceneIdentityRepairs($connection, $groups);
+        $activityRecord = $repairs === [] ? null : (applicationDomainRecords($connection, ['activity'])['activity'] ?? null);
+        $activity = $activityRecord['payload'] ?? [];
         foreach ($repairs as $sceneId => $ids) {
             $sceneChanges = [];
             try {
                 queueLegacySceneIdentityRepair($connection, $sceneChanges, (string) $sceneId, $ids);
                 if ($identity !== []) assertApplicationAbilitySoundAssets($connection, $sceneChanges, 'rejectLegacySceneIdentityRepair');
+                $sceneActivity = $activity;
+                foreach ($activity['actionTimers'] ?? [] as $index => $timer) {
+                    if (($timer['sceneId'] ?? '') !== $sceneId || ($timer['characterId'] ?? '') !== ''
+                        || ($timer['abilityId'] ?? '') === '') continue;
+                    $oldId = (string) ($timer['tokenId'] ?? '');
+                    if (isset($ids[$oldId]) && ($sceneChanges['token:' . $sceneId . ':' . $oldId]['operation'] ?? '') === 'delete') {
+                        $sceneActivity['actionTimers'][$index]['tokenId'] = $ids[$oldId];
+                    }
+                }
+                if ($sceneActivity !== $activity) {
+                    $change = prepareApplicationDomainUpsert('activity', $sceneActivity, $activityRecord, reject: 'rejectLegacySceneIdentityRepair');
+                    if ($change !== null) $pending['activity'] = $change;
+                    $activity = $sceneActivity;
+                }
                 $pending += $sceneChanges;
             } catch (UnexpectedValueException $error) {
                 // A malformed historical document can be left intact without blocking the session.

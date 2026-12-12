@@ -49,6 +49,7 @@ function onlineDeviceReadChanges(array &$state,array &$owner,array $records,arra
     $new=domainsToApplicationState(onlineDeviceOverlayRecords($records,$pending),0);
     foreach($state['devices']['timedConditions'] as &$condition){$i=dsIndex($new['devices']['timedConditions'],$condition['id']);if($i>=0&&!empty($new['devices']['timedConditions'][$i]['escapeWindowClosed']))$condition['escapeWindowClosed']=true;}unset($condition);
     foreach(['actionTimers','resourceReceipts','rolls','abilityCueEvents','luckStatistics'] as $key) if(isset($new[$key]))$state[$key]=$new[$key];
+    if (isset($new['devices']['pendingStationMana'])) $state['devices']['pendingStationMana'] = $new['devices']['pendingStationMana'];
     foreach($state['devices']['devices'] as &$device) {
         $index=dsIndex($new['devices']['devices'],$device['id']);
         if($index>=0&&isset($new['devices']['devices'][$index]['mana'])){$device['mana']=$new['devices']['devices'][$index]['mana'];$device['revision']=max($device['revision'],$new['devices']['devices'][$index]['revision']);}
@@ -60,9 +61,9 @@ function onlineDeviceReadChanges(array &$state,array &$owner,array $records,arra
 }
 function onlineDeviceContext(PDO $db,array &$records,array &$pending,array $identity): array {
     return ['now'=>gmdate('c'),'nowMs'=>(int)floor(microtime(true)*1000),'id'=>static fn($prefix)=>$prefix.'-'.randomToken(16),'direct'=>'onlineDeviceDirect',
-        'cast'=>static function(array &$state,array &$store,array &$owner,array $token,array $ability,array $args)use($db,&$records,&$pending,$identity):array {
+        'cast'=>static function(array &$state,array &$store,array &$owner,array $token,array $ability,array $args,bool $allowStation=true)use($db,&$records,&$pending,$identity):array {
             onlineDeviceFlush($state,$records,$pending);$sheet=($owner['unitKind']??'')==='token'?null:$owner;$source=$sheet?synchronizeOnlineCharacterToken($token,$sheet):$token;$sceneId=$state['activeSceneId'];
-            $plan=onlinePrepareAbilityCasting($db,$ability,$source,$sceneId,$state['initiative'],$pending['activity']['payload']??applicationDomainPayload($records,'activity'),null,$state);
+            $plan=onlinePrepareAbilityCasting($db,$ability,$source,$sceneId,$state['initiative'],$pending['activity']['payload']??applicationDomainPayload($records,'activity'),null,$state,allowStation:$allowStation);
             $cast=onlineAbilityCastingRoll($plan,$source,$identity,$args,$token['layerId']??'ground',$sheet,true);
             $remarkable=($cast['outcome']['requiresGmValidation']??false)===true;
             $cast=onlineCommitAbilityCasting($db,$records,$pending,$plan,$cast,$source,$identity,true,true,!$remarkable);
@@ -231,7 +232,7 @@ function onlineDeviceTargets(array $device,array $map,bool $beam): array {
     if($beam){usort($targets,static fn($a,$b)=>($a['forward']<=>$b['forward'])?:strcmp($a['tokenId'],$b['tokenId']));foreach($targets as $i=>&$entry){unset($entry['forward']);$entry['damagePercent']=max(0,100-$i*$definition['falloffPercent']);}unset($entry);}
     return $targets;
 }
-function onlineDeviceAutomaticAttack(PDO $db,array &$records,array &$pending,array $identity,array $device,string $targetId,int $damage,bool $opposed=false,?string $requestId=null): array {
+function onlineDeviceAutomaticAttack(PDO $db,array &$records,array &$pending,array $identity,array $device,string $targetId,int $damage,bool $opposed=false,?string $requestId=null,array $damagePresentation=[]): array {
     $sceneId=$device['sceneId'];$key=onlineTokenDomainKey($sceneId,$targetId);$target=$pending[$key]['payload']??applicationDomainPayload($records,$key);
     if(($target['maxHp']??0)<=0||onlineTokenIsDead($target,true))return [];
     $visibilityRecords=onlineDeviceOverlayRecords($records,$pending);$visibilityTable=applicationDomainPayload($visibilityRecords,'table');$publicTarget=onlineGmTokenVisibleToPlayers($db,$visibilityRecords,$visibilityTable,$target,$sceneId);
@@ -241,6 +242,7 @@ function onlineDeviceAutomaticAttack(PDO $db,array &$records,array &$pending,arr
         'areaRadiusCells'=>$device['definition']['radiusCells']??1,'opposed'=>$opposed&&(float)($target['hp']??0)>0,'defenderAccountId'=>onlineTokenControllerIdFromRecords($db,$records,$target),
         'damageFormula'=>(string)$damage,'damageType'=>$device['definition']['damageType'],...applicationOptionalDamageElement($device['definition']),'damagePercent'=>100,'damageRollMode'=>'normal','onHitConditions'=>[],
         'hit'=>['raw'=>null,'total'=>null,'formula'=>'','statId'=>'','statLabel'=>'Sans jet','breakdown'=>'Lancement sans jet','outcome'=>['automatic'=>true,'success'=>true,'code'=>'success','label'=>'SANS JET']],
+        ...($damagePresentation!==[]?['deviceDamagePresentation'=>$damagePresentation]:[]),
         'createdAt'=>(int)floor(microtime(true)*1000)];
     if($attack['opposed']){$attack['damage']=[];$attack['finalDamage']=0;$attack['status']='awaiting-opposition';}
     else {
@@ -249,8 +251,13 @@ function onlineDeviceAutomaticAttack(PDO $db,array &$records,array &$pending,arr
     if($attack['finalDamage']<=0)$attack['status']='blocked';
     elseif($initiative['active']??false){$health=applyOnlineAttackDamage($db,$records,$pending,$key,$target,$attack['finalDamage'],true,[...$attack['damage'],'damageType'=>$attack['damageType']]);$attack=onlineRecordAttackGuard($attack,$health);$attack['status']='applied';}
     else $attack['status']='pending';
+    if ($damagePresentation !== []) {
+        $attack['damageRoll'] = onlineRollEntry(['display_name'=>$device['name']],$rolled['rolled'],$device['name'].' · Explosion',$device['name']);
+        $attack = onlineFinalizeAttackDamageRoll($attack);
+    }
     }
     $activity=$pending['activity']['payload']??applicationDomainPayload($records,'activity');
+    if (isset($attack['damageRoll'])) $activity = onlineMergeAttackActivityRolls($activity,$attack);
     $activity['attackReceipts']=onlineRetainedAttackReceipts($activity,$attack['createdAt']);
     if(count($activity['attackReceipts']??[])>=XAR_ATTACK_RECEIPT_MAXIMUM)dsError('Le journal de sécurité des attaques est plein.',429);
     if(in_array($attack['status'],['pending','awaiting-opposition'],true)){if(count($activity['pendingAttacks']??[])>=100)dsError('La file des attaques en attente est pleine.',429);$activity['pendingAttacks'][]=$attack;}
@@ -340,8 +347,9 @@ function onlineDeviceEffects(PDO $db,array &$records,array &$pending,array $iden
             $deferred=onlineQueueDeviceDefenseGate($db,$records,$pending,$identity,$device,$effect['type'],$state['map'],onlineDeviceTargets($device,$state['map'],$beam),$requestId??'device-effect-'.($device['revision']??0));
             if($deferred!==null){if($deferred)$attacks[]=$deferred;elseif($beam)onlineTrassBeamPresentation($db,$records,$pending,$device,$requestId??'device-effect-'.($device['revision']??0));else onlineExplosionPresentation($db,$records,$pending,$device,$requestId??'device-effect-'.($device['revision']??0));continue;}
             $rolled=$beam?['total'=>$device['mana']]:onlineRollFormula($device['definition']['damageFormula']);
-            if(!$beam){$damageRoll=onlineRollEntry(['id'=>'mechanics-authority','display_name'=>$device['name'],'effective_mode'=>'gm','permanent_role'=>'gm'],$rolled,$device['name'].' · Explosion',$device['name']);$damageRoll['visibility']='gm';$damageRoll['revealed']=false;onlineAppendAbilityEffectRoll($records,$pending,$damageRoll);}
-            foreach(onlineDeviceTargets($device,$state['map'],$beam) as $target) if($target['damagePercent']>0)$attacks[]=onlineDeviceAutomaticAttack($db,$records,$pending,$identity,$device,$target['tokenId'],(int)round($rolled['total']*$target['damagePercent']/100));
+            $damagePresentation=[];
+            if(!$beam){$damageRoll=onlineExplosionDamageRoll($device,$rolled);$damagePresentation=onlineExplosionDamagePresentation($damageRoll);onlineAppendAbilityEffectRoll($records,$pending,$damageRoll);}
+            foreach(onlineDeviceTargets($device,$state['map'],$beam) as $target) if($target['damagePercent']>0)$attacks[]=onlineDeviceAutomaticAttack($db,$records,$pending,$identity,$device,$target['tokenId'],(int)round($rolled['total']*$target['damagePercent']/100),damagePresentation:$damagePresentation);
             if($beam)onlineTrassBeamPresentation($db,$records,$pending,$device,$requestId??'device-effect-'.($device['revision']??0));
             else onlineExplosionPresentation($db,$records,$pending,$device,$requestId??'device-effect-'.($device['revision']??0));
         } elseif($effect['type']==='beam.finish') {
@@ -427,24 +435,33 @@ function onlineDeviceTimedCondition(array &$state,array $effect): void {
             'hasStarted'=>false,'escapeWindowClosed'=>false]:[]),
         'remainingTurns'=>$remainingTurns,...(!$resisted&&!empty($rider['attackPenalty'])?['attackPenalty'=>$rider['attackPenalty'],'sourceTokenId'=>$effect['sourceTokenId']??'']:[]),...(!empty($rider['escape'])&&!$resisted?['escape'=>$rider['escape'],'initialTurns'=>$rider['turns']]:[]),'blocksMovement'=>$resisted?$rider['fallbackBlocksMovement']:$rider['blocksMovement'],'blocksActions'=>$resisted?($rider['fallbackBlocksActions']??false):($rider['blocksActions']??false),'clockCombatId'=>$state['initiative']['combatId']??'','lastTurnSerial'=>(int)($state['initiative']['turnSerial']??0),'introduced'=>$introduced];
 }
-function onlineDeviceInfusion(PDO $db,array &$records,array &$pending,array $identity,array $definition,array $args,array $source,int $fixedCost): ?array {
+function onlineDeviceInfusion(PDO $db,array &$records,array &$pending,array $identity,array $definition,array $args,array $source,?array $castingPlan): ?array {
     $base = dsInfusion($definition['infusion']??null);
     if (($args['infusionMana'] ?? 0) === 0 && ($base['minimumMana'] ?? 0) === 0) return null;
     $state = onlineDeviceState($db, $records, $pending);
-    $infusion = applicationCombatInfusion($base, $source, $state);
-    $value = applicationInfusionAmount($infusion, $args['infusionMana'] ?? 0);
+    $infusionSource = applicationPassiveSource($source, $state);
+    $infusion = applicationCombatInfusion($base, $infusionSource);
+    $value = applicationInfusionAmount($infusion, $args['infusionMana'] ?? 0, $infusionSource['resources']['maxMana'] ?? $infusionSource['maxMana'] ?? 0);
     if ($value === 0) return null;
     $state=onlineDeviceSelectScene($state,$args['sceneId']??$state['activeSceneId'],$source['layerId']??'ground');$actor=['id'=>$identity['id'],'role'=>onlineIdentityIsGm($identity)?'gm':'player'];
-    $ownerId=applicationAbilityCastingOwner($source)['characterId'];$context=onlineDeviceContext($db,$records,$pending,$identity);
+    $ownerId=applicationAbilityCastingOwner($source)['characterId'];
     $oi=$ownerId!==''?dsOwner($state,$actor,$ownerId):dsIndex($state['map']['tokens'],$source['id']);if($oi<0)dsError('Le porteur de cette réserve de mana n’existe plus.');
-    $trial=$state;if($ownerId!=='')$trialOwner=&$trial['characters'][$oi];else $trialOwner=&$trial['map']['tokens'][$oi];dsPayMana($trial,$trial['devices'],$trialOwner,$source,$value+$fixedCost,$context);
-    if($ownerId!=='')$owner=&$state['characters'][$oi];else $owner=&$state['map']['tokens'][$oi];$payment=$value?dsPayMana($state,$state['devices'],$owner,$source,$value,$context):null;
+    if($ownerId!=='')$owner=&$state['characters'][$oi];else $owner=&$state['map']['tokens'][$oi];
+    $fixedPersonalCost=empty($castingPlan['manaProviderDeviceId'])?($castingPlan['manaCost']??0):0;
+    $resources=$owner['resources']??$owner;
+    if(min($resources['mana']??0,$resources['maxMana']??0)<$value+$fixedPersonalCost)dsError('Mana insuffisant pour cette action.');
+    $payment=dsPayPersonalMana($state,$owner,$value);
     onlineDeviceFlush($state,$records,$pending);return [...$infusion,'mana'=>$value,'damage'=>$value*$infusion['ratio'],'payment'=>$payment];
 }
 function onlineDeviceRefund(PDO $db,array &$records,array &$pending,array $payment): void {
     $state=onlineDeviceState($db,$records,$pending);
     if($payment['kind']==='battery'){$index=dsDevice($state['devices'],$payment['deviceId'],false);$state['devices']['devices'][$index]['mana']+=$payment['value'];$state['devices']['devices'][$index]['revision']++;}
-    elseif($payment['kind']==='token'){$i=dsIndex($state['map']['tokens'],$payment['tokenId']);if($i<0)dsError('Le porteur de cette réserve de mana n’existe plus.');$owner=&$state['map']['tokens'][$i];dsResource($state,$owner,'mana',$payment['value']);}
+    elseif($payment['kind']==='token'){
+        $state=onlineDeviceSelectScene($state,$payment['sceneId']??$state['activeSceneId']);
+        $i=dsIndex($state['map']['tokens'],$payment['tokenId']);
+        if($i<0||unitUsesCharacterSheet($state['map']['tokens'][$i]))dsError('Le porteur de cette réserve de mana n’existe plus.');
+        $owner=&$state['map']['tokens'][$i];dsResource($state,$owner,'mana',$payment['value']);
+    }
     else{$i=dsOwner($state,['role'=>'gm','id'=>'authority'],$payment['characterId']);$owner=&$state['characters'][$i];dsResource($state,$owner,'mana',$payment['value']);}
     onlineDeviceFlush($state,$records,$pending);
 }

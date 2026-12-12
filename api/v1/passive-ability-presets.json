@@ -1,4 +1,44 @@
 {
+  "character-NsfJkXJmCDX6lzMg": [
+    {
+      "version": 1,
+      "id": "leihr-infusion-efficiency",
+      "kind": "infusion-efficiency",
+      "name": "Efficacité des infusions",
+      "description": "Les infusions de Leihr produisent deux fois leur effet standard par point de mana investi.",
+      "polarity": "positive",
+      "ratio": 2
+    },
+    {
+      "version": 1,
+      "id": "leihr-strategic-disassembly",
+      "kind": "manual",
+      "name": "Démontage stratégique",
+      "description": "Leihr peut déplier et replier ses créations par une action rapide, selon l’arbitrage du MJ.",
+      "polarity": "positive"
+    },
+    {
+      "version": 1,
+      "id": "leihr-engineer",
+      "kind": "stat-roll-option",
+      "name": "Ingénieur",
+      "description": "Les jets d’Intelligence liés à l’ingénierie se font avec avantage.",
+      "polarity": "positive",
+      "statId": "character-stat-intelligence",
+      "resultBonus": 0,
+      "rollMode": "advantage",
+      "rollLabel": "Ingénierie · Intelligence",
+      "choiceLabel": "Ingénierie"
+    },
+    {
+      "version": 1,
+      "id": "leihr-manaception",
+      "kind": "manaception",
+      "name": "Manaception",
+      "description": "Sa résistance magique est d’au moins 10 %. Les dégâts absorbés par ce passif rechargent sa Station tellurique, même rangée.",
+      "polarity": "positive"
+    }
+  ],
   "character-X4kmpvnbF9rQgNGc": [
     {
       "version": 1,
@@ -80,6 +120,8 @@
       "name": "Manipulatrice de poison",
       "description": "Gagne 25 points de résistance au poison. Tous les poisons subis durent un tour de moins, avec une durée minimale d’un tour.",
       "polarity": "positive",
+      "percent": 25,
+      "durationReduction": 1,
       "existingCloneDefault": true
     },
     {
@@ -99,6 +141,48 @@
       "description": "Lorsqu’une de ses attaques ou compétences autorise une infusion, 1 mana infusé apporte 2 dégâts. Ce passif ne rend pas infusables les actions qui ne le permettent pas.",
       "polarity": "positive",
       "ratio": 2
+    }
+  ],
+  "character-hira-59789447": [
+    {
+      "version": 1,
+      "id": "hira-poison-resistance",
+      "kind": "poison-resilience",
+      "name": "Haute résistance au poison",
+      "description": "Augmente de 50 points la résistance au poison.",
+      "polarity": "positive",
+      "percent": 50,
+      "durationReduction": 0
+    },
+    {
+      "version": 1,
+      "id": "hira-acrobatics",
+      "kind": "stat-roll-option",
+      "name": "Contorsionniste de niveau",
+      "description": "Les jets d’Agilité liés aux acrobaties se font avec avantage.",
+      "polarity": "positive",
+      "statId": "character-stat-agility",
+      "resultBonus": 0,
+      "rollMode": "advantage",
+      "rollLabel": "Acrobaties · Agilité",
+      "choiceLabel": "Acrobaties"
+    },
+    {
+      "version": 1,
+      "id": "hira-fatal-attraction",
+      "kind": "social-duel-disadvantage",
+      "name": "Attirance fatale",
+      "description": "Les hommes subissent un désavantage à leur jet de Social lorsqu’ils sont en opposition avec Hira.",
+      "polarity": "positive"
+    },
+    {
+      "version": 1,
+      "id": "hira-blur-sensation",
+      "kind": "perception-target-penalty",
+      "name": "Sensation de flou",
+      "description": "Les ennemis ont un malus de 20 à leurs jets de Perception contre Hira.",
+      "polarity": "positive",
+      "thresholdPenalty": 20
     }
   ],
   "character-inho": [

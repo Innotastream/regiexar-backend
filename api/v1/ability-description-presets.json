@@ -1,4 +1,26 @@
 {
+  "ability-d371a8cf-b547-4de3-89e2-f912138be019": {
+    "from": [
+      "Une pose par repos court. La batterie est vide à la pose et ne se recharge jamais automatiquement. À portée directe de 2 cases, elle remplace la réserve de mana des lanceurs. Leihr peut y convertir 1 mana personnel en 2 mana de batterie hors combat ou pendant son tour.",
+      "Une pose par repos court. La batterie est vide à la pose et se recharge manuellement. À portée directe de 2 cases, sa réserve paie les coûts en mana de lancement des sorts des personnages joueurs. Leihr peut y convertir 1 mana personnel en 2 mana de batterie hors combat ou pendant son tour."
+    ],
+    "template": "Une pose par repos court. Dès sa première pose, la station contient le mana déjà absorbé par Manaception. Elle conserve sa réserve et peut recevoir ce mana même rangée. À portée directe de {device.radiusCells} cases, sa réserve paie les coûts en mana de lancement des sorts des personnages joueurs. Leihr peut y convertir 1 mana personnel en {device.chargeRatio} mana de batterie hors combat ou pendant son tour.",
+    "defaults": {
+      "device.radiusCells": 2,
+      "device.chargeRatio": 2
+    }
+  },
+  "ability-4a33c46a-af3f-4c90-b504-23f1a493c597": {
+    "from": [
+      "Une installation par repos court. Toute personne disposant de mana peut tirer avec son Intelligence ou sa Dextérité. Au moins 5 mana sont investis et restent dépensés même si le tir échoue. Dégâts : 1d35 et l’infusion en dégâts purs. Chaque usage retire un carreau de l’inventaire de Leihr, quelle que soit sa position. Le dispositif peut être récupéré puis reposé sans nouveau coût d’installation. Le tireur ne peut pas se prendre lui-même pour cible.",
+      "Une installation par repos court. Le lanceur reste lié à son créateur, qui peut tirer avec son Intelligence ou sa Dextérité. Au moins 5 mana sont investis et restent dépensés même si le tir échoue. Dégâts : 1d35 et l’infusion en dégâts purs. Chaque usage retire un carreau de l’inventaire du créateur, quelle que soit sa position. Le MJ peut lui rendre son appareil même depuis une autre scène."
+    ],
+    "template": "Une installation par repos court. Le tir utilise l’Intelligence ou la Dextérité du tireur. Il investit au moins {device.infusion.minimumMana} mana personnels, dans la limite de 20 % de son mana maximal. Le mana reste dépensé si le tir échoue. Dégâts : {device.damageFormula} et l’infusion en dégâts purs. Chaque usage retire un carreau de l’inventaire du créateur, quelle que soit sa position. Le dispositif se récupère et se repose sans nouveau coût d’installation.",
+    "defaults": {
+      "device.infusion.minimumMana": 5,
+      "device.damageFormula": "1d35"
+    }
+  },
   "ability-1e0ff514-d775-46cb-89c9-81c3cdded8d5": {
     "from": [
       "Aoe, dure 5 tours, degats x2 pour les ennemis surnaturelles (fantomes, vampires, demons, etc) �Vise un point au sol et affecte toutes les unit�s de la zone, y compris les alli�s.",

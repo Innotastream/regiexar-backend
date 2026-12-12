@@ -70,6 +70,7 @@ jobs:
           php tests/ability-casting-contract.php
           php tests/ability-rest-scene.php
           php tests/ability-stat-check-contract.php
+          php tests/hira-stat-duel.php
           php tests/spell-visuals.php
           php tests/melee-visuals.php
           php tests/ethereal-fangs.php
@@ -89,11 +90,14 @@ jobs:
           php tests/stigma-cinematic.php
           php tests/metabolic-overdrive.php
           php tests/inho-passives.php
+          php tests/leihr-passives.php
+          php tests/hira-passives.php
           php tests/mania-passives.php
           php tests/stackable-effects.php
           php tests/body-charge.php
           php tests/body-charge-undo.php
           php tests/combat-undo.php
+          php tests/attack-mana-damage.php
           php tests/combat-undo-cooldowns.php
           php tests/combat-undo-optional.php
           php tests/ability-movement-lock.php
@@ -108,6 +112,7 @@ jobs:
           php tests/device-roll-stock.php
           php tests/device-recovery-contract.php
           php tests/device-mana.php
+          php tests/manaception.php
           php tests/tactical-special-effects.php
           php tests/door-source-authority.php
           php tests/door-jamb-shadows.php

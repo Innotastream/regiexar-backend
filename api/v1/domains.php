@@ -2220,7 +2220,7 @@ function preserveApplicationPendingAbilityValidation(array $payload, array $prev
         if (is_array($receipt['attack'] ?? null)) $attacks[$receipt['attack']['id'] ?? ''] = $receipt['attack'];
     }
     foreach ($previous['pendingAttacks'] ?? [] as $attack) if (is_array($attack)) $attacks[$attack['id'] ?? ''] = $attack;
-    $protected = static fn($attack):bool=>is_array($attack)&&(!empty($attack['targetRangeCells'])||!empty($attack['areaGate'])||!empty($attack['areaGateParentId'])||!empty($attack['deferredAbilityCast'])||!empty($attack['deviceOrigin'])||!empty($attack['projectileGate'])||!empty($attack['conditionRider'])||!empty($attack['infusion'])||!empty($attack['echoDefinitions'])||!empty($attack['echoParentId']));
+    $protected = static fn($attack):bool=>is_array($attack)&&(!empty($attack['targetRangeCells'])||!empty($attack['areaGate'])||!empty($attack['areaGateParentId'])||!empty($attack['deferredAbilityCast'])||!empty($attack['deviceOrigin'])||!empty($attack['projectileGate'])||!empty($attack['conditionRider'])||!empty($attack['infusion'])||!empty($attack['manaDamageRatio'])||!empty($attack['sharedDamageBatchId'])||!empty($attack['deviceDamagePresentation'])||!empty($attack['echoDefinitions'])||!empty($attack['echoParentId']));
     $preserve = static function (mixed $attack) use ($attacks,$protected): mixed {
         if (!is_array($attack)) return $attack;
         if (isset($attack['id']) && !is_string($attack['id'])) sendError(400, 'Identifiant d’attaque invalide.', 'invalid_activity_domain');
@@ -2228,7 +2228,7 @@ function preserveApplicationPendingAbilityValidation(array $payload, array $prev
         if ($protected($old) || applicationAttackIsFinalized($old)) return $old;
         if (array_key_exists('deferredAbilityCast', $old)) $attack['deferredAbilityCast'] = $old['deferredAbilityCast'];
         else unset($attack['deferredAbilityCast']);
-        foreach(['areaGate','areaGateParentId','targetRangeCells','strikeTargetPosition','strikeSourcePosition','weaponAttackParentId','deviceOrigin','projectileGate','conditionRider','riderApplied','infusion','echoDefinitions','echoAttackContext','echoAttacks','echoProcessed','echoParentId','oppositionMode'] as $field)unset($attack[$field]);
+        foreach(['areaGate','areaGateParentId','targetRangeCells','strikeTargetPosition','strikeSourcePosition','weaponAttackParentId','deviceOrigin','projectileGate','conditionRider','riderApplied','infusion','manaDamageRatio','appliedManaDamage','sharedDamageBatchId','sharedDamageAnchorId','deviceDamagePresentation','echoDefinitions','echoAttackContext','echoAttacks','echoProcessed','echoParentId','oppositionMode'] as $field)unset($attack[$field]);
         if (!empty($old['echoAttackContext'])) $attack['echoAttackContext'] = $old['echoAttackContext'];
         return $attack;
     };
@@ -2240,11 +2240,12 @@ function preserveApplicationPendingAbilityValidation(array $payload, array $prev
     foreach ($payload['attackReceipts'] ?? [] as $receipt) {
         if (is_array($receipt)) {
             if (isset($receipt['requestId']) && !is_string($receipt['requestId'])) sendError(400, 'Identifiant de reçu invalide.', 'invalid_activity_domain');
+            unset($receipt['sharedDamageBatches']);
             $receipts[$receipt['requestId'] ?? ''] = $receipt;
         }
     }
     foreach ($previous['attackReceipts'] ?? [] as $receipt) {
-        if ($protected($receipt['attack'] ?? null) || applicationAttackIsFinalized($receipt['attack'] ?? null)) {
+        if ($protected($receipt['attack'] ?? null) || !empty($receipt['sharedDamageBatches']) || applicationAttackIsFinalized($receipt['attack'] ?? null)) {
             $receipts[$receipt['requestId'] ?? ''] = $receipt;
         }
     }
@@ -2698,6 +2699,7 @@ function prepareApplicationDomainUpsert(
     }
     if($key==='devices'&&$protectAgainstStaleEntityWrite&&is_array($payload)){
         if(array_key_exists('contactZones',$current['payload']??[]))$payload['contactZones']=$current['payload']['contactZones'];else unset($payload['contactZones']);
+        if(array_key_exists('pendingStationMana',$current['payload']??[]))$payload['pendingStationMana']=$current['payload']['pendingStationMana'];else unset($payload['pendingStationMana']);
     }
     if($protectAgainstStaleEntityWrite&&str_starts_with($key,'token:')&&is_array($payload)&&empty($current['payload']['fixedStructure']))unset($payload['fixedStructure']);
     if(str_starts_with($key,'token:')&&is_array($payload)){
@@ -3676,7 +3678,7 @@ function applyApplicationDamageOverTimeOnTurn(PDO $connection, array &$records, 
             $summary = onlineTypedDamageSummary(max(0, (int) $rolled['total']),
                 $resistanceTarget,
                 (string) ($dot['damageType'] ?? 'physical'), applicationPeriodicDamageElement($dot));
-            $applied = 0; $healed = 0; $absorbed = 0;
+            $applied = 0; $healed = 0; $absorbed = 0; $health = [];
             if ($summary['finalDamage'] > 0) {
                 $health = applyOnlineAttackDamage($connection, $records, $pending, $key, $target, $summary['finalDamage'], false, [...$summary,'damageType'=>$dot['damageType'] ?? 'physical','family'=>applicationEffectFamily($dot),'sourceItemKind'=>$dot['sourceItemKind']??''], false);
                 $applied = (int) ($health['appliedDamage'] ?? 0);
@@ -3685,7 +3687,8 @@ function applyApplicationDamageOverTimeOnTurn(PDO $connection, array &$records, 
                 $updatedTarget = $pending[$key]['payload'] ?? $target;
                 if ($applied > 0) onlineGainBleedingCharges($connection, $records, $pending, $sceneId, $updatedTarget, $applied);
             }
-            $roll = onlineRollEntry($identity, $rolled, 'DOT · ' . (string) ($dot['label'] ?? 'Effet'), (string) ($target['name'] ?? 'Cible'));
+            $roll = onlineDamageRollPresentation(onlineRollEntry($identity, $rolled, 'DOT · ' . (string) ($dot['label'] ?? 'Effet'), (string) ($target['name'] ?? 'Cible')));
+            if (isset($health['manaceptionCredit'])) $roll['manaceptionCredit'] = $health['manaceptionCredit'];
             $roll['damageMitigation'] = $absorbed > 0 ? [...$summary, 'finalDamage'=>$applied, 'appliedHealing'=>$healed] : $summary;
             if (($target['hidden'] ?? false) === true) { $roll['visibility'] = 'gm'; $roll['revealed'] = false; }
             $roll['mapEvent'] = ['kind' => $absorbed > 0 ? 'roll' : 'damage', 'applied' => $applied > 0, 'value' => $absorbed > 0 ? $healed : $applied,

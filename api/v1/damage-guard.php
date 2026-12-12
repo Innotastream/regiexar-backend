@@ -17,7 +17,8 @@ function applicationGuardDamageParts(int $damage, ?array $basis): array
             'baseDamageBeforeMixture'=>(int)($part['baseDamageBeforeMixture'] ?? $part['finalDamage'] ?? 0),
             'mixtureVulnerable'=>true,
         ] : []),
-        ...applicationOptionalDamageElement($part), ...(isset($part['elementalResistancePercent']) ? ['elementalResistancePercent'=>(int)$part['elementalResistancePercent']] : [])], $parts);
+        ...applicationOptionalDamageElement($part), ...(isset($part['elementalResistancePercent']) ? ['elementalResistancePercent'=>(int)$part['elementalResistancePercent']] : []),
+        ...(isset($part['armorWithoutManaception']) ? ['armorWithoutManaception'=>(int)$part['armorWithoutManaception']] : [])], $parts);
 }
 function applicationApplyMixtureVulnerability(int $damage, array $part): int
 {
@@ -32,7 +33,7 @@ function applicationReflectedDamageBasis(array $summary, string $type, int $dama
     $final = 0;
     foreach ($parts as &$part) {
         if ($part['finalDamage'] > 0 && $remaining > 0) { $part['rawDamage']++; $remaining--; }
-        unset($part['baseDamageBeforeMixture'], $part['mixturePetrified'], $part['mixtureVulnerable']);
+        unset($part['baseDamageBeforeMixture'], $part['mixturePetrified'], $part['mixtureVulnerable'], $part['armorWithoutManaception']);
         $part = [...$part, ...onlineTypedDamageSummary($part['rawDamage'], $target, $part['type'], $part['damageElement'] ?? null, true)];
         $final += $part['finalDamage'];
     }

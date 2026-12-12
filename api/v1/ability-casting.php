@@ -239,22 +239,29 @@ function applicationAbilityFailedCooldownRounds(array $plan, array $cast): int {
         && trim((string) ($plan['statId'] ?? '')) !== '' ? 1 : 0;
 }
 
-function onlinePrepareAbilityCasting(PDO $connection, array $ability, array $source, string $sceneId, array $initiative, array $activity, ?string $legacyStatId = null, array $mechanicsState = [], float $manaMultiplier = 1): array {
+function onlinePrepareAbilityCasting(PDO $connection, array $ability, array $source, string $sceneId, array $initiative, array $activity, ?string $legacyStatId = null, array $mechanicsState = [], float $manaMultiplier = 1, bool $allowStation = true, int $personalInfusionMana = 0): array {
     if(applicationIsNonCombatant($source))rejectOnlineCommand($connection,403,'Cet élément fixe ne peut pas agir.','fixed_structure_cannot_act');
     if ($mechanicsState === []) {
         $deviceRecords = applicationDomainRecords($connection, ['devices', 'map:'.$sceneId]);
         $mechanicsState = ['devices'=>dsStore(applicationDomainPayload($deviceRecords, 'devices', dsEmpty())), 'map'=>applicationDomainPayload($deviceRecords, 'map:'.$sceneId)];
     }
     try{if(!empty($ability['persistentArea']))applicationSpellFieldCapacity($mechanicsState['devices']);dsAssertActions($mechanicsState,$source,$sceneId);}catch(RuntimeException $error){rejectOnlineCommand($connection,$error->getCode()?:409,$error->getMessage(),'timed_action_block');}
-    $stationIndex = dsProvider($mechanicsState['devices'], $source, $mechanicsState['map'], $sceneId, 'onlineDeviceDirect');
+    $statRecords=[];
+    $personalMana = max(0, min((float) ($source['maxMana'] ?? 0), (float) ($source['mana'] ?? 0)));
+    $stationIndex = $allowStation && ($ability['manaCost'] ?? 0) > 0 && isset($source['x'], $source['y'])
+        ? dsProvider($mechanicsState['devices'], $source, $mechanicsState['map'], $sceneId, 'onlineDeviceDirect') : null;
+    if ($stationIndex !== null && onlineTokenControllerIdFromRecords($connection, $statRecords, $source) === '') $stationIndex = null;
     if ($stationIndex !== null) {
         $station = $mechanicsState['devices']['devices'][$stationIndex];
         $source['mana'] = $station['mana']; $source['maxMana'] = max($source['maxMana'] ?? 0, $station['mana']);
     }
     try {
-        $statRecords=[];
         $statSource=[...$source,'_reservedFatigue'=>applicationReservedOverdriveFatigue($source,$activity,$sceneId),'stats'=>onlineEnhancedStatRows($connection,$statRecords,[],$source,$sceneId,$activity)];
         $plan = applicationAbilityCastingPlan($ability, $statSource, $sceneId, $initiative, $activity['actionTimers'] ?? [], $legacyStatId, $manaMultiplier);
+        if ($personalInfusionMana > 0) {
+            if ($personalMana < $personalInfusionMana + ($stationIndex === null ? $plan['manaCost'] : 0)) throw new RuntimeException('ability_mana_insufficient');
+            $plan['personalInfusionMana'] = $personalInfusionMana;
+        }
         $plan['overdriveAdvantage']=applicationOverdriveRollMode($source,$activity,$sceneId,(string)$plan['statId'])==='advantage';
         if($requirement=applicationAbilityItemRequirement($ability['itemRequirement']??null))$plan['itemRequirement']=$requirement;
         $plan['criticalFailureAsFailure']=applicationRollCriticalFailureProtected($source,onlineAttackEnhancementState($connection,$statRecords,[],$sceneId,$activity),$sceneId);
@@ -506,15 +513,18 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
         ($plan['characterId'] ?? '') !== '' ? $plan['characterId'] : ($source['characterId'] ?? ''),
         $cast
     );
-    $cost = onlineResourceNumber($plan['manaCost']);
-    if ($cost > 0 && !empty($plan['manaProviderDeviceId'])) {
+    $initialManaCost = onlineResourceNumber($plan['manaCost']);
+    $stationCost = empty($plan['manaProviderDeviceId']) ? 0 : $initialManaCost;
+    if ($stationCost > 0) {
         $records = array_replace($records, applicationDomainRecords($connection, ['devices']));
         $store = dsStore($pending['devices']['payload'] ?? applicationDomainPayload($records, 'devices', dsEmpty()));
         $index = dsDevice($store, $plan['manaProviderDeviceId']);
-        if ($store['devices'][$index]['mana'] < $cost) rejectOnlineCommand($connection, 409, 'La batterie à portée ne contient pas assez de mana.', 'battery_mana_insufficient');
-        $store['devices'][$index]['mana'] -= $cost; $store['devices'][$index]['revision']++;
+        if ($store['devices'][$index]['mana'] < $stationCost) rejectOnlineCommand($connection, 409, 'La batterie à portée ne contient pas assez de mana.', 'battery_mana_insufficient');
+        $store['devices'][$index]['mana'] -= $stationCost; $store['devices'][$index]['revision']++;
         queueOnlineDomainUpsert($pending, $records, 'devices', $store);
-    } elseif ($cost > 0) {
+    }
+    $cost = $initialManaCost - $stationCost + ($plan['personalInfusionMana'] ?? 0);
+    if ($cost > 0) {
         $characterKey = $plan['characterId'] !== '' ? 'character:' . $plan['characterId'] : '';
         $sourceKey = !empty($source['id']) ? onlineTokenDomainKey($plan['sceneId'], $source['id']) : '';
         $pulse = ['id' => 'resource-' . randomToken(12), 'resource' => 'mana', 'delta' => -$cost, 'at' => $now];
@@ -591,7 +601,7 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
         }
         $plan['fatigueGained'] = $cast['fatigueGained'];
     }
-    $cost = onlineResourceNumber($plan['manaCost']);
+    $cost = onlineResourceNumber($plan['manaCost'] + ($plan['personalInfusionMana'] ?? 0));
     $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
     if ($recordRoll && is_array($cast['roll'] ?? null)) $activity['rolls'] = array_slice([$cast['roll'], ...($activity['rolls'] ?? [])], 0, 100);
     if (!$applyRecharge) {
@@ -753,7 +763,7 @@ function onlineSimpleAbilityRoll(PDO $connection, array &$records, array &$pendi
     if (($ability['effect'] ?? 'damage') !== 'damage') rejectOnlineCommand($connection, 400, 'Utilisez cette capacité comme soin ou métamorphose depuis un pion placé.', 'ability_effect_required');
     if ($continuation === null && (applicationSimpleAbilityPresets()[$ability['id']]['fixedGroundTargeting'] ?? false) === true)
         rejectOnlineCommand($connection, 400, 'Visez un point de la carte pour cette zone.', 'mechanics_attack_required');
-    if($continuation===null && (!empty($ability['castGate'])||!empty($ability['damageVariants'])||!empty($ability['attackEnhancement'])||!empty($ability['infusion']['enabled'])||!empty($ability['useWeaponDamage'])||!empty($ability['conditionRider'])||!empty($ability['projectile'])||!empty($ability['castingChoices'])))rejectOnlineCommand($connection,400,'Cette compétence se lance comme une attaque avec cible, arme et réglages de mana.','mechanics_attack_required');
+    if($continuation===null && (!empty($ability['castGate'])||!empty($ability['damageVariants'])||!empty($ability['attackEnhancement'])||!empty($ability['infusion']['enabled'])||!empty($ability['useWeaponDamage'])||!empty($ability['conditionRider'])||!empty($ability['projectile'])||!empty($ability['castingChoices'])||!empty($ability['manaDamageRatio'])))rejectOnlineCommand($connection,400,'Cette compétence se lance comme une attaque avec cible, arme et réglages de mana.','mechanics_attack_required');
     $extended = ($ability['activationHpMaxPercent'] ?? 0)>0 || ($ability['hpCost'] ?? 0) > 0 || ($ability['fatigueCost'] ?? 0) > 0 || ($ability['difficultyIncrement'] ?? 0) > 0 || in_array($ability['restRecharge'] ?? '', ['short', 'long'], true) || array_key_exists('castingStatId', $ability) || ($ability['manaCost'] ?? 0) > 0 || ($ability['cooldownRounds'] ?? 0) > 0;
     $hasCastingCheck = trim((string) ($ability['castingStatId'] ?? '')) !== '';
     $signature = applicationAbilityRequestSignature('token.roll', $sceneId, $arguments, $hasCastingCheck);
@@ -782,6 +792,7 @@ function onlineSimpleAbilityRoll(PDO $connection, array &$records, array &$pendi
         if (!validOnlineRollFormula($formula) || strlen($formula) > 100) rejectOnlineCommand($connection, 400, 'Formule de compétence invalide.', 'invalid_roll');
         $rolled = onlineRollFormulaWithMode($formula, 'normal');
         $effectRoll = onlineAbilityRollVisibility(onlineRollEntry($identity, $rolled, $ability['name'], $source['name'] ?? 'Personnage'), $source, $identity, $sourceVisibleToPlayers, $sceneId);
+        $effectRoll = onlineDamageRollPresentation([...$effectRoll,'rollKind'=>'damage']);
         if (($isGm && $sceneId !== '' && $sceneId !== onlineActiveSceneId($table)) || ($continuation !== null && ($cast['roll']['visibility'] ?? '') === 'gm')) {
             $effectRoll['visibility'] = 'gm'; $effectRoll['revealed'] = false;
         }

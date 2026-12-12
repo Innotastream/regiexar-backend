@@ -1,6 +1,16 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/attack-receipt-retention.php';
+
+function onlineExplosionDamageRoll(array $device,array $rolled): array {
+    $roll = onlineRollEntry(['display_name'=>$device['name']],$rolled,$device['name'].' · Explosion',$device['name']);
+    return [...onlineDamageRollPresentation($roll,'damage-'.$roll['id']),'rollerRole'=>'gm','visibility'=>'gm','revealed'=>false];
+}
+
+function onlineExplosionDamagePresentation(array $roll): array {
+    return ['id'=>$roll['damageBatchId'],...array_intersect_key($roll,array_flip(['formula','total','breakdown']))];
+}
+
 function onlineDeviceDefenseOrigin(array $device):array{return array_intersect_key($device,array_flip(['id','abilityId','creatorCharacterId','controllerAccountId','sceneId','layerId','x','y','definition','mark']));}
 function onlineDeviceDefenseHealth(PDO $db,array &$records,array $pending,array $token):array{
  if(unitUsesCharacterSheet($token)){$key='character:'.$token['characterId'];$records=array_replace($records,applicationDomainRecords($db,[$key]));$token=synchronizeOnlineCharacterToken($token,$pending[$key]['payload']??applicationDomainPayload($records,$key));}
@@ -16,12 +26,13 @@ function onlineQueueDeviceDefenseGate(PDO $db,array &$records,array &$pending,ar
  $activity=onlinePruneExpiredAttackReceipts($records,$pending,$activity,$now);
  if(count($rows)>100||count($activity['pendingAttacks']??[])>=XAR_PENDING_ATTACK_MAXIMUM||count($activity['attackReceipts']??[])>=XAR_ATTACK_RECEIPT_MAXIMUM)throw new RuntimeException('La file des décisions de combat est pleine.',429);
  $rolled=$effectType==='beam'?['total'=>$device['mana']]:onlineRollFormula($device['definition']['damageFormula']);
- if($effectType==='explosion'){$damageRoll=onlineRollEntry(['id'=>'mechanics-authority','display_name'=>$device['name'],'effective_mode'=>'gm','permanent_role'=>'gm'],$rolled,$device['name'].' · Explosion',$device['name']);$damageRoll['visibility']='gm';$damageRoll['revealed']=false;onlineAppendAbilityEffectRoll($records,$pending,$damageRoll);}
+ $damagePresentation=[];
+ if($effectType==='explosion'){$damageRoll=onlineExplosionDamageRoll($device,$rolled);$damagePresentation=onlineExplosionDamagePresentation($damageRoll);onlineAppendAbilityEffectRoll($records,$pending,$damageRoll);}
  if(!$rows&&!($effectType==='beam'&&function_exists('applicationIsTrassBeam')&&applicationIsTrassBeam($device)))return [];
  $ids=array_column(array_column($rows,'token'),'id');$eligible=[];$parties=[];$damageTargets=[];
  foreach($rows as$row){$token=$row['token'];if($row['health']['hp']>0&&($device['definition']['noDefensePossible']??false)!==true)$eligible[]=$token['id'];$parties[$token['id']]=onlineDefenseParty($db,onlineDeviceOverlayRecords($records,$pending),$token,$map);$damageTargets[]=['tokenId'=>$token['id'],'damagePercent'=>$row['damagePercent'],'amount'=>(int)round($rolled['total']*$row['damagePercent']/100)];}
  $attack=['id'=>'attack-'.randomToken(16),'requestId'=>$eventId,'sceneId'=>$device['sceneId'],'layerId'=>$device['layerId'],'sourceTokenId'=>$device['id'],'deviceOrigin'=>$device['id'],'sourceName'=>$device['name'],'targetTokenId'=>$device['id'],'targetName'=>'Cibles du dispositif','accountId'=>$identity['id'],'attackerRole'=>'gm','playerName'=>$device['name'],'visibility'=>'gm','attackId'=>$device['abilityId'],'attackName'=>$device['name'],'attackKind'=>'ability','status'=>'pending','validationKind'=>'area-gate','areaAnchorOnly'=>true,'damage'=>[],'finalDamage'=>0,'opposed'=>false,'createdAt'=>$now,
-  'areaGate'=>['version'=>1,'kind'=>'device-damage','deferred'=>true,'defenseStatId'=>'','targetTokenIds'=>$ids,'defenseEligibleTokenIds'=>$eligible,'sourcePoint'=>['x'=>$device['x'],'y'=>$device['y'],'size'=>$device['size']??1],'sourceParty'=>['unitId'=>unitIdForToken($device)],'targetParties'=>$parties,'targetNames'=>array_column(array_column($rows, 'token'), 'name', 'id'),'deviceDamage'=>['effectType'=>$effectType,'device'=>$device,'origin'=>onlineDeviceDefenseOrigin($device),'rolled'=>$rolled,'targets'=>$damageTargets]]];
+  'areaGate'=>['version'=>1,'kind'=>'device-damage','deferred'=>true,'defenseStatId'=>'','targetTokenIds'=>$ids,'defenseEligibleTokenIds'=>$eligible,'sourcePoint'=>['x'=>$device['x'],'y'=>$device['y'],'size'=>$device['size']??1],'sourceParty'=>['unitId'=>unitIdForToken($device)],'targetParties'=>$parties,'targetNames'=>array_column(array_column($rows, 'token'), 'name', 'id'),'deviceDamage'=>['effectType'=>$effectType,'device'=>$device,'origin'=>onlineDeviceDefenseOrigin($device),'rolled'=>$rolled,'targets'=>$damageTargets,...($damagePresentation!==[]?['damagePresentation'=>$damagePresentation]:[])]]];
  $activity=$pending['activity']['payload']??$activity;$activity['pendingAttacks'][]=$attack;$activity['attackReceipts'][]=['requestId'=>$eventId,'accountId'=>$identity['id'],'requestSignature'=>json_encode([$device['id'],$effectType,$requestId],JSON_THROW_ON_ERROR),'expiresAt'=>$now+XAR_ATTACK_RECEIPT_TTL_MILLISECONDS,'attack'=>$attack];queueOnlineDomainUpsert($pending,$records,'activity',$activity);return $attack;
 }
 function onlineResolveDeviceDefenseGate(PDO $db,array &$records,array &$pending,array $identity,array $arguments,array $attack):array{
@@ -61,7 +72,10 @@ function onlineResolveDeviceDefenseGate(PDO $db,array &$records,array &$pending,
   if(!onlineDefenseIdsEqual($eligible,$gate['defenseEligibleTokenIds']))throw new RuntimeException('Les cibles pouvant se défendre ont changé.',409);
   $initiative=$pending['initiative:'.$attack['sceneId']]['payload']??applicationDomainPayload($records,'initiative:'.$attack['sceneId']);$pendingSlots=($initiative['active']??false)===true?count($allowed):count($targets);
   if(count($activity['pendingAttacks']??[])-1+$pendingSlots>XAR_PENDING_ATTACK_MAXIMUM||count($activity['attackReceipts']??[])+count($targets)>XAR_ATTACK_RECEIPT_MAXIMUM)throw new RuntimeException('La file des attaques est pleine.',429);
-  foreach($targets as$row){$child=onlineDeviceAutomaticAttack($db,$records,$pending,$identity,$snapshot['device'],$row['tokenId'],$row['amount'],in_array($row['tokenId'],$allowed,true),'device-hit-'.hash('sha256',json_encode([$attack['id'],$row['tokenId']],JSON_THROW_ON_ERROR)));$child['areaGateParentId']=$attack['id'];$child['areaGateParties']=['sourceUnitId'=>$gate['sourceParty']['unitId'],'targetUnitId'=>$gate['targetParties'][$row['tokenId']]['unitId']];
+  $damagePresentation=$snapshot['damagePresentation']??[];
+  if ($damagePresentation===[] && $snapshot['effectType']==='explosion') $damagePresentation=['id'=>'damage-'.$attack['id'],
+      ...array_intersect_key($snapshot['rolled'],array_flip(['formula','total','breakdown']))];
+  foreach($targets as$row){$child=onlineDeviceAutomaticAttack($db,$records,$pending,$identity,$snapshot['device'],$row['tokenId'],$row['amount'],in_array($row['tokenId'],$allowed,true),'device-hit-'.hash('sha256',json_encode([$attack['id'],$row['tokenId']],JSON_THROW_ON_ERROR)),$damagePresentation);$child['areaGateParentId']=$attack['id'];$child['areaGateParties']=['sourceUnitId'=>$gate['sourceParty']['unitId'],'targetUnitId'=>$gate['targetParties'][$row['tokenId']]['unitId']];
    if(onlineWantsTotalOpposition($arguments))$child['oppositionMode']='total';$children[]=$child;
    $activity=$pending['activity']['payload'];foreach($activity['attackReceipts']as&$receipt)if(($receipt['attack']['id']??'')===$child['id'])$receipt['attack']=$child;unset($receipt);foreach($activity['pendingAttacks']as&$entry)if($entry['id']===$child['id'])$entry=$child;unset($entry);queueOnlineDomainUpsert($pending,$records,'activity',$activity);
    if($child['status']==='applied')onlineAppendAppliedDamageAction($db,$records,$pending,$identity,$child);

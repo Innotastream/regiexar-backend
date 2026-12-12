@@ -104,4 +104,112 @@ requireTactical(normalizeApplicationChrono([...$expired, 'cancelledAt' => null])
     'An explicit invalid cancellation is not restored as active');
 requireTactical(normalizeApplicationChrono([...$expired, 'cancelledAt' => $expired['endsAt']])['cancelledAt'] === $expired['endsAt'],
     'A legacy cancellation recorded at the deadline remains cancelled');
+
+$transitions = fixture();
+applicationResourceReceiptLedgerEnabled($transitions, true);
+$startDefault = ['action' => 'start', 'requestId' => 'chrono-default-start-01'];
+$result = runCommand($transitions, 'chrono', $startDefault, true, $gm);
+$running = $result->body['chrono'];
+requireTactical($result->status === 200 && $running['durationSeconds'] === 30
+    && $running['endsAt'] - $running['startedAt'] === 30000, 'Start without a duration uses thirty seconds');
+$repeatDefault = runCommand($transitions, 'chrono', [...$startDefault, 'durationSeconds' => 30], true, $gm);
+requireTactical($repeatDefault->status === 200 && $repeatDefault->body['deduplicated'], 'Explicit default matches an omitted duration on retry');
+
+$pause = ['action' => 'pause', 'id' => $running['id'], 'requestId' => 'chrono-default-pause-01'];
+foreach (['pause', 'resume', 'restart'] as $action) {
+    $forbidden = runCommand($transitions, 'chrono', [...$pause, 'action' => $action]);
+    requireTactical($forbidden->status === 403 && $forbidden->body['code'] === 'gm_required', 'A Player cannot change the Chrono');
+}
+$result = runCommand($transitions, 'chrono', [...$pause, 'pausedAt' => 123, 'remainingMs' => 1], true, $gm);
+$paused = $result->body['chrono'];
+requireTactical($result->status === 200 && $paused['startedAt'] === $running['startedAt']
+    && $paused['endsAt'] === $running['endsAt'] && $paused['pausedAt'] === $result->body['serverNow']
+    && $paused['remainingMs'] === $running['endsAt'] - $result->body['serverNow'], 'Pause freezes the server-calculated remainder');
+$revision = $transitions->revision;
+$samePause = runCommand($transitions, 'chrono', [...$pause, 'requestId' => 'chrono-default-pause-02'], true, 'another-mj');
+requireTactical($samePause->status === 200 && $samePause->body['chrono'] === $paused && $transitions->revision === $revision,
+    'A second MJ pausing an already paused Chrono cannot change the remainder');
+
+$oldNow = applicationResourceReceiptClock() - 300000;
+$priorPauseMs = 321;
+$paused = [...$running, 'startedAt' => $oldNow, 'endsAt' => $oldNow + $priorPauseMs + 30000,
+    'pausedDurationMs' => $priorPauseMs, 'pausedAt' => $oldNow + $priorPauseMs + 17655, 'remainingMs' => 12345];
+$transitions->put('table', [...$transitions->payload('table'), 'chrono' => $paused]);
+requireTactical(applicationChronoActive($paused, applicationResourceReceiptClock()), 'A paused Chrono stays active after its old deadline');
+$occupied = runCommand($transitions, 'chrono', [...$startDefault, 'requestId' => 'chrono-start-while-paused'], true, 'another-mj');
+requireTactical($occupied->status === 409 && $occupied->body['code'] === 'chrono_active', 'Start cannot replace the paused Chrono');
+$missingRestartId = runCommand($transitions, 'chrono', ['action' => 'restart', 'requestId' => 'chrono-missing-restart-id'], true, $gm);
+requireTactical($missingRestartId->status === 409 && $missingRestartId->body['code'] === 'chrono_stale',
+    'Restart without the ID cannot overwrite a Chrono added by a different MJ');
+$records = applicationDomainRecords($transitions);
+$full = domainsToApplicationState($records, $transitions->revision);
+$stale = prepareApplicationDomainUpsert('table', [...$records['table']['payload'], 'chrono' => null], $records['table'], true);
+requireTactical($full['chrono'] === $paused && $stale['payload']['chrono'] === $paused, 'Pause survives the MJ state and a generic table write');
+foreach ([false, true] as $stream) {
+    $visible = publicPlayerState($full, $identity, [], $stream);
+    requireTactical($visible['chrono']['serverNow'] >= $paused['endsAt'] && normalizeApplicationChrono($visible['chrono']) === $paused,
+        'Player and Stream project paused Chrono including the fixed milliseconds');
+}
+try {
+    prepareApplicationDomainDelete('table', $records['table']);
+    requireTactical(false, 'A paused Chrono blocks table deletion');
+} catch (TestResponse $response) {
+    requireTactical($response->status === 409 && $response->body['code'] === 'chrono_active', 'Deletion is guarded even past the paused deadline');
+}
+
+$resume = ['action' => 'resume', 'id' => $paused['id'], 'requestId' => 'chrono-default-resume-01'];
+$result = runCommand($transitions, 'chrono', $resume, true, 'another-mj');
+$resumed = $result->body['chrono'];
+requireTactical($result->status === 200 && $resumed['id'] === $paused['id'] && $resumed['startedAt'] === $paused['startedAt']
+    && $resumed['durationSeconds'] === 30 && $resumed['endsAt'] === $result->body['serverNow'] + 12345
+    && $resumed['pausedDurationMs'] === $priorPauseMs + $result->body['serverNow'] - $paused['pausedAt']
+    && !isset($resumed['pausedAt'], $resumed['remainingMs']) && normalizeApplicationChrono($resumed) === $resumed,
+    'Resume preserves the first start and consumes precisely the suspended remainder');
+$revision = $transitions->revision;
+$repeatResume = runCommand($transitions, 'chrono', $resume, true, 'another-mj');
+$sameResume = runCommand($transitions, 'chrono', [...$resume, 'requestId' => 'chrono-default-resume-02'], true, $gm);
+requireTactical($repeatResume->body['deduplicated'] && $repeatResume->body['chrono'] === $resumed
+    && !$sameResume->body['deduplicated'] && $sameResume->body['chrono'] === $resumed && $transitions->revision === $revision,
+    'A retry and a second resume do not reset the deadline');
+$reusedResume = runCommand($transitions, 'chrono', [...$resume, 'action' => 'pause'], true, 'another-mj');
+requireTactical($reusedResume->status === 409 && $reusedResume->body['code'] === 'request_mismatch', 'A receipt cannot change from resume to pause');
+
+$restart = ['action' => 'restart', 'id' => $resumed['id'], 'requestId' => 'chrono-default-restart-01', 'durationSeconds' => 99];
+$result = runCommand($transitions, 'chrono', $restart, true, $gm);
+$restarted = $result->body['chrono'];
+requireTactical($result->status === 200 && $restarted['id'] === $restart['requestId'] && $restarted['durationSeconds'] === 30
+    && $restarted['endsAt'] === $result->body['serverNow'] + 30000 && !isset($restarted['pausedDurationMs']),
+    'An active restart replaces the ID and restarts the original full duration');
+$latePause = runCommand($transitions, 'chrono', [...$pause, 'requestId' => 'chrono-default-pause-03'], true, 'another-mj');
+$lateRestart = runCommand($transitions, 'chrono', [...$restart, 'requestId' => 'chrono-default-restart-02'], true, 'another-mj');
+requireTactical($latePause->status === 409 && $lateRestart->status === 409 && $lateRestart->body['code'] === 'chrono_stale',
+    'Late competing actions cannot change the restarted Chrono');
+
+$transitions->put('table', [...$transitions->payload('table'), 'chrono' => $paused]);
+$pausedRestart = runCommand($transitions, 'chrono', [...$restart, 'requestId' => 'chrono-restart-from-pause'], true, $gm);
+requireTactical($pausedRestart->status === 200 && $pausedRestart->body['chrono']['durationSeconds'] === $paused['durationSeconds']
+    && $pausedRestart->body['chrono']['id'] !== $paused['id'] && !isset($pausedRestart->body['chrono']['pausedAt']),
+    'A deliberate restart replaces a paused Chrono with a running one');
+$transitions->put('table', [...$transitions->payload('table'), 'chrono' => $paused]);
+$result = runCommand($transitions, 'chrono', [...$cancel, 'id' => $paused['id'], 'requestId' => 'chrono-cancel-while-paused'], true, $gm);
+$cancelled = $result->body['chrono'];
+requireTactical($result->status === 200 && $cancelled['cancelledAt'] === $result->body['serverNow']
+    && !isset($cancelled['pausedAt'], $cancelled['remainingMs']) && normalizeApplicationChrono($cancelled) === $cancelled
+    && !applicationChronoActive($cancelled, $result->body['serverNow']), 'Cancelling a pause after its old deadline ends it definitively');
+
+foreach ([$cancelled, $expired] as $index => $pastChrono) {
+    $transitions->put('table', [...$transitions->payload('table'), 'chrono' => $pastChrono]);
+    $lateResume = runCommand($transitions, 'chrono', [...$resume, 'id' => $pastChrono['id'], 'requestId' => 'chrono-late-resume-0' . $index], true, $gm);
+    requireTactical($lateResume->status === 409 && $lateResume->body['code'] === 'chrono_stale', 'An ended Chrono cannot be resumed');
+    $result = runCommand($transitions, 'chrono', [...$restart, 'id' => $pastChrono['id'], 'requestId' => 'chrono-restart-past-0' . $index], true, $gm);
+    requireTactical($result->status === 200 && $result->body['chrono']['durationSeconds'] === $pastChrono['durationSeconds']
+        && !isset($result->body['chrono']['cancelledAt']), 'Restart uses the previous duration after cancellation or expiry');
+}
+$empty = runCommand(fixture(), 'chrono', ['action' => 'restart', 'requestId' => 'chrono-empty-restart-01'], true, $gm);
+requireTactical($empty->status === 200 && $empty->body['chrono']['durationSeconds'] === 30, 'Restart without prior history uses the thirty-second default');
+requireTactical(normalizeApplicationChrono([...$paused, 'remainingMs' => 0]) === null
+    && normalizeApplicationChrono([...$paused, 'cancelledAt' => $paused['pausedAt']]) === null
+    && normalizeApplicationChrono([...$resumed, 'pausedDurationMs' => null]) === null,
+    'Projection rejects incomplete or incompatible pause state');
+
 echo 'chrono-contract: ' . ($GLOBALS['checks'] - $initialChecks) . " checks passed\n";

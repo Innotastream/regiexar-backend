@@ -1,3 +1,7 @@
+## Candidat backend 0.19.42 pour le client 4.5.7 — 13 décembre 2026
+
+Duels de statistiques autonomes, passifs de Hira et de Leihr, dégâts de zone partagés et corrections des ressources, des dispositifs et des recharges. Le schéma reste en version 34. La génération de sessions 0.19.41 est conservée pendant le drainage. La politique de connexion admet le client Store 4.5.7.
+
 ## Candidat backend 0.19.41 pour le client 4.5.6 — 12 décembre 2026
 
 Le build `client-4-5-6-clone-bourse-20261212-1` corrige les anciens clones qui portent encore la référence à la fiche de leur original. La migration SQL **34** normalise les domaines de ces pions pour que le client **4.5.6** sépare leur inventaire de la fiche du personnage et réserve à cette dernière l’accès au porte-monnaie.

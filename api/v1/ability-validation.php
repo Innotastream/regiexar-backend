@@ -23,11 +23,18 @@ function onlineAssertAbilityValidationCapacity(PDO $connection, array $activity)
     if (count($liveReceipts) + count($activity['pendingAbilityCasts'] ?? []) + 2 > XAR_RESOURCE_RECEIPT_MAXIMUM) rejectOnlineCommand($connection, 429, 'Le journal doit garder une place pour la décision du MJ.', 'ability_validation_receipt_capacity');
 }
 
-function onlineAssertAbilityValidationAvailable(PDO $connection, array $activity, array $ability, array $source, bool $forAttack = false): void {
-    $owner = applicationAbilityCastingOwner($source);
-    foreach($activity['pendingAttacks']??[]as$entry)if(!empty($entry['areaGate']['deferred'])&&empty($entry['areaGate']['resolving'])&&($entry['attackId']??'')===($ability['id']??'')&&($entry['areaGate']['sourceParty']['unitId']??'')===unitIdForToken($source))rejectOnlineCommand($connection,409,'Cette action attend déjà la décision du MJ.','ability_defense_selection_pending');
+function onlineAssertAbilityOwnerValidationAvailable(PDO $connection, array $activity, array $ability, array $owner, ?string $scene = null): void {
+    $unitId = $owner['characterId'] !== '' ? $owner['characterId'] : 'unit_' . $owner['tokenId'];
+    $sameScope = static fn (mixed $entry): bool => is_array($entry)
+        && ($scene === null || $owner['characterId'] !== '' || ($entry['sceneId'] ?? '') === $scene);
+    foreach ($activity['pendingAttacks'] ?? [] as $entry) {
+        if ($sameScope($entry) && !empty($entry['areaGate']['deferred']) && empty($entry['areaGate']['resolving'])
+            && ($entry['attackId'] ?? '') === ($ability['id'] ?? '') && ($entry['areaGate']['sourceParty']['unitId'] ?? '') === $unitId) {
+            rejectOnlineCommand($connection, 409, 'Cette action attend déjà la décision du MJ.', 'ability_defense_selection_pending');
+        }
+    }
     foreach ($activity['pendingAbilityCasts'] ?? [] as $entry) {
-        if (($entry['abilityId'] ?? '') !== ($ability['id'] ?? '')) continue;
+        if (!$sameScope($entry) || ($entry['abilityId'] ?? '') !== ($ability['id'] ?? '')) continue;
         if ($owner['characterId'] !== '' ? ($entry['characterId'] ?? '') === $owner['characterId']
             : (($entry['characterId'] ?? '') === '' && ($entry['sourceTokenId'] ?? '') === $owner['tokenId'])) {
             rejectOnlineCommand($connection, 409, 'Cette capacité attend déjà la validation du MJ.', 'ability_validation_pending');
@@ -35,12 +42,16 @@ function onlineAssertAbilityValidationAvailable(PDO $connection, array $activity
     }
     foreach ($activity['pendingAttacks'] ?? [] as $entry) {
         $deferred = $entry['deferredAbilityCast'] ?? null;
-        if (!is_array($deferred) || ($entry['attackId'] ?? '') !== ($ability['id'] ?? '')) continue;
+        if (!$sameScope($entry) || !is_array($deferred) || ($entry['attackId'] ?? '') !== ($ability['id'] ?? '')) continue;
         if ($owner['characterId'] !== '' ? ($deferred['characterId'] ?? '') === $owner['characterId']
             : (($deferred['characterId'] ?? '') === '' && ($entry['sourceTokenId'] ?? '') === $owner['tokenId'])) {
             rejectOnlineCommand($connection, 409, 'Cette capacité attend déjà la validation du MJ.', 'ability_validation_pending');
         }
     }
+}
+
+function onlineAssertAbilityValidationAvailable(PDO $connection, array $activity, array $ability, array $source, bool $forAttack = false): void {
+    onlineAssertAbilityOwnerValidationAvailable($connection, $activity, $ability, applicationAbilityCastingOwner($source));
     // Reserve both the attempt receipt and its terminal decision before any
     // random outcome can distinguish ordinary and remarkable attempts.
     if (!$forAttack && (trim((string) ($ability['castingStatId'] ?? '')) !== '' || !empty($ability['manualD100']) || !empty($ability['visualD75']))) {
@@ -158,29 +169,31 @@ function onlineRefundAbilityValidation(PDO $connection, array &$records, array &
     $mana = max(0, onlineResourceNumber($cast['manaSpent'] ?? 0)); $hp = max(0, (int) ($cast['hpSpent'] ?? 0));
     $fatigue = max(0, onlineResourceNumber($cast['fatigueGained'] ?? 0));
     $deviceId = (string) ($plan['manaProviderDeviceId'] ?? '');
+    $batteryMana = $deviceId === '' ? 0 : max(0, $mana - ($plan['personalInfusionMana'] ?? 0));
+    $personalMana = $mana - $batteryMana;
     $originalCharacter = $entry['_private']['sourceCharacterId'] ?? null;
     $ownerMissing = $owner === [] || ($characterId === '' && (unitUsesCharacterSheet($owner)
         || $originalCharacter !== null && ($owner['characterId'] ?? '') !== $originalCharacter));
-    if (!$retireMissingWallet && ($hp || $fatigue || ($mana && $deviceId === '')) && $ownerMissing) {
+    if (!$retireMissingWallet && ($hp || $fatigue || $personalMana) && $ownerMissing) {
         rejectOnlineCommand($connection, 409, 'Le porteur qui a payé cette tentative n’existe plus ou a changé de fiche.', 'ability_refund_source_changed');
     }
     $unavailable = [];
-    foreach (['mana' => $mana, 'hp' => $hp] as $resource => $amount) {
-        if ($amount === 0) continue;
-        if ($resource === 'mana' && $deviceId !== '') {
+    foreach ([['mana',$batteryMana,true],['mana',$personalMana,false],['hp',$hp,false]] as [$resource,$amount,$batteryPayment]) {
+        if ($amount <= 0) continue;
+        if ($batteryPayment) {
             $store = $pending['devices']['payload'] ?? applicationDomainPayload($records,'devices');
             if ($retireMissingWallet && dsIndex($store['devices'] ?? [],$deviceId) < 0) {
                 $unavailable[$resource] = $amount;
                 continue;
             }
             onlineDeviceRefund($connection, $records, $pending, ['kind' => 'battery', 'deviceId' => $deviceId, 'value' => $amount]);
-            $refunded['mana'] = $amount;
+            $refunded['mana'] += $amount;
         } elseif ($ownerMissing) {
-            $unavailable[$resource] = $amount;
+            $unavailable[$resource] = ($unavailable[$resource] ?? 0) + $amount;
         } else {
             $adjusted = applyOnlineTokenResourceAdjustment($connection, $records, $pending, $entry['sceneId'], $entry['sourceTokenId'],
                 $resource, $amount, (string) $identity['id'], true, $characterId, true);
-            $refunded[$resource] = $adjusted['appliedDelta'];
+            $refunded[$resource] += $adjusted['appliedDelta'];
         }
     }
     if ($ownerMissing) {

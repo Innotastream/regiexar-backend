@@ -17,10 +17,12 @@ function applicationTelluricStationVisuals(array $store,array $visibleDevices,ar
         return true;
     };
     $shown=array_fill_keys($context['clearlyVisibleTokenIds']??$context['visibleTokenIds']??[],true);$sheets=[];foreach($characters as $sheet)$sheets[$sheet['id']]=$sheet;
+    $characterOwners=onlineCharacterOwnerIndex($characters);
     $links=array_fill_keys(array_keys($stations),[]);
     foreach($map['tokens']??[] as $token){
         if(!isset($shown[$token['id']])||!empty($token['hidden'])||!empty($token['dimSilhouette'])||!empty($token['nonCombatant'])||isset($token['terrainBarrier'])||isset($token['fixedStructure'])||($token['layerId']??'ground')!==$layerId||!$visible($token))continue;
-        $maxMana=$token['maxMana']??$token['resources']['maxMana']??((($token['followCharacter']??true)!==false&&empty($token['linkedTokenId']))?($sheets[$token['characterId']??'']['resources']['maxMana']??0):0);
+        if(onlineEffectiveTokenControllerId($token,$characterOwners)==='')continue;
+        $maxMana=$token['maxMana']??$token['resources']['maxMana']??(unitUsesCharacterSheet($token)?($sheets[$token['characterId']??'']['resources']['maxMana']??0):0);
         if(!is_numeric($maxMana)||(float)$maxMana<=0)continue;
         $index=dsProvider($store,$token,$map,$sceneId,$direct);
         if($index!==null&&isset($stations[$store['devices'][$index]['id']]))$links[$store['devices'][$index]['id']][]=$token['id'];

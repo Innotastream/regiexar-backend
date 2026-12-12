@@ -37,7 +37,7 @@ function onlineApplyContactZoneEvents(PDO $db,array &$records,array &$pending,ar
         $device=['id'=>$zone['id'],'abilityId'=>'contact-effect-zone','name'=>'Zone de contact','sceneId'=>$event['sceneId'],'layerId'=>$event['layerId'],'definition'=>['radiusCells'=>$zone['definition']['radiusCells'],'damageType'=>$event['damage']['damageType'],...applicationOptionalDamageElement($event['damage'])]];
         $attack=onlineDeviceAutomaticAttack($db,$records,$pending,$identity,$device,$event['targetTokenId'],max(0,(int)$rolled['total']),false,$event['requestId']);if($attack===[])continue;
         $attack['originExecutionId']=$event['originExecutionId'];$attack['contactZoneId']=$event['zoneId'];$attack['sourceTokenId']=$event['sourceTokenId'];$attack['attackName']='Zone de contact';
-        $roll=onlineRollEntry($identity,$rolled,'Zone de contact · Dégâts',(string)($attack['targetName']??'Cible'));$roll['visibility']='gm';$roll['revealed']=false;
+        $roll=onlineDamageRollPresentation(onlineRollEntry($identity,$rolled,'Zone de contact · Dégâts',(string)($attack['targetName']??'Cible')));$roll['visibility']='gm';$roll['revealed']=false;
         $attack['damageFormula']=$event['damage']['formula'];$attack['damageRoll']=$roll;$attack['damage']=[...($attack['damage']??[]),'formula'=>$event['damage']['formula'],'breakdown'=>$rolled['breakdown']??'','rollId'=>$roll['id']];
         $activity=$pending['activity']['payload']??applicationDomainPayload($records,'activity');
         foreach($activity['attackReceipts']??[]as$i=>$receipt)if($receipt['attack']['id']===$attack['id'])$activity['attackReceipts'][$i]['attack']=$attack;

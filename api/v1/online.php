@@ -868,6 +868,7 @@ function applicationPublicCharacterResources(array $character): array {
     $resources['mentalResistanceMax'] = (float) ($resources['mentalResistanceMax'] ?? $character['secret']['mentalResistanceMax'] ?? 100);
     $character['resources'] = $resources;
     $character['stats'] = applicationCharacterStats($character['stats']??[]);
+    if (isset($character['passives'])) $character['passives'] = applicationCharacterPassiveNotes($character);
     $character['fatigue'] = normalizeApplicationFatigue($character['fatigue'] ?? null);
     if(array_key_exists('honorificTitles',$character))$character['honorificTitles']=normalizeApplicationHonorificTitles($character['honorificTitles']);
     if(array_key_exists('fortune',$character))$character['fortune']=normalizeApplicationFortune($character['fortune']);
@@ -1312,7 +1313,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             'color' => $character['color'] ?? '#8d72cb',
             'skills' => is_string($character['skills'] ?? null) ? $character['skills'] : '',
             'specialSkills' => is_string($character['specialSkills'] ?? null) ? $character['specialSkills'] : '',
-            'passives' => is_string($character['passives'] ?? null) ? $character['passives'] : '',
+            'passives' => applicationCharacterPassiveNotes($character) ?? '',
             ...(array_key_exists('passiveAbilities',$character)?['passiveAbilities'=>applicationPassiveAbilities($character['passiveAbilities'])]:[]),
             'abilities' => normalizeOnlineAbilities($character['abilities'] ?? []),
         ];
@@ -1456,6 +1457,12 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
                 'reusableInTurn' => false,
             ];
             continue;
+        }
+        $tokenId = (string) ($timer['tokenId'] ?? '');
+        if (($timer['visibility'] ?? '') !== 'public' && ($timer['abilityId'] ?? '') !== ''
+            && ($timer['characterId'] ?? '') === '' && $tokenId !== '') {
+            $owned = !$streamPov && isset($ownedVisibleIds[$tokenId])
+                && !unitUsesCharacterSheet($sourceTokensById[$tokenId]);
         }
         if (($timer['visibility'] ?? '') !== 'public' && !$owned) {
             continue;
@@ -2853,11 +2860,13 @@ function playerCharacterPatch(array $current, array $patch): array
     // player explicitly selects one of the ordinary levels above.
     $current['moraleExtremes'] = normalizeOnlineMoraleExtremes($current['moraleExtremes'] ?? []);
     $current['characterSchemaVersion'] = 10;
+    if (isset($current['passives'])) $current['passives'] = applicationCharacterPassiveNotes($current);
     $current['_updatedAt'] = (int) floor(microtime(true) * 1000);
     return $current;
 }
 
 require_once __DIR__ . '/character-resource-import.php';
+require_once __DIR__ . '/ability-cooldown.php';
 require_once __DIR__ . '/character-pdf-recovery.php';
 
 function legacyWholePlayerCharacterPatch(array $patch): bool
@@ -3850,7 +3859,8 @@ function onlineResolvePendingAttackDecision(PDO $connection, array &$records, ar
                 ? (string) $attack['provisionalStatus']
                 : 'rejected';
             if ($provisionalStatus === 'applied' && (int) ($attack['finalDamage'] ?? 0) > 0) {
-                $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, (int) $attack['finalDamage'], true, [...$attack['damage'], 'damageType'=>$attack['damageType']]);
+                $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, (int) $attack['finalDamage'], true,
+                    [...$attack['damage'], 'damageType'=>$attack['damageType']], manaDamageRatio: $attack['manaDamageRatio'] ?? null);
                 $attack = onlineRecordAttackGuard($attack, $health);
                 $attack['status'] = $health['appliedDamage'] > 0 ? 'applied' : 'blocked';
                 $attack['resolvedAt'] = (int) floor(microtime(true) * 1000);
@@ -3860,7 +3870,8 @@ function onlineResolvePendingAttackDecision(PDO $connection, array &$records, ar
                 $attack['resolvedAt'] = (int) floor(microtime(true) * 1000);
             }
         } else {
-            $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, max(0, (int) ($attack['finalDamage'] ?? 0)), true, [...$attack['damage'], 'damageType'=>$attack['damageType']]);
+            $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, max(0, (int) ($attack['finalDamage'] ?? 0)), true,
+                [...$attack['damage'], 'damageType'=>$attack['damageType']], manaDamageRatio: $attack['manaDamageRatio'] ?? null);
             $attack = onlineRecordAttackGuard($attack, $health);
             $attack['status'] = $health['appliedDamage'] > 0 ? 'applied' : 'blocked';
             $attack['resolvedAt'] = (int) floor(microtime(true) * 1000);
@@ -4171,15 +4182,20 @@ function onlinePendingAttackParties(PDO $connection, array &$records, array $att
     ];
 }
 
-function onlineAttackArmorPercent(array $target, string $damageType): int
+function onlineAttackArmorPercent(array $target, string $damageType, ?int &$withoutManaception = null): int
 {
+    $withoutManaception = null;
     if ($damageType === 'physical' && !empty($target['mixturePetrified'])) return 75;
     $damageType = applicationDamageArmorType($damageType);
     if ($damageType === 'ignore') return 0;
     $profile = $damageType === 'magical'
         ? normalizeOnlineMagicResistance($target['magicArmor'] ?? 0)
         : normalizeOnlineArmorProfile($target['armorCategory'] ?? null, $target['armor'] ?? 0);
-    $percent = min(100, (int)$profile['percent']+(int)($target['resistanceBonuses'][$damageType]??0));
+    $minimum = $damageType === 'magical' ? applicationMagicResistanceWithManaception($target, baseResistance:0) : 0;
+    $base = max($minimum, (int) $profile['percent']);
+    $bonus = (int)($target['resistanceBonuses'][$damageType] ?? 0);
+    $percent = min(100, $base + $bonus);
+    if ($minimum > 0) $withoutManaception = min(100, $base - $minimum + $bonus);
     return $damageType === 'physical' && !empty($target['mixtureAcid']) ? min(0, $percent) : $percent;
 }
 
@@ -4196,7 +4212,10 @@ function onlineTypedDamageSummary(int $rawDamage, array $target, string $damageT
     if (!empty($target['_mixtureDamageImmunity'])) {
         return ['rawDamage'=>$rawDamage,'armorPercent'=>0,'preventedDamage'=>$rawDamage,'finalDamage'=>0,'invulnerable'=>true];
     }
-    $summary = onlineAttackDamageSummary($rawDamage, $ignoreArmor ? 0 : onlineAttackArmorPercent($target, $damageType));
+    $withoutManaception = null;
+    $summary = onlineAttackDamageSummary($rawDamage, $ignoreArmor ? 0 : onlineAttackArmorPercent($target, $damageType, $withoutManaception));
+    if ($withoutManaception !== null && $withoutManaception < $summary['armorPercent'])
+        $summary['armorWithoutManaception'] = $withoutManaception;
     $element = applicationDamageElement($damageElement) ?? applicationDamageElement($damageType);
     if ($element !== null) {
         $resistances = applicationEffectiveElementalResistances($target, [], '');
@@ -4621,7 +4640,7 @@ function onlineApplyOppositionAbility(PDO $connection, array &$records, array &$
     $initiative = applicationDomainPayload($records, 'initiative:' . $sceneId);
     $plan = onlinePrepareAbilityCasting($connection, $selected['castingAbility'], $target, $sceneId, $initiative, $activity);
     $cast = onlineCommitAbilityCasting($connection, $records, $pending, $plan, ['success' => true, 'roll' => null], $target, $identity, false);
-    $damage = $applies&&$selected['option']['reflectPercent']>0?onlineRollAttackDamage($attack, $target,null,onlineAttackEnhancementState($connection,$records,$pending,(string)$attack['sceneId']),$parties['source']):['damage'=>['finalDamage'=>0],'rolled'=>['formula'=>'0','breakdown'=>'0']];
+    $damage = $applies&&$selected['option']['reflectPercent']>0?onlineRollAttackDamage($attack, $target,null,onlineAttackEnhancementState($connection,$records,$pending,(string)$attack['sceneId']),$parties['source'],onlineStoredAttackDamageDraws($connection,$records,$pending,$attack)):['damage'=>['finalDamage'=>0],'rolled'=>['formula'=>'0','breakdown'=>'0']];
     $basis = max(0, (int) ($damage['damage']['finalDamage'] ?? 0));
     $requested = (int) round($basis * $selected['option']['reflectPercent'] / 100);
     $applied = 0;
@@ -4770,6 +4789,18 @@ function publicOnlineAttackRoll(mixed $value, bool $detailsVisible = false, stri
             $public['formula'] = (string) $appliedDamage;
             $public['total'] = $appliedDamage;
             $public['breakdown'] = $appliedDamage . ' PV perdus';
+        }
+    }
+    if ($phase === 'damage' || $phase === 'roll') {
+        if (in_array($source['rollKind'] ?? '', ['damage','custom-damage'], true)) $public['rollKind'] = $source['rollKind'];
+        $batchId = onlineNormalizeAttackSeriesId($source['damageBatchId'] ?? null);
+        if ($batchId !== null) $public['damageBatchId'] = $batchId;
+        $diceCount = $source['damageDiceCount'] ?? null;
+        $validCount = is_int($diceCount) && $diceCount >= 2 && $diceCount <= 30000;
+        if (($source['summedDamageDice'] ?? false) === true || $validCount) {
+            $public['summedDamageDice'] = true;
+            if ($validCount && isset($public['formula']) && $public['formula'] === ($source['formula'] ?? null))
+                $public['damageDiceCount'] = $diceCount;
         }
     }
     return $public;
@@ -5781,12 +5812,14 @@ function onlineConsumeNextAttackGuard(PDO $connection, array &$records, array &$
                 || !applicationGuardCoversDamage($other, $damageBasis)) continue;
             $percent = min(100, $percent + max(1, (int) ($other['percent'] ?? 0))); $indices[] = $otherIndex;
         }
-        $mitigated = applicationMitigateGuardedDamage($damage, array_map(static fn(int $i): array => $guards[$i], $indices), $damageBasis);
+        $matchedGuards = array_map(static fn(int $i): array => $guards[$i], $indices);
+        $mitigated = applicationMitigateGuardedDamage($damage, $matchedGuards, $damageBasis);
         $prevented = $mitigated['prevented'];
         $guards = applicationConsumeGuardIndices($guards,$indices);
         $activity['nextAttackGuards'] = $guards;
         queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
-        return ['damage' => $damage - $prevented, 'prevented' => $prevented, 'percent' => $percent];
+        return ['damage' => $damage - $prevented, 'prevented' => $prevented, 'percent' => $percent,
+            'guards' => $matchedGuards];
     }
     return ['damage' => $damage, 'prevented' => 0, 'percent' => 0];
 }
@@ -5827,6 +5860,7 @@ function onlineApplyMagicalHealing(PDO $connection, array &$records, array &$pen
         'characterId'=>$characterId,
         'healingInverted'=>true,
         'damageMitigation'=>$damage['damageMitigation'] ?? null,
+        ...(isset($damage['manaceptionCredit']) ? ['manaceptionCredit'=>$damage['manaceptionCredit']] : []),
     ];
 }
 
@@ -5838,7 +5872,9 @@ function onlineInvertedHealingRoll(array $roll, array $adjustment, array $target
         $roll['revealed'] = false;
     }
     $roll['label'] .= ' · Soin inversé';
+    if ($damage > 0) $roll = onlineDamageRollPresentation($roll);
     if ($adjustment['damageMitigation'] !== null) $roll['damageMitigation'] = $adjustment['damageMitigation'];
+    if (isset($adjustment['manaceptionCredit'])) $roll['manaceptionCredit'] = $adjustment['manaceptionCredit'];
     $roll['mapEvent'] = [
         'kind'=>$damage > 0 ? 'damage' : 'roll', 'applied'=>$damage > 0, 'value'=>$damage,
         'label'=>'Soin magique inversé','sceneId'=>$sceneId,'layerId'=>onlineTokenLayerId($target),
@@ -5848,7 +5884,7 @@ function onlineInvertedHealingRoll(array $roll, array $adjustment, array $target
     return $roll;
 }
 
-function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pending, string $tokenKey, array $token, int $damage, bool $consumeAttackGuard = true, ?array $damageBasis = null, bool $impactDamage = true): array
+function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pending, string $tokenKey, array $token, int $damage, bool $consumeAttackGuard = true, ?array $damageBasis = null, bool $impactDamage = true, ?float $manaDamageRatio = null): array
 {
     $token = $pending[$tokenKey]['payload'] ?? $token;
     $character = null;
@@ -5886,8 +5922,29 @@ function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pendi
     $conversion = applicationPoisonHealthSplit($character ?? $token, $requestedDamage, $damageBasis);
     $guard = onlineConsumeNextAttackGuard($connection, $records, $pending, $tokenKey, $conversion['damage'], $consumeAttackGuard, $conversion['basis']);
     $passive=applicationPassiveDamageReduction($character??$token,$guard['damage'],$conversion['basis']??[]);
+    $manaceptionCredit = null;
+    if (($counterfactual = applicationManaceptionDamageCounterfactual($conversion['damage'], $conversion['basis'])) !== null) {
+        $unguarded = applicationMitigateGuardedDamage($counterfactual['finalDamage'], $guard['guards'] ?? [], $counterfactual)['damage'];
+        $otherPassives = applicationPassiveDamageReduction($character ?? $token, $unguarded, $counterfactual);
+        $absorbed = (int) (min($previous + 1000000000, $otherPassives['damage']) - min($previous + 1000000000, $passive['damage']));
+        if ($absorbed > 0) {
+            if (!isset($pending['devices']) && !isset($records['devices']))
+                $records = array_replace($records, applicationDomainRecords($connection, ['devices']));
+            $store = $pending['devices']['payload'] ?? applicationDomainPayload($records, 'devices', dsEmpty());
+            $manaceptionCredit = applicationManaceptionCredit($store, $token, $absorbed);
+            if ($manaceptionCredit !== null) queueOnlineDomainUpsert($pending, $records, 'devices', $store);
+        }
+    }
     $afterDamage = max(-1000000000, $previous - $passive['damage']);
     $applied = $previous - $afterDamage;
+    $appliedManaDamage = 0;
+    if ($manaDamageRatio !== null && $applied > 0) {
+        $reserve = $character['resources'] ?? $token;
+        $maxMana = max(0, min(1000000000, onlineResourceNumber($reserve['maxMana'] ?? 0)));
+        $mana = max(0, min($maxMana, onlineResourceNumber($reserve['mana'] ?? 0)));
+        $appliedManaDamage = min($mana, round($applied * $manaDamageRatio * 2) / 2);
+        if ($appliedManaDamage > 0) $token['mana'] = $mana - $appliedManaDamage;
+    }
     $current = min($maximum, $afterDamage + $conversion['healing']);
     $healed = $current - $afterDamage;
     $delta = $current - $previous;
@@ -5902,6 +5959,7 @@ function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pendi
     if (is_array($character)) {
         $resources = is_array($character['resources'] ?? null) ? $character['resources'] : [];
         $resources['hp'] = $current;
+        if ($appliedManaDamage > 0) $resources['mana'] = $token['mana'];
         $character['resources'] = $resources;
     $character['stats'] = applicationCharacterStats($character['stats']??[]);
         $character['_updatedAt'] = $now;
@@ -5913,6 +5971,10 @@ function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pendi
             if (!unitUsesCharacterSheet($related)) continue;
             $related['hp'] = $current;
             $related['maxHp'] = $maximum;
+            if ($appliedManaDamage > 0) {
+                $related['mana'] = $resources['mana'];
+                $related['maxMana'] = $maxMana;
+            }
             $related['_updatedAt'] = $now;
             if ($delta != 0) $related['resourcePulse'] = $relatedTokenKey === $tokenKey ? $targetPulse : $pulse;
             if ($relatedTokenKey === $tokenKey) $token = $related;
@@ -5933,6 +5995,8 @@ function applyOnlineAttackDamage(PDO $connection, array &$records, array &$pendi
         'currentHp' => $current,
         'maximumHp' => $maximum,
         'appliedDamage' => $applied,
+        ...($manaceptionCredit !== null ? ['manaceptionCredit'=>$manaceptionCredit] : []),
+        ...($appliedManaDamage > 0 ? ['appliedManaDamage'=>$appliedManaDamage] : []),
         ...($conversion['healing'] > 0 ? ['appliedHealing'=>$healed,'poisonConvertedDamage'=>$conversion['healing']] : []),
         'guardPercent' => $guard['percent'], 'guardPreventedDamage' => $guard['prevented'],
         ...($passive['percent']?['passivePercent'=>$passive['percent'],'passivePreventedDamage'=>$passive['prevented']]:[]),
@@ -6113,6 +6177,9 @@ function onlineFinalizeAttackDamageRoll(array $attack): array
 {
     if (!is_array($attack['damageRoll'] ?? null)) return $attack;
     $damageRoll = $attack['damageRoll'];
+    $deviceRoll = $attack['deviceDamagePresentation'] ?? [];
+    if ($deviceRoll !== []) $damageRoll = [...$damageRoll,...array_intersect_key($deviceRoll,array_flip(['formula','total','breakdown']))];
+    $damageRoll = onlineDamageRollPresentation($damageRoll,$attack['sharedDamageBatchId'] ?? $deviceRoll['id'] ?? null);
     if (is_array($attack['damage'] ?? null)) {
         $defenses = array_filter(publicOnlineAttackProjectionFields($attack,
             ['guardPreventedDamage','passivePreventedDamage','poisonConvertedDamage']), static fn(mixed $amount): bool =>
@@ -6171,6 +6238,18 @@ function onlineFinalizeAttackDamageRoll(array $attack): array
         $attack['damage']['attempts'] = $publicAttempts !== [] ? $publicAttempts : $storedAttempts;
     }
     return $attack;
+}
+
+function onlineDamageRollPresentation(array $roll, ?string $batchId = null): array
+{
+    $formulas = isset($roll['damageStrikes']) ? array_column($roll['damageStrikes'],'formula') : [$roll['formula'] ?? ''];
+    $diceCount = array_sum(array_map('effectFormulaDiceCount',$formulas));
+    if ($diceCount > 1) {
+        $roll['damageDiceCount'] = $diceCount;
+        $roll['summedDamageDice'] = true;
+    }
+    if ($batchId !== null) $roll['damageBatchId'] = $batchId;
+    return $roll;
 }
 
 function onlineMergeAttackActivityRolls(array $activity, array $attack, array $initiative = []): array
@@ -6930,7 +7009,8 @@ function onlinePerformAttackOpposition(
                 if (strlen($damageFormula) > 100 || !validOnlineRollFormula($damageFormula)) {
                     rejectOnlineCommand($connection, 409, 'La formule de dégâts mémorisée n’est plus valide.', 'stale_attack_damage');
                 }
-                $damageResult = onlineRollAttackDamage($attack, $target,null,onlineAttackEnhancementState($connection,$records,$pending,(string)$attack['sceneId']),$parties['source']);
+                $damageResult = onlineRollAttackDamage($attack, $target,null,onlineAttackEnhancementState($connection,$records,$pending,(string)$attack['sceneId']),$parties['source'],
+                    onlineStoredAttackDamageDraws($connection,$records,$pending,$attack));
                 $damageRolled = $damageResult['rolled'];
                 $damageType = normalizeOnlineDamageType($attack['damageType'] ?? null);
                 $damageSummary = $damageResult['damage'];
@@ -6961,7 +7041,8 @@ function onlinePerformAttackOpposition(
                     $attack['resolvedAt'] = (int) floor(microtime(true) * 1000);
                     $result['discordContent'] = onlineAttackDiscordContent($attack);
                 } elseif (($initiative['active'] ?? false) === true || !empty($attack['areaGateParentId'])) {
-                    $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, (int) $damageSummary['finalDamage'], true, [...$damageSummary, 'damageType'=>$attack['damageType']]);
+                    $health = applyOnlineAttackDamage($connection, $records, $pending, $targetKey, $target, (int) $damageSummary['finalDamage'], true,
+                        [...$damageSummary, 'damageType'=>$attack['damageType']], manaDamageRatio: $attack['manaDamageRatio'] ?? null);
                     $attack = onlineRecordAttackGuard($attack, $health);
                     $attack['status'] = $health['appliedDamage'] > 0 ? 'applied' : 'blocked';
                     $attack['resolvedAt'] = (int) floor(microtime(true) * 1000);
@@ -7178,7 +7259,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series','character.recover-pdf'], true) && !in_array(
+        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series','character.recover-pdf','ability.cooldown.start','stat.duel.start'], true) && !in_array(
             $command,
             ['timer.delete', 'luck.reset', 'unit.friendly-fire', 'mechanics.command', 'passage.create', 'passage.visibility', 'passage.edit', 'passage.link', 'passage.remove', 'passage.use', 'ensure-player', 'admin.character.delete', 'token.move', 'token.mount', 'door.interact', 'rest.announce', 'item.category.create', 'item.template.delete', 'item.quick.create', 'item.equipment.create', 'item.equipment.update', 'item.equipment.set', 'item.equipment.set.delete', 'item.equipment.equip', 'item.vessel.request','item.vessel.resolve','item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate','item.template.create', 'item.template.update', 'item.spawn', 'item.move', 'item.configure', 'item.transfer', 'item.drop', 'item.pickup', 'item.loot', 'item.favorite.set', 'item.consume', 'item.effects.rest', 'item.destroy', 'tokens.layers', 'tokens.transform', 'token.clone', 'token.reinforce', 'token.conditions.update', 'character.conditions.update', 'light.carry', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond', 'token.roll', 'roll.reveal', 'combat.effect.remove', 'combat.effect.stack', 'combat.effect.periodic-hp', 'combat.dot.resolve', 'action.undo', 'token.attack', 'token.attack.oppose', 'token.attack.area.oppose', 'token.attack.resolve', 'token.attack.area.resolve', 'ping'],
             true
@@ -7898,6 +7979,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 'key' => $tokenKey,
                 'revision' => (int) ($records[$tokenKey]['revision'] ?? 0) + ($positionChanged ? 1 : 0),
             ];
+        } elseif ($command === 'ability.cooldown.start') {
+            $result = onlineStartAbilityCooldown($connection, $records, $pending, $identity, $arguments, $isGm);
         } elseif ($command === 'ability.resolve') {
             $result = onlineResolveAbilityCasting($connection, $records, $pending, $table, $identity, $arguments, $isGm);
         } elseif ($command === 'ability.mixture') {
@@ -7911,6 +7994,12 @@ function commandOnlineState(PDO $connection, array $configuration): never
             $result = onlineUseAbility($connection, $records, $pending, $table, $identity, $arguments, $isGm);
         } elseif ($command === 'ability.check.respond') {
             $result = onlineRespondStatCheck($connection, $records, $pending, $table, $identity, $arguments, $isGm);
+        } elseif ($command === 'stat.duel.start') {
+            try { $result = onlineStartStatDuel($connection,$records,$pending,$table,$identity,$arguments,$isGm); }
+            catch (RuntimeException $error) {
+                if (!in_array($error->getCode(),[400,403,404,409,423,429],true)) throw $error;
+                rejectOnlineCommand($connection,$error->getCode(),$error->getMessage(),'stat_duel_rejected');
+            }
         } elseif ($plannedStrikes) {
             $result = onlineExecutePlannedStrikes($connection, $records, $pending, $table, $identity, $arguments, $isGm);
             $commandActionAlreadyLogged = true;
@@ -8316,6 +8405,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 applyOnlineD100ResultToRoll($rolled, $outcome);
                 onlineRecordCharacterLuckD100($connection, $records, $pending, $identity, $rollCharacterId, $rolled, in_array($kind, ['damage', 'ability'], true));
                 $roll = onlineRollEntry($identity, $rolled, $label, (string) ($token['name'] ?? 'Token'), $outcome);
+                if ($kind === 'damage') $roll = onlineDamageRollPresentation([...$roll,'rollKind'=>'damage']);
                 onlineAwardNaturalJoker($connection,$records,$pending,$token,$roll,$outcome,$sceneId);
                 $roll['diceAppearance'] = onlineDiceAppearance($token, true, $character ?? null);
                 if ($tokenKey !== '' && !in_array($kind, ['damage', 'ability'], true)) {
@@ -8408,6 +8498,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     (string) ($character['name'] ?? 'Personnage'),
                     $outcome
                 );
+                if ($kind === 'damage') $roll = onlineDamageRollPresentation([...$roll,'rollKind'=>'damage']);
                 $activity = applicationDomainPayload($records, 'activity');
                 $rolls = is_array($activity['rolls'] ?? null) ? $activity['rolls'] : [];
                 array_unshift($rolls, $roll);
@@ -8750,13 +8841,18 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     $activity['attackReceipts'] = $retainedAttackReceipts;
                     $activityChanged = true;
                 }
+                $timerCountBefore = count($activity['actionTimers'] ?? []);
+                $removedByScene = array_map(static fn(array $ids): array => array_fill_keys($ids, true), $tokenIdsByScene);
+                $activity = applicationPruneRemovedTokenAbilityTimers($activity, $removedByScene, $deletedAt);
                 $timers = is_array($activity['actionTimers'] ?? null) ? $activity['actionTimers'] : [];
+                $removedTimerCount = $timerCountBefore - count($timers);
+                $activityChanged = $activityChanged || $removedTimerCount > 0;
                 $removedTimers = array_values(array_filter(
                     $timers,
                     static fn (mixed $timer): bool => is_array($timer) && (string) ($timer['characterId'] ?? '') === $characterId
                 ));
                 if ($removedTimers !== []) {
-                    $removedTimerCount = count($removedTimers);
+                    $removedTimerCount += count($removedTimers);
                     $removedTimerIds = array_fill_keys(array_map(
                         static fn (array $timer): string => (string) ($timer['id'] ?? ''),
                         $removedTimers
@@ -8869,7 +8965,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($command !== 'ability.mixture' || ($arguments['action'] ?? null) !== 'discard') {
+        if ($command !== 'ability.cooldown.start' && ($command !== 'ability.mixture' || ($arguments['action'] ?? null) !== 'discard')) {
             applicationDeferNewFatigue($connection,$pending,$records);
             applicationSettleOverdriveDebts($connection,$pending,$records);
             $targetScenes = [];
@@ -8909,7 +9005,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
         $publicResultRolls = applicationPublicResultRolls($result);
-        if (!$automaticRevealBatch && !$plannedStrikes && !$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond'], true) && ($result['check']['status']??'')!=='awaiting-validation' && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
+        if (!$automaticRevealBatch && !$plannedStrikes && !$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond','stat.duel.start'], true) && !in_array($result['check']['status']??'', ['awaiting-validation','awaiting-source-validation'], true) && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
             $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', onlineDiscordResultRollContent($result));
             $result['discordPosted'] = $discord['posted'];
             $result['discordError'] = $discord['error'];
@@ -8940,6 +9036,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
         if(!$isGm)$result=onlinePublicEnvironmentalResult($connection,$identity,$result);
+        $result = onlineWithoutStationCredit($result);
         sendJson(($result['pendingValidation'] ?? false) === true ? 202 : 200, ['ok' => true, 'revision' => $revision, ...$result]);
     } catch (Throwable $error) {
         if ($connection->inTransaction()) {
@@ -8947,6 +9044,17 @@ function commandOnlineState(PDO $connection, array $configuration): never
         }
         throw $error;
     }
+}
+
+function onlineWithoutStationCredit(array $result): array
+{
+    unset($result['manaceptionCredit']);
+    foreach (['attack','roll','damageRoll','operation','adjustment'] as $key)
+        if (is_array($result[$key] ?? null)) $result[$key] = onlineWithoutStationCredit($result[$key]);
+    foreach (['attacks','areaAttacks','rolls'] as $key)
+        foreach ($result[$key] ?? [] as $index => $entry)
+            if (is_array($entry)) $result[$key][$index] = onlineWithoutStationCredit($entry);
+    return $result;
 }
 
 function onlinePublicEnvironmentalResult(PDO $connection,array $identity,array $result):array {
@@ -9050,16 +9158,17 @@ function onlineEventReconnectDelayMilliseconds(string $connectionId): int
     return 250 + ($value % 651);
 }
 
-function writeOnlineEvent(string $event, array $payload, ?int $id = null): void
+function writeOnlineEvent(string $event, array $payload, ?int $id = null, bool $flush = true): void
 {
     if ($id !== null) {
         echo 'id: ' . max(0, $id) . "\n";
     }
     echo 'event: ' . $event . "\n";
     echo 'data: ' . json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n\n";
+    if (!$flush) return;
     // Certains relais FastCGI ignorent flush() tant que leur tampon n'est pas
-    // rempli. Le commentaire SSE est ignoré par EventSource, mais garantit que
-    // chaque révision franchit immédiatement un tampon intermédiaire de 8 Kio.
+    // rempli. Le commentaire SSE fait franchir le tampon de 8 Kio au lot initial
+    // et aux événements qui arrivent séparément pendant le bail.
     echo ':' . str_repeat(' ', XAR_SSE_FLUSH_PADDING_BYTES) . "\n\n";
     if (ob_get_level() > 0) {
         @ob_flush();
@@ -9128,22 +9237,19 @@ function streamOnlineEvents(PDO $connection): never
     header('X-Accel-Buffering: no');
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: no-referrer');
-    echo ':' . str_repeat(' ', XAR_SSE_FLUSH_PADDING_BYTES) . "\n\n";
-    @flush();
-
     if ($currentRevision !== $knownRevision) {
-        writeOnlineEvent('revision', ['revision' => $currentRevision], $currentRevision);
+        writeOnlineEvent('revision', ['revision' => $currentRevision], $currentRevision, flush: false);
     }
     $diagnosticCollection = diagnosticCollectionSignal($identity);
     writeOnlineEvent('presence', [
         'presence' => $presence,
         ...($diagnosticCollection === null ? [] : ['diagnosticCollection' => $diagnosticCollection]),
-    ]);
+    ], flush: false);
     $takeoverAt = dateTimestamp($identity['takeover_requested_at'] ?? null);
     if (backendSessionNeedsHandoff($identity)) {
-        writeOnlineEvent('session-takeover', ['reason' => 'backend-update']);
+        writeOnlineEvent('session-takeover', ['reason' => 'backend-update'], flush: false);
     } elseif ($takeoverAt >= time() - 30) {
-        writeOnlineEvent('session-takeover', ['reason' => 'new-login']);
+        writeOnlineEvent('session-takeover', ['reason' => 'new-login'], flush: false);
     }
     writeOnlineEvent('heartbeat', ['at' => (int) floor(microtime(true) * 1000)]);
     $knownRevision = $currentRevision;

@@ -111,6 +111,60 @@ foreach ([true,false] as $hasOtherCombatant) {
         'A crossing receipt retry does not change the source combat again');
 }
 
+foreach ([[true, 2, 12, 3], [true, 31, 12, 3], [true, 31, 9, 0], [false, 1, 12, 0]] as [$inCombat, $arrivalRound, $ready, $remaining]) {
+    $crossing = fixture();
+    $crossing->put('map:scene-one', $map);
+    $crossing->put('map:scene-two', $map);
+    $cloneId = 'token-independent';
+    $cloneKey = 'token:scene-one:' . $cloneId;
+    $clone = [...$crossing->payload($cloneKey), 'x' => 21, 'y' => 20, 'controllerPlayerId' => 'account-player'];
+    $crossing->put($cloneKey, $clone);
+    $crossing->put('token-index:scene-one', ['order' => [$cloneId, 'token-player', 'token-monster']]);
+    $crossing->put('initiative:scene-one', [
+        'active' => true, 'combatId' => 'departure-battle', 'round' => 9,
+        'order' => [$cloneId, 'token-player'], 'currentIndex' => 0, 'turnSerial' => 11,
+    ]);
+    $arrivalCombat = $inCombat ? 'arrival-battle' : '';
+    $crossing->put('initiative:scene-two', [
+        'active' => $inCombat, 'combatId' => $arrivalCombat, 'round' => $arrivalRound,
+        'order' => [], 'currentIndex' => 0, 'turnSerial' => 7,
+    ]);
+    $cooldown = [
+        'id' => 'clone-passage-cooldown', 'label' => 'Recharge fictive', 'abilityId' => 'ability-one',
+        'tokenId' => $cloneId, 'characterId' => '', 'sceneId' => 'scene-one', 'visibility' => 'private',
+        'cooldown' => 4, 'cooldownActive' => true, 'usedRound' => 8, 'readyRound' => $ready,
+        'combatId' => 'departure-battle', 'combatUseLimit' => 3, 'combatUseCount' => 2,
+        'restRecharge' => 'long', 'restUseLimit' => 3, 'restUseCount' => 1,
+        'turnKey' => 'departure-turn', 'useCount' => 2, 'reusableInTurn' => true,
+    ];
+    $modelCooldown = [...$cooldown, 'id' => 'model-passage-cooldown', 'tokenId' => '', 'characterId' => 'character-player'];
+    $duplicateIdCooldown = [...$cooldown, 'id' => 'remote-passage-cooldown', 'sceneId' => 'other-scene'];
+    $activity = $crossing->payload('activity');
+    $activity['actionTimers'] = [$cooldown, $modelCooldown, $duplicateIdCooldown];
+    $crossing->put('activity', $activity);
+    requireTactical(runCommand($crossing, 'passage.create', $command, true)->status === 200,
+        'The clone uses a passage created through the normal command');
+    $args = [
+        'requestId' => 'clone-with-cooldown-passage', 'sceneId' => 'scene-one', 'passageId' => 'entrance',
+        'expectedRevision' => 1, 'tokenId' => $cloneId, 'expectedX' => 21, 'expectedY' => 20,
+    ];
+    $travel = runCommand($crossing, 'passage.use', $args);
+    $movedAt = $crossing->payload('token:scene-two:' . $cloneId)['_movedAt'] ?? 0;
+    $expectedTimer = [
+        ...$cooldown, 'sceneId' => 'scene-two', 'usedRound' => $arrivalRound, 'readyRound' => $arrivalRound + $remaining,
+        'cooldown' => $remaining, 'cooldownActive' => $remaining > 0, 'combatId' => '',
+        'combatUseCount' => 0, 'reusableInTurn' => false, 'turnKey' => '', 'useCount' => 0,
+        'updatedAt' => gmdate('c', intdiv($movedAt, 1000)),
+    ];
+    requireTactical($travel->status === 200
+        && $crossing->payload('activity')['actionTimers'] === [$expectedTimer, $modelCooldown, $duplicateIdCooldown],
+        'Moving a clone rebases only its remaining recharge, retains its rest uses and clears the previous combat quota: '.json_encode($travel->body));
+    $revision = $crossing->revision;
+    requireTactical((runCommand($crossing, 'passage.use', $args)->body['deduplicated'] ?? false)
+        && $crossing->revision === $revision && $crossing->payload('activity')['actionTimers'][0] === $expectedTimer,
+        'A replayed crossing leaves the rebased cooldown untouched');
+}
+
 $valid=$command['endpoints'][0];$valid['revision']=1;$valid['destination']=null;
 foreach(['12',NAN,INF] as $invalid){try{normalizePassages([[...$valid,'x'=>$invalid]]);throw new LogicException('Invalid coordinate accepted');}catch(RuntimeException $error){requireTactical($error->getCode()===400,'Passage coordinates require finite JSON numbers');}}
 requireTactical(normalizeApplicationMapLights([['id'=>'flame','x'=>20,'y'=>30,'name'=>'Flamme','icon'=>'flame']])[0]['icon']==='flame','The native light normalizer preserves the crackling flame model');

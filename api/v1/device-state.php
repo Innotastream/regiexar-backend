@@ -16,6 +16,7 @@ require_once __DIR__.'/attack-enhancements.php';
 require_once __DIR__.'/device-items.php';
 require_once __DIR__.'/contact-effect-zones.php';
 require_once __DIR__.'/poison-runtime.php';
+require_once __DIR__.'/manaception.php';
 
 // Native PHP counterpart of public/device-state.js. Storage and dice are
 // supplied by the authority inside its existing transaction/clock lock.
@@ -99,6 +100,13 @@ function dsStore(mixed $value): array {
     if(array_key_exists('spellFields',$value))$value['spellFields']=applicationSpellFields($value['spellFields']);
     if(array_key_exists('contactZones',$value))$value['contactZones']=applicationContactZones($value['contactZones']);
     if(array_key_exists('drowCoatings',$value))$value['drowCoatings']=applicationDrowCoatings($value['drowCoatings']);
+    if (array_key_exists('pendingStationMana', $value)) {
+        if (!is_array($value['pendingStationMana'])) dsError('La réserve de mana tellurique est invalide.');
+        foreach ($value['pendingStationMana'] as $unitId => $mana) {
+            if (!preg_match('/^[A-Za-z0-9_-]{1,180}$/D', (string) $unitId)
+                || !dsNumber($mana) || $mana < 0 || $mana > XAR_STATION_MANA_MAX) dsError('La réserve de mana tellurique est invalide.');
+        }
+    }
     $ids=[];
     foreach ($value['devices'] as $entry) {
         if (!is_string($entry['id']??null) || isset($ids[$entry['id']]) || !is_int($entry['revision']??null) || $entry['revision']<1
@@ -178,10 +186,11 @@ function dsProvider(array $store,array $source,array $map,string $sceneId,callab
     }
     usort($found,static fn($a,$b)=>($a['distance']<=>$b['distance'])?:strcmp($a['id'],$b['id'])); return $found[0]['index']??null;
 }
-function dsPayMana(array &$state,array &$store,array &$owner,?array $token,int|float $value,array $context): array {
-    if(!is_finite((float)$value)||$value<0||$value>1000000000||floor($value*2)!==$value*2.0)dsError('Montant de mana invalide.'); $index=$token?dsProvider($store,$token,$state['map'],$state['activeSceneId'],$context['direct']??static fn()=>true):null;
-    if($index!==null) { $device=&$store['devices'][$index]; if($device['mana']<$value) dsError('La batterie à portée ne contient pas assez de mana.'); $device['mana']-=$value; $device['revision']++; return ['kind'=>'battery','deviceId'=>$device['id'],'value'=>$value]; }
-    dsResource($state,$owner,'mana',-$value); return isset($owner['resources'])?['kind'=>'character','characterId'=>$owner['id'],'value'=>$value]:['kind'=>'token','tokenId'=>$owner['id'],'sceneId'=>$state['activeSceneId'],'value'=>$value];
+function dsPayPersonalMana(array &$state,array &$owner,int|float $value): array {
+    if(!is_finite((float)$value)||$value<0||$value>1000000000||floor($value*2)!==$value*2.0)dsError('Montant de mana invalide.');
+    if($value>0)dsResource($state,$owner,'mana',-$value);
+    if(isset($owner['resources'])&&($owner['unitKind']??'')!=='token')return ['kind'=>'character','characterId'=>$owner['id'],'value'=>$value];
+    return ['kind'=>'token','tokenId'=>$owner['unitTokenId']??$owner['id'],'sceneId'=>$owner['unitSceneId']??$state['activeSceneId'],'value'=>$value];
 }
 function dsBombCount(array $state,array $store,string $id): int {
     $ids=[]; foreach($store['devices'] as $device) if($device['definition']['kind']==='explosive') $ids[$device['itemId']]=true;
@@ -221,7 +230,7 @@ function dsAssertDeploymentLimit(array $store,string $ownerId,array $ability):vo
 function dsDeployment(array &$state,array &$store,array $actor,array $owner,array $token,array $ability,array $args,array $context,array &$effects): array {
     dsAssertDeploymentLimit($store,$owner['id'],$ability);
     $definition=dsDefinition($ability['device']); $extra=match($definition['kind']) {
-        'battery'=>['mana'=>0], 'dome'=>['mode'=>dsDomeMode($args,$definition),'channelCount'=>0,'activeTurns'=>0,'lastChannelTurn'=>null],
+        'battery'=>['mana'=>$store['pendingStationMana'][$owner['id']] ?? 0], 'dome'=>['mode'=>dsDomeMode($args,$definition),'channelCount'=>0,'activeTurns'=>0,'lastChannelTurn'=>null],
         'beam'=>['mana'=>0,'participants'=>array_map(static fn($id)=>['characterId'=>$id,'status'=>'pending'],$args['participantCharacterIds']),'mark'=>$args['mark'],'waitingForConsent'=>true],
         'structure'=>['status'=>'preparing','controlOnly'=>true,'variantId'=>applicationQuoteStructureSize($definition,$args)['variantId'],...(array_key_exists('structureSize',$args)?['structureSize'=>applicationQuoteStructureSize($definition,$args)['size']]:[]),'preparationRemainingTurns'=>$definition['preparationTurns']],default=>[] };
     if ($definition['kind'] === 'dome') {
@@ -232,6 +241,8 @@ function dsDeployment(array &$state,array &$store,array $actor,array $owner,arra
     $device=dsAppend($store,['id'=>($context['id'])('device'),'revision'=>1,'status'=>'active','creatorCharacterId'=>$owner['id'],'controllerAccountId'=>$owner['ownerPlayerId']?:$actor['id'],
         'sourceTokenId'=>$token['id'],'abilityId'=>$ability['id'],'ability'=>$ability,'name'=>$ability['name'],'image'=>dsImage($ability['image']??''),'sceneId'=>$state['activeSceneId'],'x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground','definition'=>$definition,
         'activatedRound'=>(int)($state['initiative']['round']??1),'activatedTurn'=>(int)($state['initiative']['turnSerial']??0),...$extra,...($definition['kind']==='dome'&&$extra['mode']==='carried'?['x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground']:dsPlacement($state,$actor,$token,$definition,$args,$context))]);
+    if ($definition['kind'] === 'battery' && isset($store['pendingStationMana'][$owner['id']]))
+        unset($store['pendingStationMana'][$owner['id']]);
     if($definition['kind']==='structure'&&empty($state['initiative']['active'])){$i=dsIndex($store['devices'],$device['id']);$store['devices'][$i]['preparationRemainingTurns']=0;applicationCompleteFixedStructure($state,$store['devices'][$i],$effects,$context);return $store['devices'][$i];}
     return $device;
 }
@@ -361,7 +372,7 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         if(dsBombCount($state,$store,$owner['id'])+$reserved+$quantity>$definition['maximumInventory']) dsError('Le nombre maximal de bombes dans cet inventaire est atteint.');
         $token=!empty($args['sourceTokenId'])?dsToken($state,$owner,$args):null;
         if($state['initiative']['active']??false){if(!$token)dsError('Placez votre personnage avant une fabrication en combat.');dsTurn($state,$actor,$token);}
-        $cost=$quantity*$definition['craftManaCost'];$trial=$state;$trialStore=$store;$trialOwner=$owner;dsPayMana($trial,$trialStore,$trialOwner,$token,$cost,$context);
+        $cost=$quantity*$definition['craftManaCost'];$trial=$state;$trialOwner=$owner;dsPayPersonalMana($trial,$trialOwner,$cost);
         $request=['id'=>$id('craft'),'status'=>'pending','characterId'=>$owner['id'],'controllerAccountId'=>$owner['ownerPlayerId']?:$actor['id'],'ability'=>$ability,'sourceTokenId'=>$token['id']??'','sceneId'=>$sceneId,'quantity'=>$quantity,'cost'=>$cost,'requestedAt'=>$now];
         $store['craftRequests'][]=$request; $result=['craftRequestId'=>$request['id'],'pendingGmApproval'=>true,'quantity'=>$quantity,'manaCost'=>$cost];
     } elseif($command==='craft.resolve') {
@@ -373,7 +384,7 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
             if(dsBombCount($state,$store,$owner['id'])+$request['quantity']>$definition['maximumInventory']) dsError('L’inventaire a changé : le nombre maximal de bombes serait dépassé.');
             if(($request['sceneId']??$sceneId)!==$sceneId)dsError('La scène de cette fabrication a changé.');
             $token=!empty($request['sourceTokenId'])?dsToken($state,$owner,['sourceTokenId'=>$request['sourceTokenId']]):null;
-            dsPayMana($state,$store,$owner,$token,$request['cost'],$context); $state['items']=normalizeItemStore($state['items']??null); $existingTemplate=null;
+            dsPayPersonalMana($state,$owner,$request['cost']); $state['items']=normalizeItemStore($state['items']??null); $existingTemplate=null;
             foreach($state['items']['templates'] as $template) if($template['kind']==='object' && ($template['sourceAbilityId']??'')===$ability['id'] && ($template['creatorCharacterId']??'')===$owner['id']) {$existingTemplate=$template;break;}
             $templateId=$existingTemplate['id']??$id('template');
             if($existingTemplate===null) $state['items']['templates'][]=['id'=>$templateId,'kind'=>'object','name'=>availableItemName($state['items'],$ability['name']),'description'=>'Bombe fabriquée et validée par le MJ.','image'=>'','sourceAbilityId'=>$ability['id'],'creatorCharacterId'=>$owner['id']]; $itemIds=[];
@@ -550,9 +561,10 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         if(!in_array($args['statId']??'', $device['definition']['firingStats'],true)) dsError('Choisissez une statistique de tir valide.',400);
         $spent=dsAmount($args['mana']??null,$device['definition']['infusion']['minimumMana']); $ammo=-1;
         if(($owner['resources']['maxMana']??0)<=0)dsError('Ce personnage doit posséder du mana pour utiliser le lanceur.');
+        applicationAssertInfusionManaLimit($spent, $owner['resources']['maxMana']);
         foreach($state['items']['instances']??[] as $i=>$item) if($item['templateId']===$device['definition']['ammoTemplateId'] && $item['location']['kind']==='inventory' && $item['location']['characterId']===$device['creatorCharacterId']) {$ammo=$i;break;}
         if($ammo<0) dsError('Le créateur ne possède plus de carreau dans son inventaire.');
-        dsPayMana($state,$store,$owner,$token,$spent,$context);
+        dsPayPersonalMana($state,$owner,$spent);
         rememberLinkedItemStock($state['items'],unitById($state,$device['creatorCharacterId'],false),$state['items']['instances'][$ammo]['templateId']);
         $item=&$state['items']['instances'][$ammo]; $item['location']=['kind'=>'consumed','characterId'=>$device['creatorCharacterId']]; $item['revision']++;
         $effects[]=['type'=>'attack','sourceCharacterId'=>$owner['id'],'sourceTokenId'=>$token['id'],'targetTokenId'=>$args['targetTokenId']??'','statId'=>$args['statId'],'name'=>$device['name'],'projectile'=>$device['definition']['projectile'],'opposed'=>($args['opposed']??true)!==false,
@@ -565,7 +577,7 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         $itemIndex=dsIndex($state['items']['instances']??[],$device['itemId']); $item=&$state['items']['instances'][$itemIndex];
         if($itemIndex<0 || $item['location']['kind']!=='inventory'||$item['location']['characterId']!==$owner['id']) dsError('Cet exemplaire n’est plus dans votre inventaire.'); dsTurn($state,$actor,$token);
         $delay=dsAmount($args['delay']??null,$device['definition']['minimumDelay']); if($delay>$device['definition']['maximumDelay']||!dsNumber($args['x']??null)||!dsNumber($args['y']??null)||$args['x']<0||$args['x']>100||$args['y']<0||$args['y']>100) dsError('Choisissez une position et un délai valides.',400);
-        $cast=($context['cast'])($state,$store,$owner,$token,$device['ability'],$args); persistUnitResources($state,$owner); $result=['cast'=>$cast]; $item['location']=['kind'=>'consumed','characterId'=>$owner['id']]; $item['revision']++;
+        $cast=($context['cast'])($state,$store,$owner,$token,$device['ability'],$args,false); persistUnitResources($state,$owner); $result=['cast'=>$cast]; $item['location']=['kind'=>'consumed','characterId'=>$owner['id']]; $item['revision']++;
         if($cast['pendingGmApproval']??false) {$device['status']='awaiting-launch';$device['revision']++;$store['pendingRolls'][]=['id'=>$id('validation'),'type'=>'bomb','cast'=>$cast,'ownerId'=>$owner['id'],'tokenId'=>$token['id'],'deviceId'=>$device['id'],'ability'=>$device['ability'],'args'=>$args,'sceneId'=>$sceneId];}
         else dsCompleteBomb($device,$state,$token,$args,$cast['success']);
     } elseif($command==='dome.stop') {
@@ -830,14 +842,14 @@ function applicationAdvanceDevicesForClock(array $state,array $previous,array $c
             && (($device['lastChannelCombatId'] ?? '') !== $channelCombatId
                 || ((int) ($device['lastChannelRound'] ?? 0) < $channelRound && ($device['lastChannelTurn'] ?? null) !== $serial));
         if(!$rewound&&$device['definition']['kind']==='dome'&&$token&&($manual||$newChannelTurn)) {
-            $device['activeTurns']++;$device['lastChannelTurn']=$current['turnSerial'];
+            $device['activeTurns']++;$device['lastChannelTurn']=$serial;
             if(($device['mode']??'carried')!=='placed'){$device['x']=$token['x'];$device['y']=$token['y'];$device['layerId']=$token['layerId']??'ground';}
             $device['lastChannelCombatId']=$channelCombatId;
             if (!$manual) $device['lastChannelRound'] = $channelRound;
             $pending=false;foreach($store['pendingRolls'] as $entry)if(($entry['deviceId']??'')===$device['id']&&$entry['type']==='channel')$pending=true;
             if($device['activeTurns']+1>=$device['definition']['channelStartTurn']&&!$pending) {
                 try {
-                    dsPayMana($state,$store,$owner,$token,$device['definition']['channelManaCost'],$context);$device['channelCount']++;
+                    dsPayPersonalMana($state,$owner,$device['definition']['channelManaCost']);$device['channelCount']++;
                     $cast=($context['roll'])($state,$owner,$token,$device['definition']['channelStatId'],-$device['channelCount']*$device['definition']['penaltyIncrement'],$device['name'].' · Canalisation');
                     if($cast['pendingGmApproval'])$store['pendingRolls'][]=['id'=>($context['id'])('validation'),'type'=>'channel','ownerId'=>$owner['id'],'tokenId'=>$token['id'],'sceneId'=>$sceneId,'deviceId'=>$device['id'],'cast'=>$cast];
                     elseif(!$cast['success'])$device['status']='stopped';

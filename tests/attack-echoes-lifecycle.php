@@ -136,6 +136,7 @@ $character=$db->payload('character:character-player');
 $character['abilities'][0]['attackEnhancement']['trigger']='melee-weapon';
 $character['abilities'][]=['id'=>'weapon-skill','name'=>'Compétence avec arme','effect'=>'damage','formula'=>'999','damageType'=>'physical','castingStatId'=>'','useWeaponDamage'=>true];
 $character['weaponText'].=' · Arc 1d4';
+$character['stats']['dexterity']=100;
 $character['weaponAttacks'][]=['id'=>'weapon-2','formula'=>'1d4','damageType'=>'physical','projectile'=>true];
 $db->put('character:character-player',$character);echoCast($db);
 foreach([['weapon','weapon-1','',true],['ability','spell','',false],['ability','weapon-skill','weapon-1',true],['weapon','weapon-2','',false],['ability','weapon-skill','weapon-2',false]] as $case){

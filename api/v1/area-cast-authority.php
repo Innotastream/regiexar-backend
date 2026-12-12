@@ -15,7 +15,7 @@ function onlineBeginAreaCastGate(PDO $connection,array &$records,array &$pending
     if(count($activity['pendingAttacks']??[])>=XAR_PENDING_ATTACK_MAXIMUM||count($receipts)>=XAR_ATTACK_RECEIPT_MAXIMUM)throw new RuntimeException('La file des attaques est pleine.',409);
     $castingPlan['deferCue']=true;
     $infusion = onlineDeviceInfusion($connection, $records, $pending, $identity, ['infusion'=>applicationSpellInfusion($ability)],
-        $arguments, $source, (int) $castingPlan['manaCost']);
+        $arguments, $source, $castingPlan);
     if (($infusion['damage'] ?? 0) > 0) {
         $damageComponents = applicationInfusedDamageComponents($damageComponents, $damageFormula, $damageType, $infusion['damage']);
         $damageFormula = applicationCombinedDamageFormula($damageComponents);
@@ -215,7 +215,7 @@ function onlineResolveAreaCastGate(PDO $connection,array &$records,array &$pendi
         return ['attack'=>$attack,'areaAttacks'=>applicationAttackFamilyChildren($connection,$activity,$attack['id'],['areaGateParentId']),
             'deduplicated'=>true];
     }
-    $sceneId=$attack['sceneId'];$children=[];$canFire=$arguments['decision']==='approve'&&($attack['areaGate']['chanceOutcome']['code']??'')!=='critical-failure';
+    $sceneId=$attack['sceneId'];$children=[];$damageBatches=[];$canFire=$arguments['decision']==='approve'&&($attack['areaGate']['chanceOutcome']['code']??'')!=='critical-failure';
     $restored=[];
     if ($legacyCriticalFailure) {
         $restored=onlineRestoreConsumedElementalBreathPotion($connection,$records,$pending,$attack);
@@ -259,15 +259,17 @@ function onlineResolveAreaCastGate(PDO $connection,array &$records,array &$pendi
         $targets = onlineCurrentChanceConeTargets($connection, $records, $pending, $attack, $ability, $source, $tokens, $map);
         if(count($activity['pendingAttacks']??[])-1+count($allowed)>XAR_PENDING_ATTACK_MAXIMUM||count($activity['attackReceipts']??[])+count($targets)>XAR_ATTACK_RECEIPT_MAXIMUM)throw new RuntimeException('La file des attaques est pleine.',409);
         $enemyVisualMap = applicationEnemyAttackVisualSource($source) ? [...$map, 'tokens'=>$tokens] : null;
+        $sharedDamageBatch = count($targets)>1 ? onlineSharedAttackDamageBatch($attack,$damageBatches) : null;
         foreach($targets as $target){
             $controller=onlineTokenControllerIdFromRecords($connection,$records,$target);
             $child=$attack;foreach(['areaGate','cast','areaAnchorOnly','validationKind','deferredAbilityCast','hitRoll'] as $key)unset($child[$key]);
             $child['areaGateParties']=['sourceUnitId'=>$attack['areaGate']['sourceUnitId'],'targetUnitId'=>$attack['areaGate']['targetUnitIds'][$target['id']]];
             $child=[...$child,'id'=>'attack-'.randomToken(12),'requestId'=>'area-'.randomToken(12),'targetTokenId'=>$target['id'],'targetName'=>$target['name'],'defenderAccountId'=>$controller,'areaGateParentId'=>$attack['id'],'opposed'=>in_array($target['id'],$allowed,true)&&(float)($target['hp']??0)>0,'defenseStatId'=>'character-stat-agility','defenseRollMode'=>'normal','hit'=>['outcome'=>['automatic'=>true,'success'=>true,'code'=>'success','label'=>'SOUFFLE','requiresGmValidation'=>false]],'damage'=>[],'finalDamage'=>0];
+            if ($sharedDamageBatch !== null) $child += ['sharedDamageBatchId'=>$sharedDamageBatch['id'],'sharedDamageAnchorId'=>$attack['id']];
             if (onlineWantsTotalOpposition($arguments)) $child['oppositionMode'] = 'total';
             if($child['opposed']){$child['status']='awaiting-opposition';$activity['pendingAttacks'][]=$child;}
             else{
-                $result=onlineRollAttackDamage($child,$target,null,onlineAttackEnhancementState($connection,$records,$pending,$sceneId),$source);$summary=$result['damage'];$rolled=$result['rolled'];$roll=onlineRollEntry($identity,$rolled,$ability['name'].' · Dégâts',$source['name']);$roll['visibility']='gm';$roll['revealed']=false;
+                $result=onlineRollAttackDamage($child,$target,null,onlineAttackEnhancementState($connection,$records,$pending,$sceneId),$source,$sharedDamageBatch['draws']??null);$summary=$result['damage'];$rolled=$result['rolled'];$roll=onlineRollEntry($identity,$rolled,$ability['name'].' · Dégâts',$source['name']);$roll['visibility']='gm';$roll['revealed']=false;
                 $child['damageRoll']=$roll;$child['damage']=[...$summary,'formula'=>$roll['formula'],'breakdown'=>$roll['breakdown'],'rollId'=>$roll['id'],'total'=>$roll['total'],'rollMode'=>$roll['rollMode'],'selectedIndex'=>$roll['selectedIndex']];$child['finalDamage']=$summary['finalDamage'];
                 if($child['finalDamage']>0){$health=applyOnlineAttackDamage($connection,$records,$pending,onlineTokenDomainKey($sceneId,$target['id']),$target,$child['finalDamage'],true,[...$summary,'damageType'=>$child['damageType']]);$child=onlineRecordAttackGuard($child,$health);$child['status']=$health['appliedDamage']>0?'applied':'blocked';}else $child['status']='blocked';
                 $child = onlineFinalizeAttackDamageRoll($child);
@@ -290,6 +292,7 @@ function onlineResolveAreaCastGate(PDO $connection,array &$records,array &$pendi
     foreach ($activity['attackReceipts'] as &$receipt) {
         if (($receipt['attack']['id'] ?? '') !== $attack['id']) continue;
         $receipt['attack'] = $attack;
+        if ($damageBatches !== []) $receipt['sharedDamageBatches'] = array_column($damageBatches,'draws','id');
         $receipt['expiresAt'] = $attack['resolvedAt'] + XAR_ATTACK_RECEIPT_TTL_MILLISECONDS;
         break;
     }

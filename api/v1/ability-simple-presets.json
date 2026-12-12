@@ -1,4 +1,14 @@
 {
+  "ability-ada1c512-1a87-455b-8d87-8ff014b57c78": {
+    "presetId": "leihr-surcharge-mana",
+    "revision": 1,
+    "effect": "damage",
+    "values": {
+      "infusion": {"version": 1, "enabled": true, "ratio": 1, "minimumMana": 0, "refundOnMiss": true},
+      "manaDamageRatio": 0.5,
+      "description": "Agilité ou Intelligence. Dégâts de l’arme choisie, plus les dégâts purs de l’infusion selon le ratio du tireur. L’infusion est remboursée à l’échec initial. La cible perd en mana la moitié des PV effectivement perdus, dans la limite de sa réserve. La cible est étourdie 1 tour si elle échoue en Force ; si elle résiste ou est insensible, elle est immobilisée 2 tours."
+    }
+  },
   "ability-d4fe4e60-f96e-4c0d-9f5a-280aead0846a": {
     "presetId": "poison-brew-dexterity",
     "revision": 1,

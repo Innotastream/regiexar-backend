@@ -7,6 +7,11 @@ function applicationPassiveSource(array $source,array $state=[]):array {
  return $source;
 }
 function applicationEnabledPassives(array $source,array $state,string $kind):array{return array_values(array_filter(applicationConfiguredPassiveAbilities(applicationPassiveSource($source,$state)),static fn($p)=>$p['enabled']&&$p['kind']===$kind));}
+const XAR_MANACEPTION_MAGIC_RESISTANCE = 10;
+function applicationMagicResistanceWithManaception(array $source, array $state = [], mixed $baseResistance = null): int {
+ $base = normalizeOnlineMagicResistance($baseResistance ?? $source['magicArmor'] ?? 0)['percent'];
+ return applicationEnabledPassives($source,$state,'manaception') !== [] ? max($base,XAR_MANACEPTION_MAGIC_RESISTANCE) : $base;
+}
 function applicationTraditionalHealingOnly(array $source, array $state = []): bool {
  return applicationEnabledPassives($source,$state,'traditional-healing-only') !== [];
 }
@@ -45,14 +50,36 @@ function applicationPassiveInfusion(?array $definition,array $source=[],array $s
 function applicationCombatInfusion(?array $definition, array $source = [], array $state = []): ?array {
  return applicationEnabledPassives($source,$state,'infusion-forbidden')!==[] ? null : applicationPassiveInfusion($definition,$source,$state);
 }
+const XAR_MAX_INFUSION_MANA = 1000000;
+
+function applicationInfusionManaLimit(mixed $maxMana): int {
+ if (!is_numeric($maxMana) || !is_finite((float) $maxMana) || $maxMana <= 0) return 0;
+ return intdiv((int) min(XAR_MAX_INFUSION_MANA * 5, floor((float) $maxMana)), 5);
+}
+
+function applicationAssertInfusionManaLimit(int $value, mixed $maxMana): void {
+ $limit = applicationInfusionManaLimit($maxMana);
+ if ($value > $limit) {
+  throw new RuntimeException('L’infusion est limitée à 20 % du mana maximal de l’unité, soit ' . $limit . ' mana.', 400);
+ }
+}
 function applicationPassiveRangedAttackPenalty(array $target,array $attack=[],array $state=[]):int {
  if(($attack['reach']??'')!=='ranged'&&($attack['projectile']??false)!==true)return 0;
  $penalty=0;foreach(applicationEnabledPassives($target,$state,'ranged-target-evasion') as $p)$penalty=max($penalty,$p['thresholdPenalty']);return $penalty;
 }
+function applicationPoisonResilience(array $source, array $state = []): array {
+ $passives = applicationEnabledPassives($source,$state,'poison-resilience');
+ return [
+  'percent'=>max([0,...array_column($passives,'percent')]),
+  'durationReduction'=>max([0,...array_column($passives,'durationReduction')]),
+ ];
+}
 function applicationPassiveEffectTurns(array $source,int $turns,array $context=[],array $state=[]):int {
  $reduction=0;foreach(applicationEnabledPassives($source,$state,'effect-resistance') as $p)if(applicationPassiveEffectMatches($p,$context)&&(($context['harmful']??true)!==false||$p['affectBeneficial']))$reduction=max($reduction,$p['durationReduction']);
- if($turns>0&&($context['harmful']??true)!==false&&($context['family']??applicationEffectFamily($context))==='poison'
-    &&applicationEnabledPassives($source,$state,'poison-resilience')!==[])return max(1,$turns-max(1,$reduction));
+ if($turns>0&&($context['harmful']??true)!==false&&($context['family']??applicationEffectFamily($context))==='poison'){
+  $poisonReduction=applicationPoisonResilience($source,$state)['durationReduction'];
+  if($poisonReduction>0)return max(1,$turns-max($poisonReduction,$reduction));
+ }
  return max(0,$turns-$reduction);
 }
 function applicationPassiveDamageReduction(array $source,int $damage,array $context=[],array $state=[]):array {

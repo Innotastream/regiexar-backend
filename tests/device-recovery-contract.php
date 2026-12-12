@@ -190,11 +190,12 @@ requireDevice(publicDeviceStore(['devices'=>[$beam]],null,$characters,['sceneId'
 
 $beamDb=new MemoryConnection(array_map(static fn(array $entry):array=>$entry['payload'],$gmFixture->domains));$beamDb->mediaObjects=$gmFixture->mediaObjects;
 $beamDb->put('devices',dsEmpty());$beamDb->put('items',['version'=>1,'templates'=>[],'instances'=>[]]);$beamDb->put('initiative:scene-one',['active'=>false,'round'=>1,'turnSerial'=>0,'order'=>[]]);
-$c=$beamDb->payload('character:character-player');$c['resources']['mana']=40;$c['abilities'][]=['id'=>'recovery-beam','name'=>'Rayon de récupération fictif','effect'=>'device','formula'=>'0','castingStatId'=>'','manaCost'=>0,'fatigueCost'=>15,'device'=>dsDefinition(['kind'=>'beam'])];$beamDb->put('character:character-player',$c);
+$c=$beamDb->payload('character:character-player');$c['resources']['mana']=40;$c['resources']['maxMana']=100;$c['abilities'][]=['id'=>'recovery-beam','name'=>'Rayon de récupération fictif','effect'=>'device','formula'=>'0','castingStatId'=>'','manaCost'=>0,'fatigueCost'=>15,'device'=>dsDefinition(['kind'=>'beam'])];$beamDb->put('character:character-player',$c);
 $deployed=deviceCommand($beamDb,'device.deploy',['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>'recovery-beam','mark'=>['x'=>90,'y'=>50]]);
 requireDevice($deployed->status===200,'Native beam deployment for recovery');
 $bid=$deployed->body['deviceId'];
-requireDevice(deviceCommand($beamDb,'beam.consent',['deviceId'=>$bid,'characterId'=>'character-player','approve'=>true,'expectedMana'=>40])->status===200,'Native beam accepts the personal contribution');
+requireDevice(deviceCommand($beamDb,'beam.consent',['deviceId'=>$bid,'characterId'=>'character-player','approve'=>true,'expectedMana'=>40])->status===200,
+    'Native beam accepts its forty-mana contribution even when ordinary infusion is limited to twenty.');
 $beam=$beamDb->payload('devices')['devices'][dsDevice($beamDb->payload('devices'),$bid,false)];$beforeSheet=$beamDb->payload('character:character-player');
 requireDevice(deviceCommand($beamDb,'device.pack',['deviceId'=>$bid,'sourceTokenId'=>'token-player','expectedRevision'=>$beam['revision']])->status===200,'Native beam can be recovered before firing');
 requireDevice(deviceCommand($beamDb,'scene.advance',[],$gm)->status===200,'A turn can pass while the beam is in inventory');
@@ -272,4 +273,206 @@ foreach([1,3] as $duration){
  requireDevice(deviceCommand($immuneDb,'scene.advance',[],$gm)->status===200,'Manual immunity boundary advances through existing native damage engine');
  requireDevice($immuneDb->payload('token:scene-one:token-monster')['hp']===($duration>1?100:93)&&count($immuneDb->payload('activity')['damageOverTime'])===($duration>1?0:1),'Active or expiring immunity has the same order as an ordinary combat turn');
 }
+$capDb = new MemoryConnection($placedPayloads);
+$caster = $capDb->payload('character:character-player');
+$caster['resources']['mana'] = 24;
+$caster['resources']['maxMana'] = 24;
+$caster['abilities'][] = ['id'=>'fixture-bounded-battery','name'=>'Station fictive','effect'=>'device','formula'=>'0',
+    'castingStatId'=>'','manaCost'=>0,'fatigueCost'=>0,'cooldownRounds'=>0,'device'=>dsDefinition(['kind'=>'battery'])];
+$capDb->put('character:character-player',$caster);
+$capStation = deviceCommand($capDb,'device.deploy',['abilityId'=>'fixture-bounded-battery','characterId'=>'character-player','sourceTokenId'=>'token-player']);
+requireDevice($capStation->status===200 && isset($capStation->body['deviceId']), 'A battery is deployed by the owner: ' . $capStation->getMessage());
+$capStationId = $capStation->body['deviceId'];
+$charge = deviceCommand($capDb,'battery.charge',['deviceId'=>$capStationId,'sourceTokenId'=>'token-player','mana'=>10]);
+requireDevice($charge->status===200 && $charge->body['batteryMana']===20,
+    'Battery conversion may charge ten mana even with an infusion limit of four: ' . $charge->getMessage());
+$beforeCap = $capDb->domains;
+$denied = deviceCommand($capDb,'launcher.fire',[...$infusionFire,'requestId'=>'fixture-cap-launcher-04']);
+requireDevice($denied->status===400 && str_contains($denied->getMessage(),'soit 4 mana') && $capDb->domains===$beforeCap,
+    'A full battery cannot satisfy the launcher minimum when the shooter max mana allows only four.');
+$caster = $capDb->payload('character:character-player');
+$caster['resources']['maxMana'] = 29;
+$capDb->put('character:character-player',$caster);
+$beforeCap = $capDb->domains;
+$denied = deviceCommand($capDb,'launcher.fire',[...$infusionFire,'requestId'=>'fixture-cap-launcher-06','mana'=>6]);
+requireDevice($denied->status===400 && str_contains($denied->getMessage(),'soit 5 mana') && $capDb->domains===$beforeCap,
+    'Twenty per cent of twenty-nine mana floors to five and refusal spends neither ammunition nor battery.');
+$shot = deviceCommand($capDb,'launcher.fire',[...$infusionFire,'requestId'=>'fixture-cap-launcher-05']);
+$currentDevices = $capDb->payload('devices');
+requireDevice($shot->status===200 && $shot->body['manaSpent']===5
+    && $currentDevices['devices'][dsDevice($currentDevices,$capStationId)]['mana']===20
+    && $capDb->payload('character:character-player')['resources']['mana']===9,
+    'The exact personal infusion cap is accepted and paid by the shooter, beside a charged battery.');
+
+function stationPaymentFixture(array $baseline, string $stationId, int $personalMana, int $stationMana, array $ability = []): MemoryConnection
+{
+    $db = new MemoryConnection(array_map(static fn(array $entry): array => $entry['payload'], $baseline));
+    $sheet = $db->payload('character:character-player');
+    $sheet['resources']['mana'] = $personalMana;
+    $sheet['resources']['maxMana'] = 100;
+    if ($ability !== []) $sheet['abilities'][] = $ability;
+    $db->put('character:character-player', $sheet);
+    $devices = $db->payload('devices');
+    $devices['devices'][dsDevice($devices, $stationId)]['mana'] = $stationMana;
+    $db->put('devices', $devices);
+    return $db;
+}
+
+function stationPaymentBalances(MemoryConnection $db, string $stationId): array
+{
+    $devices = $db->payload('devices');
+    return [(float) $db->payload('character:character-player')['resources']['mana'],
+        (float) $devices['devices'][dsDevice($devices, $stationId)]['mana']];
+}
+
+$blockedFireDb = stationPaymentFixture($beforeCap, $capStationId, 4, 20);
+$unchanged = $blockedFireDb->domains;
+$blockedFire = deviceCommand($blockedFireDb, 'launcher.fire', [...$infusionFire, 'requestId'=>'fixture-personal-empty-launcher']);
+requireDevice($blockedFire->status===409 && $blockedFireDb->domains===$unchanged,
+    'The stationary launcher cannot use a charged station to cover missing personal mana or consume a bolt on refusal.');
+
+$infusedSpell = ['id'=>'station-payment-spell','name'=>'Sort infusé de recette','effect'=>'damage','formula'=>'7',
+    'damageType'=>'physical','manaCost'=>6,'castingStatId'=>'','rangeCells'=>20,
+    'infusion'=>['version'=>1,'enabled'=>true,'ratio'=>1,'minimumMana'=>0,'refundOnMiss'=>true]];
+$attackArgs = ['sceneId'=>'scene-one','sourceTokenId'=>'token-player','targetTokenId'=>'token-monster','attackKind'=>'ability',
+    'attackId'=>$infusedSpell['id'],'opposed'=>false,'infusionMana'=>5];
+foreach ([[5,6,5,200,0,0],[4,20,5,409,4,20],[20,5,5,409,20,5],[0,6,0,200,0,0]] as [$mana,$battery,$infusionMana,$status,$manaAfter,$batteryAfter]) {
+    $spellDb = stationPaymentFixture($beforeCap,$capStationId,$mana,$battery,$infusedSpell);
+    $unchanged = $spellDb->domains;
+    $request = [...$attackArgs,'infusionMana'=>$infusionMana,'requestId'=>'fixture-personal-spell-'.randomToken(12)];
+    $attack = runCommand($spellDb,'token.attack',$request);
+    requireDevice($attack->status===$status && stationPaymentBalances($spellDb,$capStationId)=== [(float)$manaAfter,(float)$batteryAfter]
+        && ($status===200 || $spellDb->domains===$unchanged),
+        'The caster pays only the optional bonus, the charged station pays only the initial cost, and refusal is atomic: '.json_encode($attack->body));
+    if ($status===200) {
+        $replay=runCommand($spellDb,'token.attack',$request);
+        requireDevice($replay->status===200 && !empty($replay->body['deduplicated'])
+            && stationPaymentBalances($spellDb,$capStationId)=== [(float)$manaAfter,(float)$batteryAfter],
+            'Replaying a split attack does not debit either balance twice.');
+    }
+}
+
+$infusedHeal = [...$infusedSpell,'id'=>'station-payment-heal','name'=>'Soin infusé de recette','effect'=>'healing','healingFormula'=>'7'];
+$healArgs = ['sceneId'=>'scene-one','sourceTokenId'=>'token-player','targetTokenId'=>'token-player','abilityId'=>$infusedHeal['id'],'infusionMana'=>5];
+foreach ([[5,6,200,0,0],[4,20,409,4,20]] as [$mana,$battery,$status,$manaAfter,$batteryAfter]) {
+    $healDb = stationPaymentFixture($beforeCap,$capStationId,$mana,$battery,$infusedHeal);
+    $sheet = $healDb->payload('character:character-player');
+    $sheet['resources']['hp'] = 20;
+    $sheet['resources']['maxHp'] = 100;
+    $healDb->put('character:character-player',$sheet);
+    $unchanged = $healDb->domains;
+    $heal = runCommand($healDb,'ability.use',[...$healArgs,'requestId'=>'fixture-personal-heal-'.randomToken(12)]);
+    requireDevice($heal->status===$status && stationPaymentBalances($healDb,$capStationId)=== [(float)$manaAfter,(float)$batteryAfter]
+        && ($status===200 ? $healDb->payload('character:character-player')['resources']['hp']==37 : $healDb->domains===$unchanged),
+        'Healing uses the same fixed/personal split and refuses a missing personal bonus atomically: '.json_encode($heal->body));
+}
+
+$manualHeal = [...$infusedHeal,'manualD100'=>true];
+foreach (['approve','reject'] as $decision) {
+    $healDb = stationPaymentFixture($beforeCap,$capStationId,5,6,$manualHeal);
+    $heal = runCommand($healDb,'ability.use',[...$healArgs,'requestId'=>'fixture-personal-heal-'.randomToken(12)]);
+    requireDevice($heal->status===202 && $heal->body['cast']['manaSpent']===11 && stationPaymentBalances($healDb,$capStationId)===[0.0,0.0],
+        'Both reserves are charged exactly once when a healing launch waits for the MJ: '.json_encode($heal->body));
+    $resolution = ['requestId'=>'fixture-personal-resolve-'.randomToken(12),'validationId'=>$heal->body['validation']['id'],
+        'decision'=>$decision,'confirmed'=>true,'outcomeCode'=>'failure'];
+    $resolved=runCommand($healDb,'ability.resolve',$resolution,true,'account-gm');
+    $expected=$decision==='approve'?[5.0,0.0]:[5.0,6.0];
+    requireDevice($resolved->status===200 && stationPaymentBalances($healDb,$capStationId)===$expected,
+        'A confirmed miss only refunds personal infusion; rejection refunds both original reserves: '.json_encode($resolved->body));
+    requireDevice(runCommand($healDb,'ability.resolve',$resolution,true,'account-gm')->status===200
+        && stationPaymentBalances($healDb,$capStationId)===$expected,'Replaying the MJ decision does not issue another refund.');
+}
+
+foreach ([true,false] as $controlled) {
+    $cloneDb=stationPaymentFixture($beforeCap,$capStationId,25,6);
+    $cloneId='fixture-station-independent';
+    $cloneKey='token:scene-one:'.$cloneId;
+    $cloneDb->put($cloneKey,['id'=>$cloneId,'name'=>'Clone fictif','characterId'=>'character-player','followCharacter'=>false,
+        'independent'=>true,'cloneSourceTokenId'=>'token-player','controllerPlayerId'=>$controlled?'account-player':null,
+        'x'=>25,'y'=>50,'layerId'=>'ground','hp'=>50,'maxHp'=>50,
+        'mana'=>$controlled?5:11,'maxMana'=>100,'abilities'=>[$infusedSpell],'passiveAbilities'=>[]]);
+    requireDevice(validApplicationTokenDomain($cloneDb->payload($cloneKey)),'The independent fixture is a valid persisted token.');
+    $tokenIndex=$cloneDb->payload('token-index:scene-one');
+    $tokenIndex['order'][]=$cloneId;
+    $cloneDb->put('token-index:scene-one',$tokenIndex);
+    $records=applicationDomainRecords($cloneDb);
+    $state=onlineDeviceState($cloneDb,$records,[]);
+    $projection=publicDeviceStore($state['devices'],null,$state['characters'],['sceneId'=>'scene-one','layerId'=>'ground',
+        'telluricMap'=>$state['map'],'clearlyVisibleTokenIds'=>['token-player',$cloneId]],static fn():bool=>true);
+    $stationVisual=array_column($projection['telluricVisuals']??[],null,'id')[$capStationId]??[];
+    requireDevice(in_array($cloneId,$stationVisual['linkTokenIds']??[],true)===$controlled
+        && in_array('token-player',$stationVisual['linkTokenIds']??[],true),
+        'The Stream station links a player and their controlled clone but ignores an uncontrolled mana-using NPC.');
+    $cast=runCommand($cloneDb,'token.attack',[...$attackArgs,'sourceTokenId'=>$cloneId,'requestId'=>'fixture-station-clone-'.randomToken(12)],true,'account-gm');
+    requireDevice($cast->status===200 && $cloneDb->payload($cloneKey)['mana']===0
+        && stationPaymentBalances($cloneDb,$capStationId)===[25.0,$controlled?0.0:6.0],
+        'The GM can cast with a player-controlled clone using the station for the spell. An uncontrolled NPC pays the full attempt: '.json_encode($cast->body));
+}
+
+$missedSpell=false;
+for ($attempt=0;$attempt<20&&!$missedSpell;$attempt++) {
+    $missDb=stationPaymentFixture($beforeCap,$capStationId,5,6,[...$infusedSpell,'castingStatId'=>'character-stat-intelligence']);
+    $sheet=$missDb->payload('character:character-player');
+    $sheet['stats']['intelligence']=1;
+    $missDb->put('character:character-player',$sheet);
+    $miss=runCommand($missDb,'token.attack',[...$attackArgs,'requestId'=>'fixture-station-miss-'.randomToken(12)]);
+    requireDevice($miss->status===200,'The ordinary attack with a characteristic reaches its actual casting roll: '.json_encode($miss->body));
+    if (($miss->body['cast']['success']??true)===false) {
+        requireDevice(stationPaymentBalances($missDb,$capStationId)===[5.0,0.0],
+            'The missed targeted attack refunds optional mana to the payer and keeps its station-paid spell cost.');
+        $missedSpell=true;
+    }
+}
+requireDevice($missedSpell,'A missed targeted attack was exercised with isolated native dice.');
+
+$refundDb=stationPaymentFixture($beforeCap,$capStationId,25,6);
+$refundToken='private-station-refund-clone';
+$refundKey='token:scene-two:'.$refundToken;
+$refundDb->put('token-index:scene-two',['order'=>[$refundToken]]);
+$refundDb->put($refundKey,['id'=>$refundToken,'name'=>'Clone hors diffusion','followCharacter'=>false,'independent'=>true,
+    'characterId'=>'character-player','controllerPlayerId'=>'account-player','x'=>25,'y'=>50,'layerId'=>'ground',
+    'hp'=>50,'maxHp'=>50,'mana'=>2,'maxMana'=>100]);
+$records=applicationDomainRecords($refundDb);
+$pending=[];
+onlineDeviceRefund($refundDb,$records,$pending,['kind'=>'token','sceneId'=>'scene-two','tokenId'=>$refundToken,'value'=>5]);
+requireDevice(($pending[$refundKey]['payload']['mana']??0)==7
+    && !isset($pending['character:character-player']) && !isset($pending['devices']) && !isset($pending['table']),
+    'The token refund credits its recorded private scene and leaves both the station and original sheet untouched.');
+
+$craftAbility=['id'=>'station-payment-craft','name'=>'Fabrication fictive','effect'=>'device','formula'=>'0','castingStatId'=>'',
+    'manaCost'=>3,'device'=>dsDefinition(['kind'=>'explosive','craftManaCost'=>10])];
+$craftDb=stationPaymentFixture($beforeCap,$capStationId,9,20,$craftAbility);
+$craftArgs=['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>$craftAbility['id'],'quantity'=>1];
+$unchanged=$craftDb->domains;
+requireDevice(deviceCommand($craftDb,'craft.request',$craftArgs)->status===409 && $craftDb->domains===$unchanged,
+    'A station cannot make an unaffordable craft request admissible.');
+$craftDb=stationPaymentFixture($beforeCap,$capStationId,13,20,$craftAbility);
+$request=deviceCommand($craftDb,'craft.request',$craftArgs);
+requireDevice($request->status===200 && stationPaymentBalances($craftDb,$capStationId)===[13.0,20.0],
+    'A craft request validates personal mana without charging it before approval.');
+$approved=deviceCommand($craftDb,'craft.resolve',['craftRequestId'=>$request->body['craftRequestId'],'approve'=>true],$gm);
+requireDevice($approved->status===200 && stationPaymentBalances($craftDb,$capStationId)===[3.0,20.0],
+    'The approved craft pays the maker and leaves the station unchanged.');
+$craftDevices=$craftDb->payload('devices');
+$bomb=array_values(array_filter($craftDevices['devices'],static fn(array $device): bool => $device['definition']['kind']==='explosive'))[0];
+$launched=deviceCommand($craftDb,'bomb.launch',['deviceId'=>$bomb['id'],'characterId'=>'character-player','sourceTokenId'=>'token-player',
+    'delay'=>2,'x'=>45,'y'=>50]);
+requireDevice($launched->status===200 && stationPaymentBalances($craftDb,$capStationId)===[0.0,20.0],
+    'Using a crafted bomb pays its configured cost personally despite the nearby station: '.json_encode($launched->body));
+
+$domeAbility=['id'=>'station-payment-dome','name'=>'Dôme fictif','effect'=>'device','formula'=>'0','castingStatId'=>'',
+    'manaCost'=>6,'device'=>dsDefinition(['kind'=>'dome','channelStartTurn'=>2,'channelManaCost'=>4])];
+foreach ([3,4] as $mana) {
+    $domeDb=stationPaymentFixture($beforeCap,$capStationId,$mana,20,$domeAbility);
+    $dome=deviceCommand($domeDb,'device.deploy',['abilityId'=>$domeAbility['id'],'characterId'=>'character-player','sourceTokenId'=>'token-player']);
+    requireDevice($dome->status===200 && stationPaymentBalances($domeDb,$capStationId)===[(float)$mana,14.0],
+        'Initial casting of a deployable spell can still draw its configured mana cost from the station: '.json_encode($dome->body));
+    $advanced=deviceCommand($domeDb,'scene.advance',[],$gm);
+    $devices=$domeDb->payload('devices');
+    $field=$devices['devices'][dsDevice($devices,$dome->body['deviceId'],false)];
+    requireDevice($advanced->status===200 && stationPaymentBalances($domeDb,$capStationId)===[$mana===3?3.0:0.0,14.0]
+        && ($mana===3 ? $field['status']==='stopped' && $field['channelCount']===0 : $field['channelCount']===1),
+        'The next channel pays only personal mana, or stops on insufficient reserve without charging the station: '.json_encode($advanced->body));
+}
+
 echo json_encode(['ok'=>true,'checks'=>$deviceChecks],JSON_UNESCAPED_UNICODE).PHP_EOL;

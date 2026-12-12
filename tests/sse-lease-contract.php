@@ -20,7 +20,7 @@ final class LeaseStatement extends PDOStatement {
     public function __construct() {}
     public function execute(?array $params=null): bool { return true; }
     public function bindValue(string|int $param, mixed $value, int $type=PDO::PARAM_STR): bool { return true; }
-    public function fetchColumn(int $column=0): mixed { return 8; }
+    public function fetchColumn(int $column=0): mixed { return in_array($GLOBALS['sseCase'], ['quiet', 'catchup'], true) ? 7 : 8; }
     public function fetchAll(int $mode=PDO::FETCH_DEFAULT, mixed ...$args): array { return []; }
     public function rowCount(): int { return 1; }
 }
@@ -31,7 +31,7 @@ final class LeasePdo extends PDO {
 }
 if (($argv[1] ?? '') === '--stream') {
     $GLOBALS['sseCase'] = $argv[2] ?? 'idle';
-    $_GET=['connectionId'=>rtrim(strtr(base64_encode(str_repeat('f',16)),'+/','-_'),'='),'revision'=>'7'];
+    $_GET=['connectionId'=>rtrim(strtr(base64_encode(str_repeat('f',16)),'+/','-_'),'='),'revision'=>$GLOBALS['sseCase'] === 'catchup' ? '6' : '7'];
     $_SERVER['REQUEST_METHOD']='GET';
     streamOnlineEvents(new LeasePdo());
 }
@@ -40,7 +40,7 @@ function checkLease(bool $value, string $message): void {
     if (!$value) throw new RuntimeException($message); $GLOBALS['checks']++;
 }
 checkLease(XAR_SSE_STREAM_LIFETIME_SECONDS <= 0.75, 'FastCGI lease is bounded independently of reconnect jitter.');
-foreach (['idle','handoff','unauthenticated'] as $case) {
+foreach (['idle','handoff','quiet','catchup','unauthenticated'] as $case) {
     $started=microtime(true);
     $process=proc_open([PHP_BINARY,__FILE__,'--stream',$case],[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes);
     if (!is_resource($process)) throw new RuntimeException('Fixture child unavailable');
@@ -52,8 +52,19 @@ foreach (['idle','handoff','unauthenticated'] as $case) {
         checkLease(str_contains($output,'ERROR 401 authentication_required') && !str_contains($output,'event:'),'An invalid session cannot open the stream.');
         continue;
     }
-    checkLease(str_contains($output,'event: heartbeat') && str_contains($output,'event: reconnect'),'The relay can keep downstream connected while rotating upstream.');
-    checkLease(substr_count($output,'event: revision')===1 && str_contains($output,'id: 8'),'A revision during the lease is delivered once with its read cursor.');
-    if ($case==='handoff') checkLease(str_contains($output,'event: session-takeover'),'Backend handoff remains visible immediately.');
+    preg_match_all('/^event: ([a-z-]+)\r?$/m', $output, $events);
+    $expectedEvents = match ($case) {
+        'quiet' => ['presence', 'heartbeat', 'reconnect'],
+        'catchup' => ['revision', 'presence', 'heartbeat', 'reconnect'],
+        'handoff' => ['presence', 'session-takeover', 'heartbeat', 'revision', 'reconnect'],
+        default => ['presence', 'heartbeat', 'revision', 'reconnect'],
+    };
+    checkLease($events[1] === $expectedEvents, 'Startup and live events keep their order and the relay can reconnect.');
+    if ($case !== 'quiet') {
+        checkLease(str_contains($output, 'id: ' . ($case === 'catchup' ? '7' : '8')), 'The revision keeps its read cursor.');
+    }
+    $paddingBlocks = substr_count($output, ':' . str_repeat(' ', XAR_SSE_FLUSH_PADDING_BYTES));
+    checkLease($paddingBlocks === (in_array($case, ['quiet', 'catchup'], true) ? 2 : 3),
+        'Initial events share one FastCGI flush and subsequent revisions flush independently.');
 }
 echo 'Baux SSE PHP : '.$checks." contrôles réussis.\n";

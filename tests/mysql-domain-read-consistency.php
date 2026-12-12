@@ -119,6 +119,28 @@ try {
     sqlSnapshotCheck($project(playerApplicationStateRecord($reader)['state'])['map']['passages'][0]['destinationLabel']
         === 'Col ancien · Étage · Le col', 'Secret preparation resolves the departure from the published map');
     require_once __DIR__.'/../api/v1/legacy-scene-identities.php';
+    $linkedScenes = ['scene-linked-one', 'scene-linked-two'];
+    $put('scene-index', ['order' => $linkedScenes]);
+    foreach ($linkedScenes as $sceneId) {
+        foreach ([
+            'scene:' . $sceneId => ['metadata' => ['id' => $sceneId, 'name' => $sceneId]],
+            'token-index:' . $sceneId => ['order' => ['same-linked-pawn']],
+            'token:' . $sceneId . ':same-linked-pawn' => [
+                'id' => 'same-linked-pawn', 'characterId' => 'character-player', 'followCharacter' => true,
+            ],
+        ] as $key => $payload) {
+            $insert->execute([$key, json_encode($payload, JSON_THROW_ON_ERROR)]);
+        }
+    }
+    $reader->exec('SET SESSION innodb_lock_wait_timeout = 1');
+    $writer->beginTransaction();
+    try {
+        domainClockRecord($writer, true);
+        sqlSnapshotCheck(repairLegacySceneIdentities($reader, []) === 0 && !$reader->inTransaction(),
+            'Legitimate linked copies never wait for the concurrent writer when no repair is possible');
+    } finally {
+        $writer->rollBack();
+    }
     $guard = ['id'=>'legacy-guard','name'=>'Guard','layerId'=>'ground','followCharacter'=>false,'x'=>10,'y'=>20,'size'=>40,'hp'=>30,'maxHp'=>40];
     $put('scene-index', ['order'=>['scene-one','scene-copy','scene-pending','scene-invalid']]);
     $put('token-index:scene-one', ['order'=>['token-player','token-monster','legacy-guard']]);
@@ -141,7 +163,18 @@ try {
     ] as $key=>$payload) $insert->execute([$key,json_encode($payload, JSON_THROW_ON_ERROR)]);
     $writer->exec("UPDATE application_domains SET created_at='2026-11-01 00:00:00' WHERE domain_key='token:scene-one:legacy-guard'");
     $writer->exec("UPDATE application_domains SET created_at='2026-10-01 00:00:00' WHERE domain_key='token:scene-orphan:legacy-guard'");
-    $put('activity', ['pendingAttacks'=>[['sceneId'=>'scene-pending']]]);
+    $legacyTimers = [];
+    foreach (['scene-one', 'scene-copy', 'scene-pending', 'scene-invalid'] as $sceneId) {
+        $legacyTimers[$sceneId] = [
+            'id' => 'recharge-'.$sceneId, 'sceneId' => $sceneId, 'tokenId' => 'legacy-guard', 'characterId' => '',
+            'abilityId' => 'legacy-skill', 'cooldown' => 3, 'usedRound' => 1, 'readyRound' => 4,
+            'restRecharge' => 'long', 'restUseCount' => 1,
+        ];
+    }
+    $put('activity', [
+        'pendingAttacks' => [['sceneId'=>'scene-pending']], 'actionTimers' => array_values($legacyTimers),
+        'actionTimerTombstones' => [], 'mapPings' => [], 'attackReceipts' => [], 'shortcuts' => [], 'rolls' => [],
+    ]);
     $beforeRepair = domainClockRecord($writer)['globalRevision'];
     sqlSnapshotCheck(sqlSnapshotResponse($writer,0)['revision'] === $beforeRepair + 1, 'Initial authorized MJ read commits the idle copy repair');
     $afterRepair = applicationDomainRecords($writer);
@@ -158,6 +191,9 @@ try {
     sqlSnapshotCheck(applicationDomainPayload($afterRepair, 'token:scene-invalid:legacy-guard')['sizeCategory'] === 'broken-old-preset'
         && applicationDomainPayload($afterRepair,'token-index:scene-invalid')['order'] === ['legacy-guard'],
         'An incompatible legacy document is preserved and cannot block repairs in other scenes');
+    $legacyTimers['scene-copy']['tokenId'] = $copy;
+    sqlSnapshotCheck(applicationDomainPayload($afterRepair, 'activity')['actionTimers'] === array_values($legacyTimers),
+        'The repaired clone keeps its cooldown and the original, protected and incompatible scenes retain theirs');
     sqlSnapshotCheck(repairLegacySceneIdentities($writer,[]) === 0 && domainClockRecord($writer)['globalRevision'] === $beforeRepair+1,
         'Reopening the same table does not change its identity again');
     $writer->beginTransaction();

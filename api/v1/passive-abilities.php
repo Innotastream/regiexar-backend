@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/character-statistics.php';
+require_once __DIR__.'/unit-authority.php';
 function applicationPassivePresets():array {static $presets=null;return $presets??=json_decode((string)file_get_contents(__DIR__.'/passive-ability-presets.json'),true,512,JSON_THROW_ON_ERROR);}
 function applicationPassiveKinds():array {return [
  'stat-roll-option'=>['name'=>'Option de jet de caractéristique','description'=>'Propose un jet particulier sur la caractéristique configurée, avec amélioration de résultat ou avantage.'],
@@ -9,7 +10,10 @@ function applicationPassiveKinds():array {return [
  'poison-resilience'=>['name'=>'Manipulatrice de poison','description'=>'Ajoute 25 points de résistance au poison. Les poisons reçus durent un tour de moins, pour une durée minimale d’un tour.'],
  'effect-resistance'=>['name'=>'Résistance aux effets reçus','description'=>'Réduit les dégâts et la durée des familles d’effets ou des consommables configurés.'],
  'ranged-target-evasion'=>['name'=>'Malus des attaques à distance reçues','description'=>'Réduit le seuil des attaques à distance dirigées contre cette unité.'],
+ 'social-duel-disadvantage'=>['name'=>'Désavantage en duel de Social','description'=>'Les hommes ont un désavantage à leur jet de Social en opposition avec cette unité.'],
+ 'perception-target-penalty'=>['name'=>'Malus de Perception des ennemis','description'=>'Réduit le seuil des jets de Perception des ennemis qui ciblent cette unité.'],
  'infusion-efficiency'=>['name'=>'Efficacité des infusions','description'=>'Améliore le ratio des infusions déjà autorisées par les attaques et compétences.'],
+ 'manaception'=>['name'=>'Manaception','description'=>'Porte la résistance magique à 10 % minimum. La Station tellurique de l’unité reçoit le mana absorbé.'],
  'infusion-forbidden'=>['name'=>'Infusion interdite','description'=>'Cette unité ne peut pas infuser de mana dans ses compétences ou attaques.'],
  'traditional-healing-only'=>['name'=>'Circuit magique détruit','description'=>'Seuls les soins traditionnels, comme le repos et les soins médicaux, restaurent ses PV.'],
  'magic-healing-damage'=>['name'=>'Soins magiques inversés','description'=>'Les soins magiques reçus deviennent des dégâts magiques.'],
@@ -29,7 +33,12 @@ function applicationPassiveAbilities(mixed $v):array {
   if($e['kind']==='opportunity-attack'){$p['reachMode']=($e['reachMode']??'')==='fixed'?'fixed':'weapon';$p['reachCells']=applicationPassiveNumber($e['reachCells']??null,1,20,1);$p['statId']=in_array($e['statId']??'',applicationStatIds(),true)?$e['statId']:'character-stat-force';}
   if($e['kind']==='ability-fatigue-surcharge')$p['amount']=applicationPassiveNumber($e['amount']??null,0,100,1);
   if($e['kind']==='ranged-target-evasion')$p['thresholdPenalty']=applicationPassiveNumber($e['thresholdPenalty']??null,0,100,10);
+  if($e['kind']==='perception-target-penalty')$p['thresholdPenalty']=applicationPassiveNumber($e['thresholdPenalty']??null,0,100,20);
   if($e['kind']==='infusion-efficiency')$p['ratio']=applicationPassiveNumber($e['ratio']??null,1,100,2);
+  if($e['kind']==='poison-resilience'){
+   $p['percent']=applicationPassiveNumber($e['percent']??null,0,100,25);
+   $p['durationReduction']=applicationPassiveNumber($e['durationReduction']??null,0,20,1);
+  }
   if($e['kind']==='stat-roll-option'){
    if(!in_array($e['statId']??'',applicationStatIds(),true))throw new RuntimeException('Choisissez la caractéristique de ce passif.',400);
    $p=[...$p,'statId'=>$e['statId'],'resultBonus'=>applicationPassiveNumber($e['resultBonus']??null,-100,100,0),'rollMode'=>in_array($e['rollMode']??'',['advantage','disadvantage'],true)?$e['rollMode']:'normal','rollLabel'=>substr((string)($e['rollLabel']??$e['name']??$kinds[$e['kind']]['name']),0,120),'choiceLabel'=>substr((string)($e['choiceLabel']??$e['name']??$kinds[$e['kind']]['name']),0,120)];
@@ -49,11 +58,32 @@ function applicationConfiguredPassiveAbilities(array $source):array {
  $values=applicationPassiveAbilities($source['passiveAbilities']??null);$origin=($source['characterId']??'')?:((($source['cloneSourceCharacterId']??'')?:($source['id']??'')));
  if(in_array($origin,['token-P-CK3ZtFhBidBd0rf3mlyA','unit_token-P-CK3ZtFhBidBd0rf3mlyA'],true))$origin='character-X4kmpvnbF9rQgNGc';
  $entries=applicationPassivePresets()[$origin]??[];
- $independent=($source['followCharacter']??true)===false||!empty($source['linkedTokenId'])||($source['independent']??false)===true||($source['independentClone']??false)===true||!empty($source['cloneSourceCharacterId'])&&($source['id']??'')!==$origin;
+ $independent=!empty($source['characterId'])&&!unitUsesCharacterSheet($source)||($source['followCharacter']??true)===false||!empty($source['linkedTokenId'])||($source['independent']??false)===true||($source['independentClone']??false)===true||!empty($source['cloneSourceCharacterId'])&&($source['id']??'')!==$origin;
  foreach(array_is_list($entries)?$entries:[$entries] as $preset){if($independent&&($preset['existingCloneDefault']??false)!==true)continue;$found=false;foreach($values as $value)if($value['id']===$preset['id']||!in_array($preset['kind'],['manual','stat-roll-option'],true)&&$value['kind']===$preset['kind']){$found=true;break;}if(!$found)$values[]=$preset;}
  return applicationPassiveAbilities($values);
 }
 function applicationHasPassive(array $source,string $kind):bool {foreach(applicationConfiguredPassiveAbilities($source) as $p)if($p['enabled']&&$p['kind']===$kind)return true;return false;}
+
+function applicationCharacterPassiveNotes(array $source): ?string
+{
+    $notes = is_string($source['passives'] ?? null) ? $source['passives'] : null;
+    if (($source['id'] ?? '') !== 'character-hira-59789447'
+        || ($source['independent'] ?? false) === true || ($source['independentClone'] ?? false) === true || $notes === null) return $notes;
+    $superseded = [
+        'Attirance Fatale,',
+        'Contorsionniste de niveau,',
+        'Sensation de flou: n’ai jamais là ou ont pensé (imprévisible)',
+        'Immunité aux poisons',
+    ];
+    $parts = preg_split('/(\r?\n[ \t]*\r?\n)/', $notes, -1, PREG_SPLIT_DELIM_CAPTURE);
+    $kept = [];
+    for ($index = 0; $index < count($parts); $index += 2) {
+        if (in_array(trim($parts[$index]), $superseded, true)) continue;
+        if ($kept !== []) $kept[] = $parts[$index-1];
+        $kept[] = $parts[$index];
+    }
+    return implode('', $kept);
+}
 
 function applicationLegacyMagicHealingClient(): bool
 {

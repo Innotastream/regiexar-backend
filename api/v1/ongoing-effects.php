@@ -110,6 +110,7 @@ function onlineTickManualHpEffect(PDO $connection, array &$records, array &$pend
     )['appliedDelta'] : 0;
     $label = $dot['label'] . ' · ' . abs($delta) . ' PV ' . ($dot['direction'] > 0 ? 'rendus' : 'retirés');
     $roll = onlineRollEntry($identity, $rolled, $label, (string) $target['name']);
+    if ($dot['direction'] < 0) $roll = onlineDamageRollPresentation($roll);
     $roll['rollerRole'] = 'gm';
     if (!empty($target['hidden'])) { $roll['visibility'] = 'gm'; $roll['revealed'] = false; }
     $roll['mapEvent'] = ['kind' => 'roll', 'label' => $dot['label'], 'value' => $rolled['total'], 'tokenId' => $target['id'],
@@ -302,7 +303,8 @@ function onlineCombatEffectCommand(PDO $connection, array &$records, array &$pen
         $healed = (int) ($health['appliedHealing'] ?? 0);
         $absorbed = (int) ($health['poisonConvertedDamage'] ?? 0);
         if($absorbed>0)$result['appliedHealing']=$healed;
-        $roll = onlineRollEntry($identity, $rolled, 'Fin de combat · ' . ($entry['label'] ?? 'Effet'), (string) $target['name']);
+        $roll = onlineDamageRollPresentation(onlineRollEntry($identity, $rolled, 'Fin de combat · ' . ($entry['label'] ?? 'Effet'), (string) $target['name']));
+        if (isset($health['manaceptionCredit'])) $roll['manaceptionCredit'] = $health['manaceptionCredit'];
         $roll['diceAppearance'] = onlineDiceAppearance($target, onlineTokenControllerIdFromRecords($connection, $records, $target) !== '');
         $roll['mapEvent'] = ['kind' => $absorbed>0?'roll':'damage', 'applied' => $applied > 0, 'value' => $absorbed>0?$healed:$applied, 'label' => $absorbed>0?'Corps toxique':($entry['label'] ?? 'Effet'),
             'targetTokenId' => $target['id'], 'anchorTokenId' => $target['id'], 'targetName' => $target['name'], 'sceneId' => $sceneId, 'layerId' => onlineTokenLayerId($target)];

@@ -307,20 +307,22 @@ $skillFixture->put('character:character-player', $skillCharacter);
 $skillRequest = [
     'sourceTokenId' => 'token-player', 'targetTokenId' => 'token-monster',
     'requestId' => 'weapon-skill-proof-0001', 'attackKind' => 'ability',
-    'attackId' => 'weapon-skill-proof', 'statId' => 'weapon-skill', 'weaponSkill' => 80,
+    'attackId' => 'weapon-skill-proof', 'statId' => 'character-stat-force',
     'opposed' => false,
 ];
-requireTactical(runCommand($skillFixture, 'token.attack', [...$skillRequest,
-    'requestId' => 'weapon-skill-proof-0002', 'weaponSkill' => 101])->status === 400,
-    'A forged weapon skill outside 0..100 is rejected.');
+$forgedSkill = runCommand($skillFixture, 'token.attack', [
+    ...$skillRequest, 'requestId' => 'weapon-skill-proof-0002', 'statId' => 'weapon-skill', 'weaponSkill' => 100,
+]);
+requireTactical($forgedSkill->status === 400 && $forgedSkill->body['code'] === 'attack_weapon_skill_removed',
+    'An ability cannot substitute a manual weapon skill for its casting statistic.');
 $skillResponse = runCommand($skillFixture, 'token.attack', $skillRequest);
 requireTactical($skillResponse->status === 200
     && ($skillResponse->body['cast']['outcome']['threshold'] ?? null) === 32
     && ($skillResponse->body['cast']['outcome']['fatigue']['before'] ?? null) === 80
     && ($skillResponse->body['cast']['outcome']['fatigue']['penalty'] ?? null) === 48,
-    'Weapon skill 80 at fatigue 98 uses the authoritative threshold 32 and exposes before/after.');
-requireTactical(runCommand($skillFixture, 'token.attack', [...$skillRequest, 'weaponSkill' => 81])->status === 409,
-    'The same attack receipt cannot replay with a changed weapon skill.');
+    'An explicitly cast ability keeps Force 80 and exposes the threshold 32 after fatigue.');
+requireTactical(runCommand($skillFixture, 'token.attack', [...$skillRequest, 'statId' => 'weapon-skill', 'weaponSkill' => 81])->status === 409,
+    'The same attack receipt cannot replay with a changed statistic.');
 
 // Exercise the player-account routes through the real command dispatcher. These
 // commands used to be covered only by source-pattern assertions in the Node suite.
@@ -1967,4 +1969,5 @@ require __DIR__ . '/celestial-serpent-cases.php';
 require __DIR__ . '/ability-gate-journal-cases.php';
 require __DIR__ . '/dynamic-items-cases.php';
 require __DIR__ . '/shared-character-abilities-cases.php';
+require __DIR__ . '/ability-manual-cooldown-cases.php';
 fwrite(STDOUT, 'Cycle tactique PHP 3.2.0 : ' . $GLOBALS['checks'] . " contrôles réussis\n");

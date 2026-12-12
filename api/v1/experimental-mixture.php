@@ -159,7 +159,7 @@ function onlineExperimentalMixtureDamage(
         $totals['healing'] += $hp['appliedHealing'] ?? 0;
         if ($hp === []) continue;
         $public = $publicSource && $visible($target);
-        $effectRoll = onlineRollEntry($identity, $rolled, $outcome['label'], (string) ($target['name'] ?? 'Cible'));
+        $effectRoll = onlineDamageRollPresentation(onlineRollEntry($identity, $rolled, $outcome['label'], (string) ($target['name'] ?? 'Cible')));
         $effectRoll = onlineAbilityRollVisibility($effectRoll, $source ?? [], $identity, $public, $sceneId, $source['id'] ?? '');
         if (!$public) {
             $effectRoll['visibility'] = 'gm';
@@ -168,6 +168,7 @@ function onlineExperimentalMixtureDamage(
         $damage = $hp['appliedDamage'] ?? 0;
         $healing = $hp['appliedHealing'] ?? 0;
         $effectRoll['damageMitigation'] = $hp['damageMitigation'];
+        if (isset($hp['manaceptionCredit'])) $effectRoll['manaceptionCredit'] = $hp['manaceptionCredit'];
         $effectRoll['mapEvent'] = ['kind'=>$damage>0?'damage':'roll','applied'=>$damage>0||$healing>0,'value'=>$damage>0?$damage:$healing,
             'label'=>$outcome['label'],'sceneId'=>$sceneId,'layerId'=>onlineTokenLayerId($target),
             'targetTokenId'=>$target['id'],'anchorTokenId'=>$target['id'],'targetName'=>$target['name'] ?? 'Cible'];
