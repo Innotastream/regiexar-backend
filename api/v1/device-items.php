@@ -69,6 +69,7 @@ function copyUnitInventory(array $state,array $source,array $target,callable $id
         $state['items']['instances'][]=$copy;$itemIds[]=$copy['id'];$itemMap[$item['id']]=$copy['id'];rememberLinkedItemStock($state['items'],$unit,$copy['templateId']);
         foreach($state['devices']['devices']??[] as $device)if(($device['itemId']??'')===$item['id']){
             if(count($state['devices']['devices'])>=1000)itemFailure('Le registre des dispositifs est plein.',429);
+            unset($device['packCycle']);
             $state['devices']['devices'][]=[...$device,'id'=>$id('device'),'itemId'=>$copy['id'],'revision'=>1,'status'=>$device['status']==='broken'?'broken':'inventory',
                 'creatorCharacterId'=>$targetId,'ownerUnitId'=>$targetId,'operatorCharacterId'=>$targetId,'controllerAccountId'=>$target['controllerPlayerId']??'','sourceTokenId'=>'',
                 'sceneId'=>$state['activeSceneId'],'layerId'=>$target['layerId']??'ground','x'=>$target['x'],'y'=>$target['y']];break;

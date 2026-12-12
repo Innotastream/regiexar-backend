@@ -112,6 +112,7 @@ jobs:
           php tests/device-roll-stock.php
           php tests/device-recovery-contract.php
           php tests/device-mana.php
+          php tests/stationary-launcher-placement.php
           php tests/manaception.php
           php tests/tactical-special-effects.php
           php tests/door-source-authority.php

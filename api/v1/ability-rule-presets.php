@@ -5,6 +5,7 @@ require_once __DIR__.'/ability-description-presets.php';
 require_once __DIR__.'/ability-messages.php';
 require_once __DIR__.'/path-strike-presets.php';
 require_once __DIR__.'/item-template-aliases.php';
+require_once __DIR__.'/stationary-launcher.php';
 const XAR_PRECISION_SERPENTAIRE_ID='ability-b7c57dd7-7a09-45aa-b5a0-7e1928a06066';
 function applicationSimpleAbilityPresets(): array
 {
@@ -89,6 +90,7 @@ function applicationConfiguredElementalBreath(array $source): array {
     return $source;
 }
 function applicationConfiguredAbilityRules(array $source): array {
+    $source = applicationConfiguredStationaryLauncherAbility($source);
     $source = applicationConfiguredElementalBreath(applicationConfiguredPrayerAbility($source));
     $presets = applicationSimpleAbilityPresets();
     $configured=applicationConfiguredStructureSizing(applicationConfiguredPathStrikeAbility(applicationConfiguredInclusiveFatigue(applicationConfiguredOppositionAbility($source))));$preset=$presets[$source['id']??'']??null;

@@ -4,6 +4,7 @@ require_once __DIR__ . '/character-statistics.php';
 require_once __DIR__ . '/area-cast-gate.php';
 require_once __DIR__.'/ability-costs.php';
 require_once __DIR__.'/timed-attack-penalty.php';
+require_once __DIR__.'/stationary-launcher.php';
 
 require_once __DIR__ . '/ability-validation.php';
 require_once __DIR__ . '/combat-round-lifecycle.php';
@@ -164,6 +165,7 @@ function applicationAbilityRestUsesByScene(array $timers, string $abilityId, arr
 
 function applicationAbilityCastingPlan(array $ability, array $source, string $sceneId, array $initiative, array $timers, ?string $legacyStatId = null, float $manaMultiplier = 1): array {
     if (!validApplicationAbilityCastingFields($ability)) throw new RuntimeException('ability_cast_invalid');
+    if (applicationIsStationaryLauncherAbility($ability)) $timers=[];
     $owner = applicationAbilityCastingOwner($source);
     $round = max(1, (int) ($initiative['round'] ?? 1));
     $remaining = 0; $useCount = 0; $reusableThisTurn = false; $turnKey = applicationAbilityTurnKey($initiative);

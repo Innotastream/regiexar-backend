@@ -188,6 +188,44 @@ try{
      &&applicationDomainPayload($records,'character:fixture-maker-character')['resources']['hp']===70
      &&applicationDomainPayload($records,'token:fixture-scene:fixture-maker-token')['hp']===70
      &&empty($devices['pendingStationMana']),'Both credits and HP debits persist on the same distant stored station and linked sheet.');
+
+ $launcher=['id'=>'sql-stationary-placement','revision'=>8,'status'=>'inventory','creatorCharacterId'=>$maker['id'],
+     'ownerUnitId'=>$maker['id'],'abilityId'=>'leihr-lanceur-stationnaire','name'=>'Lanceur stationnaire SQL',
+     'sceneId'=>'fixture-scene','layerId'=>'ground','x'=>1,'y'=>50,'definition'=>dsDefinition(['kind'=>'launcher']),
+     'itemId'=>'sql-stationary-placement-item'];
+ $held=applicationDomainPayload($records,'items');
+ $held['templates'][]=['id'=>'sql-stationary-placement-model','kind'=>'object','name'=>'Lanceur stationnaire SQL',
+     'sourceAbilityId'=>$launcher['abilityId'],'creatorCharacterId'=>$maker['id']];
+ $held['instances'][]=['id'=>$launcher['itemId'],'templateId'=>'sql-stationary-placement-model','revision'=>1,
+     'location'=>['kind'=>'inventory','characterId'=>$maker['id']]];
+ $devices['devices'][]=$launcher;
+ upsertApplicationDomain($db,'items',normalizeItemStore($held),80,null);
+ upsertApplicationDomain($db,'devices',$devices,80,null);
+ upsertApplicationDomain($db,'initiative:fixture-scene',['active'=>true,'combatId'=>'fixture-launcher-turn',
+     'round'=>1,'turnSerial'=>4,'order'=>['fixture-maker-token'],'currentIndex'=>0],80,null);
+ $place=['kind'=>'mechanics','gm'=>true,'command'=>'device.place','arguments'=>['deviceId'=>$launcher['id'],
+     'sourceTokenId'=>'fixture-maker-token','expectedRevision'=>$launcher['revision']]];
+ $db->beginTransaction();domainClockRecord($db,true);
+ $workers=[
+     startDeviceSqlWorker($schema,'stationary-placement-sql-one',$place),
+     startDeviceSqlWorker($schema,'stationary-placement-sql-two',$place),
+ ];
+ foreach($workers as $worker){fwrite($worker[1][0],"GO\n");fflush($worker[1][0]);}
+ $db->commit();$results=array_map('finishDeviceSqlWorker',$workers);$workers=[];
+ deviceSqlCheck(count(array_filter($results,static fn(array $reply):bool=>($reply['result']['launcherHandling']['fatigueGained']??0)===5))===1
+     &&count(array_filter($results,static fn(array $reply):bool=>($reply['status']??0)===409))===1,
+     'Only one concurrent redeployment of the same launcher can apply a fatigue debit.');
+ $records=applicationDomainRecords(devicesSqlConnection($schema));
+ $devices=applicationDomainPayload($records,'devices');
+ $placed=$devices['devices'][dsDevice($devices,$launcher['id'])];
+ $persisted=[
+     'cycle'=>$placed['packCycle']??null,'item'=>$placed['itemId'],
+     'sheetFatigue'=>applicationDomainPayload($records,'character:fixture-maker-character')['fatigue']['current']??null,
+     'tokenFatigue'=>applicationDomainPayload($records,'token:fixture-scene:fixture-maker-token')['fatigue']['current']??null,
+ ];
+ deviceSqlCheck(!empty($persisted['cycle']['placed'])&&$persisted['cycle']['turnSerial']===4&&$persisted['item']===$launcher['itemId']
+     &&$persisted['sheetFatigue']==5&&$persisted['tokenFatigue']==5,
+     'The single move, turn allowance and five fatigue persist together across SQL connections: '.json_encode($persisted));
  echo "Local MySQL device concurrency integration passed.\n";
 }finally{
  foreach($workers as [$process,$pipes]){foreach($pipes as $pipe)if(is_resource($pipe))fclose($pipe);if(is_resource($process)){proc_terminate($process);proc_close($process);}}

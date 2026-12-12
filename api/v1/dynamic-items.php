@@ -677,7 +677,9 @@ function onlineItemCommand(PDO $connection, array &$records, array &$pending, ar
                 : onlineMapMovementVisibility($connection, $records, $state['map'], $identity['id'], $sceneId);
         }
         $applied = applyDynamicItemCommand($state, ['id' => $identity['id'], 'role' => $isGm ? 'gm' : 'player'], $command, $args, ['id'=>static fn($prefix)=>$prefix.'-'.randomToken(16),'visible'=>static fn($point)=>$isGm||$itemVisible($point['x'],$point['y']),'direct'=>'onlineDeviceDirect','rollRecord'=>static fn($rolled,$label,$name)=>onlineRollEntry($identity,$rolled,$label,$name),'rollFormula'=>static fn($formula,$label,$name)=>onlineRollEntry($identity,onlineRollFormula($formula),$label,$name),'rollDie'=>static function($sides,$label,$name)use($identity){$n=random_int(1,$sides);return onlineRollEntry($identity,['formula'=>'1d'.$sides,'total'=>$n,'breakdown'=>(string)$n],$label,$name);}]);
-        if(function_exists('assertPhysicalDeviceItemAction'))assertPhysicalDeviceItemAction($state,['id'=>$identity['id'],'role'=>$isGm?'gm':'player'],$command,$args,['direct'=>'onlineDeviceDirect']);
+        $launcherHandling=function_exists('assertPhysicalDeviceItemAction')
+            ? assertPhysicalDeviceItemAction($state,['id'=>$identity['id'],'role'=>$isGm?'gm':'player'],$command,$args,['direct'=>'onlineDeviceDirect'])
+            : null;
         $state=$applied['activeState']??$state;
         $state['items']=$applied['items'];reconcileEquipmentEnchantments($state);synchronizeDeviceItemLocations($state,(string)($args['itemId']??''),['unitId'=>$args['characterId']??'','tokenId'=>$args['tokenId']??'']);
         if($command==='item.template.update')synchronizeDeviceTemplateAppearance($state,$applied['result']['template']);
@@ -686,6 +688,10 @@ function onlineItemCommand(PDO $connection, array &$records, array &$pending, ar
     queueOnlineDomainUpsert($pending, $records, 'items', $applied['items']);
     $activity=$pending['activity']['payload']??applicationDomainPayload($records,'activity');if(($activity['attackEnhancements']??[])!==($state['attackEnhancements']??[])){$activity['attackEnhancements']=$state['attackEnhancements']??[];queueOnlineDomainUpsert($pending,$records,'activity',$activity);}
     if(!empty($state['devices']))queueOnlineDomainUpsert($pending,$records,'devices',$state['devices']);
+    if ($launcherHandling!==null) {
+        onlineDeviceFlush($state,$records,$pending);
+        onlineLogStationaryLauncherHandling($connection,$records,$pending,$identity,$sceneId,$launcherHandling);
+    }
     if (is_array($applied['characterPatch'] ?? null)) {
         $patch = $applied['characterPatch']; $unit=unitById($state,$patch['id']);
         if(($unit['unitKind']??'')==='token'){
@@ -715,6 +721,7 @@ function onlineItemCommand(PDO $connection, array &$records, array &$pending, ar
     if($command==='item.opposition'){foreach($state['map']['tokens']??[]as$target)if(($target['id']??'')===($args['targetTokenId']??''))foreach($applied['result']['rolls']as&$r)onlineAwardNaturalJoker($connection,$records,$pending,$target,$r,$r['outcome']??null,$sceneId);unset($r);}
     $result = isset($applied['result']['template']) ? ['templateId' => $applied['result']['template']['id']] : $applied['result'];
     if (!$isGm) $result = publicItemCommandResult($result,$applied['items']['templates']??[]);
+    if ($launcherHandling!==null) $result['launcherHandling']=$launcherHandling;
     if(in_array($command,['item.consume','item.activate','item.defenses.select','item.trap.resolve','item.opposition','item.opposition.validate'],true)){
         onlineAppendPlayerAction($connection,$records,$pending,$identity,$sceneId,['kind'=>'action','summary'=>'Résout une utilisation d’objet']);
     }

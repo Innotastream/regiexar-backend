@@ -73,6 +73,9 @@ function onlineDeviceContext(PDO $db,array &$records,array &$pending,array $iden
         },
         'finishCast'=>static function(array &$state,array &$owner,array $token,array $ability,array $cast,string $sceneId)use($db,&$records,&$pending):array {
             onlineDeviceFlush($state,$records,$pending);$plan=$cast['_devicePlan'];$identity=$cast['_deviceIdentity'];
+            if (applicationIsStationaryLauncherAbility($ability)) $plan=[...$plan,'restRecharge'=>'none','restUseCount'=>0,
+                'combatUseLimit'=>0,'cooldownRounds'=>0,'trackUses'=>false,'reusableInTurn'=>false,'reducedFailureEnabled'=>false,
+                'remainingRounds'=>0];
             unset($cast['_devicePlan'],$cast['_deviceIdentity']);
             $cast['pendingGmApproval']=false;
             $cast=onlineCommitAbilityCasting($db,$records,$pending,$plan,$cast,($owner['unitKind']??'')==='token'?$token:synchronizeOnlineCharacterToken($token,$owner),$identity,false,false,true);
@@ -132,6 +135,8 @@ function onlineDeviceCommands(PDO $db,array &$records,array &$pending,array $ide
         applicationAdvanceMixtureIrradiation($applied['state'], $clock, $clock, ['manual'=>true,'manualTurn'=>$turn], $irradiation);
     }
     onlineDeviceFlush($applied['state'],$records,$pending);
+    if (isset($applied['result']['launcherHandling']) && empty($applied['result']['deduplicated']))
+        onlineLogStationaryLauncherHandling($db,$records,$pending,$identity,$state['activeSceneId'],$applied['result']['launcherHandling']);
     if ($manual) {
         if ($irradiation !== []) onlineDeviceEffects($db, $records, $pending, $identity, $irradiation);
         applyApplicationDamageOverTimeOnTurn($db, $records, $pending, $identity, ['sceneId'=>$state['activeSceneId'],'turn'=>$turn]);
@@ -185,6 +190,14 @@ function onlineAdvanceIrradiationOnChanges(PDO $db, array &$records, array &$pen
         }
     }
     return $emitted;
+}
+
+function onlineLogStationaryLauncherHandling(PDO $db,array &$records,array &$pending,array $identity,string $sceneId,array $handling):void
+{
+    onlineAppendPlayerAction($db,$records,$pending,$identity,$sceneId,[
+        'kind'=>'ability','characterName'=>$handling['unitName'],
+        'summary'=>$handling['placed']?'Pose le Lanceur stationnaire · +5 fatigue':'Ramasse le Lanceur stationnaire',
+    ]);
 }
 
 function onlineAdvanceDevicesOnChanges(PDO $db,array $records,array $changes,array $identity): array {
@@ -525,7 +538,7 @@ function publicDeviceStore(array $store,?array $identity,array $characters,array
         $device['image']=dsImage(array_key_exists('image',$device)?$device['image']:($device['ability']['image']??''));
         unset($device['artworkPreset']);$preset=['launcher'=>'stationary-launcher','explosive'=>'timed-explosive','battery'=>'telluric-station'][$device['definition']['kind']]??'';
         if($preset!==''&&($device['image']===''||empty($device['imageCustomized'])&&$device['image']===dsImage($device['ability']['image']??'')))$device['artworkPreset']=$preset;
-        unset($device['ability'],$device['controllerAccountId'],$device['cycleClock']);
+        unset($device['ability'],$device['controllerAccountId'],$device['cycleClock'],$device['packCycle']);
         if(isset($device['sourceTokenId'])&&!in_array($device['sourceTokenId'],$context['visibleTokenIds']??[],true))unset($device['sourceTokenId']);
         if(isset($device['participants'])){$device['participants']=array_map(static fn($entry)=>['characterId'=>$entry['characterId'],'status'=>$entry['status']],$device['participants']);if(!isset($own[$device['creatorCharacterId']]))unset($device['mana']);}
         $devices[]=$device;

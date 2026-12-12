@@ -17,6 +17,7 @@ require_once __DIR__.'/device-items.php';
 require_once __DIR__.'/contact-effect-zones.php';
 require_once __DIR__.'/poison-runtime.php';
 require_once __DIR__.'/manaception.php';
+require_once __DIR__.'/stationary-launcher.php';
 
 // Native PHP counterpart of public/device-state.js. Storage and dice are
 // supplied by the authority inside its existing transaction/clock lock.
@@ -118,6 +119,14 @@ function dsStore(mixed $value): array {
         if(isset($entry['image'])&&$entry['image']!==''&&dsImage($entry['image'])==='')dsError('L’image du dispositif est invalide.',400);
         if(array_key_exists('size',$entry))normalizeItemSize($entry['size']);
         if (isset($entry['mana'])&&(!dsNumber($entry['mana'])||$entry['mana']<0||$entry['mana']>1000000000))dsError('La réserve de mana de ce dispositif est invalide.');
+        if (array_key_exists('packCycle',$entry)) {
+            $cycle=$entry['packCycle'];
+            if (!is_array($cycle)||!validApplicationDomainIdentifier($cycle['sceneId']??null,80)
+                || !is_string($cycle['combatId']??null)||strlen($cycle['combatId'])>180
+                || !is_int($cycle['turnSerial']??null)||$cycle['turnSerial']<0
+                || !is_bool($cycle['placed']??null)||!is_bool($cycle['packed']??null))
+                dsError('Le suivi du tour du lanceur est invalide.');
+        }
     }
     return $value;
 }
@@ -150,7 +159,8 @@ function dsTurn(array $state,array $actor,array $token): void {
     if ($actor['role']!=='gm' && ($i['active']??false) && ($i['order'][$i['currentIndex']??0]??'')!==$token['id']) dsError('Cette action attend le tour de votre personnage.',403);
 }
 function dsAbility(array $owner,string $id): array {
-    foreach($owner['abilities']??[] as $entry) if ($entry['id']===$id && ($entry['effect']??'')==='device') return applicationConfiguredStructureSizing($entry);
+    foreach($owner['abilities']??[] as $entry) if ($entry['id']===$id && ($entry['effect']??'')==='device')
+        return applicationConfiguredStationaryLauncherAbility(applicationConfiguredStructureSizing($entry));
     dsError('Ce dispositif n’existe plus dans vos compétences.',404);
 }
 function dsDistance(array $a,array $b,array $map,bool $diagonalAsOne=false,bool $fromEdges=false): float { return applicationMapDistanceInCells($a,$b,$map,$diagonalAsOne,$fromEdges); }
@@ -227,7 +237,7 @@ function dsAssertDeploymentLimit(array $store,string $ownerId,array $ability):vo
     foreach($store['devices']??[] as $device)if($device['creatorCharacterId']===$ownerId&&$device['abilityId']===$ability['id']&&in_array($device['status'],['active','preparing','inventory','packed','broken','detached'],true))$count++;
     if($count>=$maximum)dsError('Cette compétence autorise '.$maximum.' machine'.($maximum>1?'s':'').' simultanée'.($maximum>1?'s':'').' par unité. Réutilisez les appareils existants, y compris ceux rangés ou en attente de réparation.');
 }
-function dsDeployment(array &$state,array &$store,array $actor,array $owner,array $token,array $ability,array $args,array $context,array &$effects): array {
+function dsDeployment(array &$state,array &$store,array $actor,array $owner,array $token,array $ability,array $args,array $context,array &$effects,int $launcherFatiguePaid=0): array {
     dsAssertDeploymentLimit($store,$owner['id'],$ability);
     $definition=dsDefinition($ability['device']); $extra=match($definition['kind']) {
         'battery'=>['mana'=>$store['pendingStationMana'][$owner['id']] ?? 0], 'dome'=>['mode'=>dsDomeMode($args,$definition),'channelCount'=>0,'activeTurns'=>0,'lastChannelTurn'=>null],
@@ -237,6 +247,11 @@ function dsDeployment(array &$state,array &$store,array $actor,array $owner,arra
         $clock = $state['initiative'] ?? [];
         $round = applicationDotPlacementRound($clock, $token['id'])['lastTargetRound'] ?? 0;
         if ($round > 0) $extra += ['lastChannelCombatId'=>$clock['combatId'] ?? '', 'lastChannelRound'=>$round];
+    }
+    if (applicationIsStationaryLauncherAbility($ability)) {
+        $cycle=applicationStationaryLauncherCycle($state,$owner['id'],'placed');
+        applicationPayStationaryLauncherPlacement($state,$owner,$token,$launcherFatiguePaid);
+        if ($cycle!==null) $extra['packCycle']=$cycle;
     }
     $device=dsAppend($store,['id'=>($context['id'])('device'),'revision'=>1,'status'=>'active','creatorCharacterId'=>$owner['id'],'controllerAccountId'=>$owner['ownerPlayerId']?:$actor['id'],
         'sourceTokenId'=>$token['id'],'abilityId'=>$ability['id'],'ability'=>$ability,'name'=>$ability['name'],'image'=>dsImage($ability['image']??''),'sceneId'=>$state['activeSceneId'],'x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground','definition'=>$definition,
@@ -263,18 +278,20 @@ function dsCanonical(mixed $value): mixed {
     if(!array_is_list($value)) ksort($value,SORT_STRING);
     foreach($value as $key=>$entry) $value[$key]=dsCanonical($entry); return $value;
 }
-function assertPhysicalDeviceItemAction(array $state,array $actor,string $command,array $args,array $context=[]):void {
-    if($command==='item.transfer'&&is_array($args['itemIds']??null)){$ids=$args['itemIds'];unset($args['itemIds']);foreach($ids as $itemId)assertPhysicalDeviceItemAction($state,$actor,$command,[...$args,'itemId'=>$itemId],$context);return;}
+function assertPhysicalDeviceItemAction(array &$state,array $actor,string $command,array $args,array $context=[]):?array {
+    if($command==='item.transfer'&&is_array($args['itemIds']??null)){$ids=$args['itemIds'];unset($args['itemIds']);foreach($ids as $itemId)assertPhysicalDeviceItemAction($state,$actor,$command,[...$args,'itemId'=>$itemId],$context);return null;}
     if($command==='item.spawn')foreach($state['devices']['devices']??[] as $entry)if(physicalDevice($entry))foreach($state['items']['instances']??[] as $item)if($item['id']===($entry['itemId']??'')&&$item['templateId']===($args['templateId']??''))dsError('Cette machine est gérée par sa compétence. Réutilisez son exemplaire existant.');
-    $device=null;foreach($state['devices']['devices']??[] as $entry)if(($entry['itemId']??'')===($args['itemId']??'')&&physicalDevice($entry)){$device=$entry;break;}
-    if(!$device)return;
+    $deviceIndex=null;foreach($state['devices']['devices']??[] as $index=>$entry)if(($entry['itemId']??'')===($args['itemId']??'')&&physicalDevice($entry)){$deviceIndex=$index;break;}
+    if($deviceIndex===null)return null;
+    $device=&$state['devices']['devices'][$deviceIndex];
     if($command==='item.transfer')dsError('Ce dispositif est lié à son créateur et ne peut pas être donné à une autre unité.',403);
-    if(!in_array($command,['item.drop','item.pickup'],true))return;
+    if(!in_array($command,['item.drop','item.pickup'],true))return null;
     if(($args['characterId']??'')!==$device['creatorCharacterId'])dsError('Seul le créateur peut transporter ce dispositif.',403);
     if(in_array($device['status'],['detached','broken'],true))dsError('Ce pion a été retiré ou cet appareil doit être réparé. Le MJ peut le rendre à son créateur.');
     if(($device['definition']['canPack']??true)===false)dsError('Ce dispositif ne peut pas être transporté.');
     $owner=ownedUnit($state,$actor,$args['characterId']??'');$token=dsToken($state,$owner,['sourceTokenId'=>$args['tokenId']??'']);dsTurn($state,$actor,$token);
     if($command==='item.pickup')dsInteraction($state,$actor,$token,$device,$context);
+    return applicationApplyStationaryLauncherHandling($state,$device,$owner,$token,$command==='item.drop');
 }
 function applicationApplyDeviceCommand(array $state,array $actor,string $command,array $args,array $context): array {
     $state['devices']=dsStore($state['devices']??null); $store=&$state['devices']; $effects=[]; $result=[];
@@ -410,9 +427,19 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
             $args['participantCharacterIds']=$participants;
         }
         if($definition['kind']!=='dome'||dsDomeMode($args,$definition)==='placed')dsPlacement($state,$actor,$token,$definition,$args,$context);
-        $cast=($context['cast'])($state,$store,$owner,$token,$ability,$args); persistUnitResources($state,$owner); $result=['cast'=>$cast];
+        $stationaryLauncher=applicationIsStationaryLauncherAbility($ability);
+        $castingAbility=$ability;
+        if ($stationaryLauncher) {
+            applicationStationaryLauncherCycle($state,$owner['id'],'placed');
+            applicationStationaryLauncherFatigue($state,$owner,$token);
+            $castingAbility=[...$ability,'fatigueCost'=>0];
+        }
+        $cast=($context['cast'])($state,$store,$owner,$token,$castingAbility,$args); persistUnitResources($state,$owner); $result=['cast'=>$cast];
         if($cast['pendingGmApproval']??false) $store['pendingRolls'][]=['id'=>$id('validation'),'type'=>'deploy','cast'=>$cast,'ownerId'=>$owner['id'],'tokenId'=>$token['id'],'ability'=>$ability,'args'=>$args,'sceneId'=>$sceneId];
-        elseif($cast['success']) $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$ability,$args,$context,$effects)['id'];
+        elseif($cast['success']) {
+            $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$ability,$args,$context,$effects)['id'];
+            if ($stationaryLauncher) $result['cast']['fatigueGained']=XAR_STATIONARY_LAUNCHER_FATIGUE;
+        }
     } elseif($command==='device.image') {
         $device=&$store['devices'][dsDevice($store,$args['deviceId']??'',false)];$holder=$device['ownerUnitId']??$device['creatorCharacterId'];
         if($device['definition']['kind']==='explosive') {
@@ -512,11 +539,13 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         if(!is_int($args['expectedRevision']??null)||$args['expectedRevision']!==$device['revision'])dsError('Ce dispositif a changé. Actualisez ses actions.');
         if($actor['role']!=='gm'&&($state['tacticalSync']['paused']??false))dsError('La table est temporairement verrouillée.',423);
         dsTurn($state,$actor,$token);
+        $handling=null;
         if($command==='device.pack') {
             if($device['status']!=='active')dsError('Ce dispositif est déjà replié ou indisponible.');
             dsReach($state,$token,$device);
             if(isset($context['direct'])&&!($context['direct'])($token,$device,$state['map']))dsError('Un mur empêche de récupérer le dispositif.');
             if($actor['role']!=='gm'&&isset($context['visible'])&&!($context['visible'])($device))dsError('Ce dispositif n’est pas visible.',403);
+            $handling=applicationApplyStationaryLauncherHandling($state,$device,$owner,$token,false);
             $state['items']['instances'][$itemIndex]['location']=['kind'=>'inventory','characterId'=>$owner['id']];$state['items']['instances'][$itemIndex]['revision']++;
             synchronizeDeviceItemLocations($state,$device['itemId'],['unitId'=>$owner['id'],'tokenId'=>$token['id']]);$result=['deviceId'=>$device['id'],'packed'=>true];
         } else {
@@ -527,10 +556,12 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
                 $device['mark']=$mark;
             }
             $device=array_replace($device,dsPlacement($state,$actor,$token,$definition,$args,$context),['status'=>'active','sceneId'=>$sceneId,'sourceTokenId'=>$token['id']]);
+            $handling=applicationApplyStationaryLauncherHandling($state,$device,$owner,$token,true);
             $state['items']['instances'][$itemIndex]['location']=['kind'=>'ground','sceneId'=>$sceneId,'layerId'=>$device['layerId'],'x'=>$device['x'],'y'=>$device['y']];$state['items']['instances'][$itemIndex]['revision']++;
             synchronizeDeviceItemLocations($state,$device['itemId'],['unitId'=>$owner['id'],'tokenId'=>$token['id']]);
             $result=['deviceId'=>$device['id'],'placed'=>true,'reused'=>true];
         }
+        if ($handling!==null) $result['launcherHandling']=$handling;
     } elseif($command==='dome.mode') {
         $device=&$store['devices'][dsDevice($store,$args['deviceId']??'')];$definition=dsDefinition($device['definition']);
         $owner=ownedUnit($state,$actor,$device['creatorCharacterId']);$token=dsToken($state,$owner,$args);
@@ -637,9 +668,14 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         if($p['type']==='door-pick'){$result=[...$result,...applicationResolveDoorPick($state,$p,($args['approve']??false)===true)];}
         elseif(in_array($p['type'],['deploy','bomb'],true)) {
             $finished=($context['finishCast'])($state,$owner,$token,$p['ability'],$p['cast'],$p['sceneId']);
-            if($p['type']==='deploy'&&$success) $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$p['ability'],$p['args'],$context,$effects)['id'];
+            if($p['type']==='deploy'&&$success) {
+                $stationaryLauncher=applicationIsStationaryLauncherAbility($p['ability']);
+                $paid=$stationaryLauncher?max(0,(int)($p['cast']['fatigueGained']??0)):0;
+                $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$p['ability'],$p['args'],$context,$effects,$paid)['id'];
+                if ($stationaryLauncher) $result['cast']=[...$finished,'fatigueGained'=>max($paid,XAR_STATIONARY_LAUNCHER_FATIGUE)];
+            }
             if($p['type']==='bomb') dsCompleteBomb($store['devices'][dsDevice($store,$p['deviceId'],false)],$state,$token,$p['args'],$success);
-            if($success&&!empty($finished['completionCueEventId']))$result['cast']=$finished;
+            if($success&&!empty($finished['completionCueEventId'])&&!isset($result['cast']))$result['cast']=$finished;
         } elseif(in_array($p['type'],['channel','luck'],true)) { $device=&$store['devices'][dsDevice($store,$p['deviceId'],false)];if($p['type']==='luck')$device['status']=$success?'spent':'broken';elseif(!$success)$device['status']='stopped';$device['revision']++; }
         elseif($p['type']==='condition'){if(!empty($p['cast']['manualResistance'])&&($args['approve']??false)===true&&!is_bool($args['resisted']??null))dsError('Le MJ doit choisir si cette unité résiste au piège.',400);if(($args['approve']??false)===true)$effects[]=['type'=>'condition',...$p['effect'],'resisted'=>!empty($p['cast']['manualResistance'])?$args['resisted']:$p['cast']['success']];}
         elseif($p['type']==='escape'){$ci=dsIndex($store['timedConditions'],$p['effect']['conditionId']);if($ci>=0&&$success){$condition=$store['timedConditions'][$ci];array_splice($store['timedConditions'],$ci,1);$effects[]=['type'=>'condition.expire','condition'=>$condition];}}
