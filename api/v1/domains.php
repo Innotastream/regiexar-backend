@@ -1559,6 +1559,8 @@ function validApplicationWeaponAttacks(mixed $value): bool
 
 function validApplicationTokenDomain(array $payload): bool
 {
+    if (array_key_exists('bloodTrackingSourceTokenId', $payload)
+        && !validApplicationDomainIdentifier($payload['bloodTrackingSourceTokenId'], 80)) return false;
     if (array_key_exists('experimentalMixture', $payload) && !validApplicationExperimentalMixture($payload['experimentalMixture'])) return false;
     if (array_key_exists('experimentalMixtureCharges', $payload) && !validApplicationExperimentalMixtureCharges($payload['experimentalMixtureCharges'])) return false;
     if (array_key_exists('concealment', $payload) && (!is_array($payload['concealment'])
@@ -2541,18 +2543,21 @@ function applicationDomainRecordsByPrefix(PDO $connection, string $prefix): arra
     return $records;
 }
 
-function applicationCharacterTokenDomainRecords(PDO $connection, string $characterId): array
+function applicationCharacterTokenDomainRecords(PDO $connection, string $characterId, ?string $sceneId = null): array
 {
+    if ($sceneId !== null && !validApplicationDomainIdentifier($sceneId, 120)) return [];
+    $prefix = $sceneId === null ? 'token:' : 'token:' . $sceneId . ':';
+    $pattern = $sceneId === null ? "'token:%'" : ':prefix';
     $statement = $connection->prepare(
         "SELECT domain_key, schema_version, revision, payload, updated_at FROM application_domains "
-        . "WHERE domain_key LIKE 'token:%' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.characterId')) = :character_id "
+        . "WHERE domain_key LIKE $pattern AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.characterId')) = :character_id "
         . 'ORDER BY domain_key'
     );
-    $statement->execute([':character_id' => $characterId]);
+    $statement->execute([':character_id' => $characterId, ...($sceneId === null ? [] : [':prefix' => $prefix . '%'])]);
     $records = [];
     foreach ($statement->fetchAll() as $record) {
         $key = (string) ($record['domain_key'] ?? '');
-        if (!validApplicationDomainKey($key)) {
+        if (!validApplicationDomainKey($key) || !str_starts_with($key, $prefix)) {
             continue;
         }
         $records[$key] = [
@@ -2571,6 +2576,13 @@ function applicationDomainPayload(array $records, string $key, array $fallback =
     $payload = $records[$key]['payload'] ?? null;
     if ($key === 'activity' && is_array($payload)) $payload = applicationWithoutFinalizedPendingAttacks($payload);
     return is_array($payload) ? applicationDomainFatiguePayload($key, $payload) : $fallback;
+}
+
+function applicationDiscordDiceFailureId(array $payload, string $accountId): ?string
+{
+    $failure = $payload['discordDiceFailures'][$accountId] ?? null;
+    return is_array($failure) && (int) ($failure['at'] ?? 0) >= (int) floor(microtime(true) * 1000) - 120000
+        && is_string($failure['id'] ?? null) ? $failure['id'] : null;
 }
 
 function canonicalApplicationDomainValue(mixed $value): mixed
@@ -2624,8 +2636,9 @@ function applicationDomainEntityTimestamp(array $payload, string $field): int
 function preserveApplicationTokenPrivateState(array $payload, array $current): array
 {
     unset($payload['concealed'], $payload['_allHarmImmunity'], $payload['_mixtureDamageImmunity'], $payload['mixturePetrified'], $payload['mixtureLightning'], $payload['mixtureAcid']);
-    unset($payload['concealment'], $payload['experimentalMixture'], $payload['experimentalMixtureCharges']);
+    unset($payload['concealment'], $payload['experimentalMixture'], $payload['experimentalMixtureCharges'], $payload['bloodTrackingSourceTokenId']);
     if (isset($current['concealment'])) $payload['concealment'] = $current['concealment'];
+    if (isset($current['bloodTrackingSourceTokenId'])) $payload['bloodTrackingSourceTokenId'] = $current['bloodTrackingSourceTokenId'];
     $charges = applicationExperimentalMixtureCharges($current);
     if ($charges !== []) $payload['experimentalMixtureCharges'] = $charges;
     return $payload;
@@ -2711,9 +2724,11 @@ function prepareApplicationDomainUpsert(
             $allowSilkWebPlacement && !$protectAgainstStaleEntityWrite
         );
         if($protectAgainstStaleEntityWrite){
+            $requestedAppearance = $payload['appearanceState'] ?? null;
             foreach(['appearanceState','controlEffect','predatoryMarks'] as $field){
                 if(array_key_exists($field,$current['payload']??[]))$payload[$field]=$current['payload'][$field];else unset($payload[$field]);
             }
+            $payload = applicationPreserveCosmeticResize($payload, $previous, $requestedAppearance);
             $moved=false;
             foreach(['x','y','layerId','mountedOnTokenId','_movedAt'] as $field)if(($payload[$field]??null)!=($previous[$field]??null)){$moved=true;break;}
             if(!$moved&&!empty($previous['doorPeek']))$payload['doorPeek']=$previous['doorPeek'];else unset($payload['doorPeek']);
@@ -2888,6 +2903,7 @@ function legacyStateToDomains(array $state): array
             'attackEnhancements' => is_array($state['attackEnhancements'] ?? null) ? $state['attackEnhancements'] : [],
             'pendingDotResolutions' => is_array($state['pendingDotResolutions'] ?? null) ? $state['pendingDotResolutions'] : [],
             'rollRevelations' => is_array($state['rollRevelations'] ?? null) ? $state['rollRevelations'] : [],
+            ...(!empty($state['discordDiceFailures']) ? ['discordDiceFailures' => $state['discordDiceFailures']] : []),
             'nextAttackGuards' => is_array($state['nextAttackGuards'] ?? null) ? $state['nextAttackGuards'] : [],
             'abilityCueEvents' => is_array($state['abilityCueEvents'] ?? null) ? $state['abilityCueEvents'] : [],
             'restEvents' => is_array($state['restEvents'] ?? null) ? $state['restEvents'] : [],
@@ -3091,6 +3107,7 @@ function domainsToApplicationState(array $records, int $revision, ?string $updat
         'attackEnhancements' => is_array($activity['attackEnhancements'] ?? null) ? $activity['attackEnhancements'] : [],
         'pendingDotResolutions' => is_array($activity['pendingDotResolutions'] ?? null) ? $activity['pendingDotResolutions'] : [],
         'rollRevelations' => is_array($activity['rollRevelations'] ?? null) ? $activity['rollRevelations'] : [],
+        ...(!empty($activity['discordDiceFailures']) ? ['discordDiceFailures' => $activity['discordDiceFailures']] : []),
         'nextAttackGuards' => is_array($activity['nextAttackGuards'] ?? null) ? $activity['nextAttackGuards'] : [],
         'abilityCueEvents' => is_array($activity['abilityCueEvents'] ?? null) ? $activity['abilityCueEvents'] : [],
         'restEvents' => is_array($activity['restEvents'] ?? null) ? $activity['restEvents'] : [],
@@ -3210,18 +3227,18 @@ function migrateApplicationCloneTokenBindings(PDO $connection): void
     }
 }
 
-function ensureDomainStoreInitialized(PDO $connection): void
+function ensureDomainStoreInitialized(PDO $connection): int
 {
     $clock = domainClockRecord($connection);
     if ($clock['initializedAt'] !== null) {
-        return;
+        return $clock['globalRevision'];
     }
     $connection->beginTransaction();
     try {
         $clock = domainClockRecord($connection, true);
         if ($clock['initializedAt'] !== null) {
             $connection->commit();
-            return;
+            return $clock['globalRevision'];
         }
         $legacy = legacyApplicationStateRecord($connection, true);
         $legacyState = is_array($legacy['state'] ?? null) ? $legacy['state'] : [];
@@ -3253,6 +3270,7 @@ function ensureDomainStoreInitialized(PDO $connection): void
             ':legacy_revision' => (int) ($legacy['revision'] ?? 0),
         ]);
         $connection->commit();
+        return $globalRevision;
     } catch (Throwable $error) {
         if ($connection->inTransaction()) {
             $connection->rollBack();
@@ -3325,32 +3343,28 @@ function playerApplicationDomainRecords(PDO $connection): array
     $roster = applicationDomainPayload($records, 'roster');
     $sceneId = (string) ($table['activeSceneId'] ?? '');
     $sceneKey = 'scene:' . $sceneId;
-    $hasActiveScene = validApplicationDomainKey($sceneKey);
+    $hasSceneKey = validApplicationDomainKey($sceneKey);
+    $paused = ($table['tacticalSync']['paused'] ?? false) === true;
 
-    $characterKeys = [];
+    $detailKeys = [];
     foreach (is_array($roster['characterOrder'] ?? null) ? $roster['characterOrder'] : [] as $characterId) {
         $key = 'character:' . (string) $characterId;
         if (validApplicationDomainKey($key)) {
-            $characterKeys[] = $key;
+            $detailKeys[] = $key;
         }
     }
-    if ($characterKeys !== []) {
-        $records = array_replace($records, applicationDomainRecords($connection, $characterKeys));
+    if ($hasSceneKey) {
+        $combatKeys = ['map:' . $sceneId, 'token-index:' . $sceneId, 'initiative:' . $sceneId];
+        $detailKeys = [...$detailKeys, $sceneKey, ...($paused ? ['presentation:' . $sceneId] : $combatKeys)];
+    } else {
+        $detailKeys[] = 'detached-combat';
     }
+    $records = array_replace($records, applicationDomainRecords($connection, $detailKeys));
 
-    if ($hasActiveScene) {
-        $paused = ($table['tacticalSync']['paused'] ?? false) === true;
-        $combatKeys = $paused
-            ? [$sceneKey, 'presentation:' . $sceneId]
-            : [$sceneKey, 'map:' . $sceneId, 'token-index:' . $sceneId, 'initiative:' . $sceneId];
-        $records = array_replace($records, applicationDomainRecords($connection, $combatKeys));
+    if ($hasSceneKey) {
         $presentationAvailable = isset($records['presentation:' . $sceneId]);
         if ($paused && !$presentationAvailable) {
-            $records = array_replace($records, applicationDomainRecords($connection, [
-                'map:' . $sceneId,
-                'token-index:' . $sceneId,
-                'initiative:' . $sceneId,
-            ]));
+            $records = array_replace($records, applicationDomainRecords($connection, $combatKeys));
         }
         if (!$paused || !$presentationAvailable) {
             $tokenIndex = applicationDomainPayload($records, 'token-index:' . $sceneId, ['order' => []]);
@@ -3368,10 +3382,10 @@ function playerApplicationDomainRecords(PDO $connection): array
     }
 
     $scene = applicationDomainPayload($records, $sceneKey);
-    $hasActiveScene = $hasActiveScene && is_array($scene['metadata'] ?? null) && ($scene['metadata']['id'] ?? null) === $sceneId;
-    if (!$hasActiveScene) $records += applicationDomainRecords($connection, ['detached-combat']);
+    $hasActiveScene = $hasSceneKey && is_array($scene['metadata'] ?? null) && ($scene['metadata']['id'] ?? null) === $sceneId;
+    if ($hasSceneKey && !$hasActiveScene) $records += applicationDomainRecords($connection, ['detached-combat']);
     $published = $hasActiveScene ? applicationDomainPayload($records, 'presentation:' . $sceneId) : [];
-    $map = ($table['tacticalSync']['paused'] ?? false) === true ? ($published['map'] ?? null) : null;
+    $map = $paused ? ($published['map'] ?? null) : null;
     if (!is_array($map)) {
         $map = $hasActiveScene
             ? (is_array($scene['combat'] ?? null) ? ($scene['combat']['map'] ?? []) : applicationDomainPayload($records, 'map:' . $sceneId))
@@ -3408,6 +3422,8 @@ function persistDomainChangesInTransaction(PDO $connection, array $identity, arr
         $current = is_array($change['current'] ?? null) ? $change['current'] : null;
         $nextRevision = (int) ($current['revision'] ?? 0) + 1;
         if ($current !== null) {
+            $historyPayload = $current['payload'];
+            if ($key === 'activity') unset($historyPayload['discordDiceFailures']);
             $history = $connection->prepare(
                 'INSERT INTO application_domain_history '
                 . '(domain_key, domain_revision, global_revision, operation, payload, changed_by_account_id) '
@@ -3418,7 +3434,7 @@ function persistDomainChangesInTransaction(PDO $connection, array $identity, arr
                 ':domain_revision' => (int) $current['revision'],
                 ':global_revision' => $globalRevision,
                 ':operation' => (string) $change['operation'],
-                ':payload' => json_encode($current['payload'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                ':payload' => json_encode($historyPayload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
                 ':changed_by' => $accountId !== '' ? $accountId : null,
             ]);
         }
@@ -3475,12 +3491,13 @@ function readApplicationDomains(PDO $connection, bool $headOnly = false): never
             error_log('[xar-regie-api] scene identity repair rolled back: ' . get_class($error));
         }
     }
-    $response = applicationConsistentDomainRead($connection, static fn(): array => applicationDomainReadResponse($connection, $since, $prefix));
+    $response = applicationConsistentDomainRead($connection,
+        static fn(): array => applicationDomainReadResponse($connection, $since, $prefix, (string) $identity['id']));
     if ($includePresence) $response['presence'] = liveOnlinePresence($connection);
     sendJson(200, $response, $headOnly);
 }
 
-function applicationDomainReadResponse(PDO $connection, int $since, string $prefix): array
+function applicationDomainReadResponse(PDO $connection, int $since, string $prefix, string $accountId = ''): array
 {
     $clock = domainClockRecord($connection);
     $reset = applicationDomainReadRequiresReset($since, $clock['globalRevision']);
@@ -3511,11 +3528,16 @@ function applicationDomainReadResponse(PDO $connection, int $since, string $pref
         $wanted = array_keys($records);
     }
     $entries = [];
+    $diceFailureId = null;
     foreach ($wanted as $key) {
         if (!isset($records[$key])) {
             continue;
         }
         $payload = applicationDomainFatiguePayload($key, $records[$key]['payload']);
+        if ($key === 'activity') {
+            $diceFailureId = applicationDiscordDiceFailureId($payload, $accountId);
+            unset($payload['discordDiceFailures']);
+        }
         $entries[] = [
             'key' => $key,
             'schemaVersion' => $records[$key]['schemaVersion'],
@@ -3535,6 +3557,7 @@ function applicationDomainReadResponse(PDO $connection, int $since, string $pref
         'revision' => $clock['globalRevision'],
         'reset' => $reset,
         'domains' => $entries,
+        ...($diceFailureId !== null ? ['discordDiceFailureId' => $diceFailureId] : []),
         'deleted' => array_values($deleted),
         ...($prefix !== '' ? ['selection' => ['prefix' => $prefix]] : []),
     ];

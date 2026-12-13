@@ -4,7 +4,7 @@ require_once __DIR__.'/character-statistics.php';
 require_once __DIR__.'/unit-authority.php';
 function applicationPassivePresets():array {static $presets=null;return $presets??=json_decode((string)file_get_contents(__DIR__.'/passive-ability-presets.json'),true,512,JSON_THROW_ON_ERROR);}
 function applicationPassiveKinds():array {return [
- 'stat-roll-option'=>['name'=>'Option de jet de caractéristique','description'=>'Propose un jet particulier sur la caractéristique configurée, avec amélioration de résultat ou avantage.'],
+ 'stat-roll-option'=>['name'=>'Option de jet de caractéristique','description'=>'Propose un jet particulier sur la caractéristique configurée, avec ajustement du seuil, amélioration du résultat ou avantage.'],
  'manual'=>['name'=>'Passif à arbitrer','description'=>'Connaissance ou particularité à arbitrer par le MJ, sans bonus chiffré automatique.'],
  'poison-damage-healing'=>['name'=>'Corps toxique','description'=>'Les dégâts de poison reçus restaurent autant de PV. Le passif ne confère pas de résistance au poison.'],
  'poison-resilience'=>['name'=>'Manipulatrice de poison','description'=>'Ajoute 25 points de résistance au poison. Les poisons reçus durent un tour de moins, pour une durée minimale d’un tour.'],
@@ -15,9 +15,14 @@ function applicationPassiveKinds():array {return [
  'infusion-efficiency'=>['name'=>'Efficacité des infusions','description'=>'Améliore le ratio des infusions déjà autorisées par les attaques et compétences.'],
  'manaception'=>['name'=>'Manaception','description'=>'Porte la résistance magique à 10 % minimum. La Station tellurique de l’unité reçoit le mana absorbé.'],
  'infusion-forbidden'=>['name'=>'Infusion interdite','description'=>'Cette unité ne peut pas infuser de mana dans ses compétences ou attaques.'],
+ 'galvanizing-aura'=>['name'=>'Aura Galvanisation','description'=>'Donne +10 en Social et en Esprit aux autres personnages joueurs à 3 cases ou moins, soit 6 m maximum, en combat comme en exploration.'],
+ 'agitation-resistance'=>['name'=>'Résistance à la provocation, à la frénésie et à la rage','description'=>'Un jet de résistance peut empêcher l’état provoqué par une compétence.'],
  'traditional-healing-only'=>['name'=>'Circuit magique détruit','description'=>'Seuls les soins traditionnels, comme le repos et les soins médicaux, restaurent ses PV.'],
  'magic-healing-damage'=>['name'=>'Soins magiques inversés','description'=>'Les soins magiques reçus deviennent des dégâts magiques.'],
+ 'long-rest-hp-bonus'=>['name'=>'Régénération au repos long','description'=>'Récupère des PV supplémentaires à chaque repos long, dans la limite des PV maximum.'],
  'opportunity-attack'=>['name'=>'Attaque d’opportunité','description'=>'En combat, avertit après qu’un ennemi quitte la portée d’une arme de mêlée. Le MJ choisit de résoudre ou de refuser la réaction ; aucune attaque automatique.'],
+ 'blood-tracking'=>['name'=>'Pistage sanguin','description'=>'Après avoir senti ou goûté son sang, peut marquer une cible et ressentir sa présence dans la même scène. La marque dure tant que le MJ ne la retire pas.'],
+ 'frenzy-coin'=>['name'=>'Frénésie','description'=>'Lancez une pièce. Pile laisse l’état intact et Face applique Frénésie.'],
  'mental-control-resistance'=>['name'=>'Boss : résistance au contrôle mental','description'=>'Un contrôle mental réussi devient une simple influence de même durée. Le contrôleur du pion ne change pas.'],
  'ability-fatigue-surcharge'=>['name'=>'Fatigue supplémentaire des compétences','description'=>'L’activation d’une compétence coûte une fatigue supplémentaire. Les coûts indiqués comme déjà majorés ne sont pas augmentés une seconde fois.']];}
 function applicationPassiveNumber(mixed $value,int $min,int $max,int $fallback):int{return is_int($value)&&$value>=$min&&$value<=$max?$value:$fallback;}
@@ -32,8 +37,10 @@ function applicationPassiveAbilities(mixed $v):array {
   if(in_array($e['polarity']??'',['positive','negative'],true))$p['polarity']=$e['polarity'];
   if($e['kind']==='opportunity-attack'){$p['reachMode']=($e['reachMode']??'')==='fixed'?'fixed':'weapon';$p['reachCells']=applicationPassiveNumber($e['reachCells']??null,1,20,1);$p['statId']=in_array($e['statId']??'',applicationStatIds(),true)?$e['statId']:'character-stat-force';}
   if($e['kind']==='ability-fatigue-surcharge')$p['amount']=applicationPassiveNumber($e['amount']??null,0,100,1);
+  if($e['kind']==='long-rest-hp-bonus')$p['amount']=applicationPassiveNumber($e['amount']??null,1,100,10);
   if($e['kind']==='ranged-target-evasion')$p['thresholdPenalty']=applicationPassiveNumber($e['thresholdPenalty']??null,0,100,10);
   if($e['kind']==='perception-target-penalty')$p['thresholdPenalty']=applicationPassiveNumber($e['thresholdPenalty']??null,0,100,20);
+  if($e['kind']==='agitation-resistance')$p['percent']=applicationPassiveNumber($e['percent']??null,0,100,50);
   if($e['kind']==='infusion-efficiency')$p['ratio']=applicationPassiveNumber($e['ratio']??null,1,100,2);
   if($e['kind']==='poison-resilience'){
    $p['percent']=applicationPassiveNumber($e['percent']??null,0,100,25);
@@ -42,6 +49,8 @@ function applicationPassiveAbilities(mixed $v):array {
   if($e['kind']==='stat-roll-option'){
    if(!in_array($e['statId']??'',applicationStatIds(),true))throw new RuntimeException('Choisissez la caractéristique de ce passif.',400);
    $p=[...$p,'statId'=>$e['statId'],'resultBonus'=>applicationPassiveNumber($e['resultBonus']??null,-100,100,0),'rollMode'=>in_array($e['rollMode']??'',['advantage','disadvantage'],true)?$e['rollMode']:'normal','rollLabel'=>substr((string)($e['rollLabel']??$e['name']??$kinds[$e['kind']]['name']),0,120),'choiceLabel'=>substr((string)($e['choiceLabel']??$e['name']??$kinds[$e['kind']]['name']),0,120)];
+   $thresholdBonus = applicationPassiveNumber($e['thresholdBonus'] ?? null, -100, 100, 0);
+   if ($thresholdBonus !== 0) $p['thresholdBonus'] = $thresholdBonus;
   }
   if($e['kind']==='effect-resistance'){
    $families=$e['families']??['poison'];$itemKinds=$e['itemKinds']??['potion'];
@@ -67,14 +76,27 @@ function applicationHasPassive(array $source,string $kind):bool {foreach(applica
 function applicationCharacterPassiveNotes(array $source): ?string
 {
     $notes = is_string($source['passives'] ?? null) ? $source['passives'] : null;
-    if (($source['id'] ?? '') !== 'character-hira-59789447'
-        || ($source['independent'] ?? false) === true || ($source['independentClone'] ?? false) === true || $notes === null) return $notes;
-    $superseded = [
-        'Attirance Fatale,',
-        'Contorsionniste de niveau,',
-        'Sensation de flou: n’ai jamais là ou ont pensé (imprévisible)',
-        'Immunité aux poisons',
-    ];
+    if (($source['independent'] ?? false) === true || ($source['independentClone'] ?? false) === true || $notes === null) return $notes;
+    if (($source['id'] ?? '') === 'character-X4kmpvnbF9rQgNGc') {
+        return preg_replace('/^[\t ]*[-•*][\t ]+Le poison la régénère passivement \(\+10pv par jour\)[\t ]*(?:\r?\n|$)/mu', '', $notes);
+    }
+    if (($source['id'] ?? '') === 'character-keyrie') {
+        $supersededLines = ['Sens de la nature (bonus sur jets de Nature)', 'Agilité améliorée (pas de malus sur terrain difficile)', 'Communication avec les animaux'];
+        $lines = preg_split('/\r?\n/', $notes);
+        return implode("\n", array_filter($lines, static fn(string $line): bool =>
+            !in_array(preg_replace('/^[•*\-]\s*/u', '', trim($line)), $supersededLines, true)));
+    }
+    $superseded = match ($source['id'] ?? '') {
+        'character-hira-59789447' => [
+            'Attirance Fatale,',
+            'Contorsionniste de niveau,',
+            'Sensation de flou: n’ai jamais là ou ont pensé (imprévisible)',
+            'Immunité aux poisons',
+        ],
+        'character-_YwcFjUB3yk_59Y7' => ['Bonus furtivité', 'Pistage sanguin'],
+        default => [],
+    };
+    if ($superseded === []) return $notes;
     $parts = preg_split('/(\r?\n[ \t]*\r?\n)/', $notes, -1, PREG_SPLIT_DELIM_CAPTURE);
     $kept = [];
     for ($index = 0; $index < count($parts); $index += 2) {

@@ -59,7 +59,7 @@ try {
         expires_at DATETIME(3) NOT NULL, last_seen_at DATETIME(3) NOT NULL,
         KEY account_generation (account_id, backend_version)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE live_connections (id VARCHAR(128) PRIMARY KEY, session_token_hash BINARY(32) NOT NULL) ENGINE=InnoDB');
-    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.42', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
+    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.43', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
     $account = $db->prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, NULL)');
     $session = $db->prepare("INSERT INTO auth_sessions VALUES (?, ?, ?, 1, ?, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
         DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 45 SECOND))");
@@ -67,10 +67,10 @@ try {
 
     $sessions = [
         ['a', 'gm', 'gm', '0.19.34'],
-        ['b', 'player', 'player', '0.19.42'],
+        ['b', 'player', 'player', '0.19.43'],
         ['c', 'old', 'gm', '0.19.33'],
         ['d', 'gm', 'gm', '0.19.33'],
-        ['e', 'new', 'gm', '0.19.43'],
+        ['e', 'new', 'gm', '0.19.44'],
         ['f', 'new', 'gm', '0.19.39'],
         ['g', 'player', 'player', '0.19.39'],
     ];
@@ -82,7 +82,7 @@ try {
     }
 
     synchronizeBackendRelease($db);
-    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.43.');
+    sessionCheck(backendReleaseState($db)['backend_version'] === XAR_BACKEND_VERSION, 'La génération avance vers 0.19.44.');
     foreach (['a' => '0.19.34', 'c' => '0.19.33', 'd' => '0.19.33'] as $letter => $generation) {
         $identity = resolveSession($db, str_repeat($letter, 43));
         sessionCheck($identity['session_backend_version'] === $generation && $identity['takeover_requested_at'] !== null
@@ -95,15 +95,17 @@ try {
     $retainedIdentity = resolveSession($db, str_repeat('b', 43));
     sessionCheck($retainedIdentity['session_backend_version'] === XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION
         && $retainedIdentity['takeover_requested_at'] === null && !backendSessionNeedsHandoff($retainedIdentity),
-        'Une session 0.19.42 reste active même si son compte possède un jeton antérieur.');
+        'Une session 0.19.43 reste active même si son compte possède un jeton antérieur.');
     sessionCheck(backendSessionNeedsHandoff(resolveSession($db, str_repeat('g', 43))),
-        'Une session antérieure à 0.19.42 du même compte reçoit sa propre relève.');
+        'Une session antérieure à 0.19.43 du même compte reçoit sa propre relève.');
 
     foreach (['a', 'b', 'e'] as $letter) {
         $_SERVER['HTTP_X_XAR_SESSION'] = str_repeat($letter, 43);
-        $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.5.8';
-        requireSupportedClient([]);
-        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.2', '4.5.3', '4.5.4', '4.5.5', '4.5.6', '4.5.7', '4.5.9', '', '4.5.8-beta'] as $version) {
+        foreach (['4.5.8', '4.5.9'] as $allowedVersion) {
+            $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $allowedVersion;
+            requireSupportedClient([]);
+        }
+        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.2', '4.5.3', '4.5.4', '4.5.5', '4.5.6', '4.5.7', '4.6.0', '', '4.5.8-beta', '4.5.9-beta'] as $version) {
             $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
             try {
                 requireSupportedClient([]);
@@ -119,7 +121,7 @@ try {
     synchronizeBackendRelease($db);
     sessionCheck(backendReleaseState($db)['drain_completed_at'] !== null, 'Le drainage des anciennes générations s’achève.');
     sessionCheck($db->query('SELECT id FROM live_connections ORDER BY id')->fetchAll(PDO::FETCH_COLUMN) === ['b', 'e'],
-        'Les flux 0.19.42 et 0.19.43 survivent au drainage.');
+        'Les flux 0.19.43 et 0.19.44 survivent au drainage.');
     foreach (['b' => XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION, 'e' => XAR_BACKEND_VERSION] as $letter => $generation) {
         $identity = resolveSession($db, str_repeat($letter, 43), false);
         sessionCheck($identity['session_backend_version'] === $generation && !backendSessionNeedsHandoff($identity),

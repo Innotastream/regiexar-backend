@@ -1,4 +1,24 @@
 {
+  "character-_YwcFjUB3yk_59Y7": {
+    "revision": "arvin-blood-assimilation-v1",
+    "abilities": [
+      {
+        "id": "ability-arvin-blood-assimilation",
+        "name": "Assimilation sanguine",
+        "description": "Quand Arvin consomme du sang, il récupère 1d5 % de ses PV maximum. Sang humanoïde : +10 en Intelligence, Dextérité ou Esprit. Sang animal : +10 en Force, Agilité ou Instinct. Choisissez une seule caractéristique. Le bonus dure trois tours en combat et peut être désactivé manuellement hors combat.",
+        "effect": "healing",
+        "formula": "1d5",
+        "healingFormula": "1d5",
+        "healingMode": "self-max-hp-percent",
+        "castingStatId": "",
+        "manaCost": 0,
+        "hpCost": 0,
+        "fatigueCost": 0,
+        "cooldownRounds": 0,
+        "restRecharge": "none"
+      }
+    ]
+  },
   "character-inho": {
     "revision": "inho-metabolic-v1",
     "abilities": [

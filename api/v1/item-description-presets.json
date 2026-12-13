@@ -1,0 +1,237 @@
+{
+  "v370-template-2a90c43778585c7813aec86b": {
+    "name": "Antidote",
+    "kind": "potion",
+    "description": "Préparation destinée à neutraliser le poison."
+  },
+  "v370-template-a65bfdc7c5ae7960ed5b92a5": {
+    "name": "Bandage",
+    "kind": "object",
+    "description": "Bande de tissu utilisée pour panser une plaie ou arrêter un saignement."
+  },
+  "v370-template-b21158f7704255486a925a82": {
+    "name": "Épée bâtarde",
+    "kind": "object",
+    "description": "Épée à lame droite, équipée pour le combat de mêlée."
+  },
+  "v370-template-89b3acc87a18f696747bdae1": {
+    "name": "Clé de Bataille",
+    "kind": "object",
+    "description": "Clé d’ingénieur conçue pour la mêlée."
+  },
+  "v370-template-ff5583e4ecc48f222b3241f1": {
+    "name": "Hallebarde Legere",
+    "kind": "object",
+    "description": "Arme d’hast à deux mains, conçue pour frapper à l’allonge."
+  },
+  "v370-template-5a8953de67406bb83cc623ba": {
+    "name": "Luth",
+    "kind": "object",
+    "description": "Instrument à cordes pincées."
+  },
+  "v370-template-cd318f8265b44dbd65c1ffa0": {
+    "name": "Mouchoir soyeux d’Inno",
+    "kind": "object",
+    "description": "Mouchoir soyeux associé à Inno."
+  },
+  "v370-template-d810e782aa535bc6422e6ebf": {
+    "name": "Sabre enchanté de feu",
+    "kind": "object",
+    "description": "Sabre enchanté qui inflige des dégâts de feu."
+  },
+  "v370-template-82f161523d5dbfa66b734000": {
+    "name": "Sabre enchanté de glace",
+    "kind": "object",
+    "description": "Sabre enchanté qui inflige des dégâts de glace."
+  },
+  "v370-template-d268ad94552b7fdf6c9c8c3a": {
+    "name": "Kit d’alchimie",
+    "kind": "object",
+    "description": "Nécessaire pour préparer des mélanges alchimiques."
+  },
+  "v370-template-3259db0547a0c9021e74309b": {
+    "name": "Petite potion de vitesse",
+    "kind": "potion",
+    "description": "Potion à boire pour renforcer temporairement l’agilité."
+  },
+  "v370-template-ab44fdccba36be669331ded4": {
+    "name": "Petite potion puante",
+    "kind": "potion",
+    "description": "À lancer pour créer une zone de puanteur. Le MJ arbitre ses effets."
+  },
+  "v370-template-3721f61256d6a492d9f5c7b2": {
+    "name": "Potion de force",
+    "kind": "potion",
+    "description": "Potion à boire pour renforcer temporairement la force."
+  },
+  "v370-template-dc1e715d3803b61985045ee1": {
+    "name": "Dague Multifonction",
+    "kind": "object",
+    "description": "Dague de finesse pour le corps à corps."
+  },
+  "v370-template-86aff7fdb106d10b6a9d5ce6": {
+    "name": "Caillou",
+    "kind": "object",
+    "description": "Petite pierre que l’on peut tenir en main."
+  },
+  "v370-template-2cd56d3eb589e7d84fcc418d": {
+    "name": "Cachet de Boramole",
+    "kind": "potion",
+    "description": "Cachet à prendre pour renforcer la résistance mentale."
+  },
+  "v370-template-84fc48fb4fdac5e664d1f4c7": {
+    "name": "Requiem Tueuse d’abomination",
+    "kind": "object",
+    "description": "Arme de mêlée à deux mains surnommée « Tueuse d’abomination »."
+  },
+  "v370-template-965bbd10f7c383ad87aacc86": {
+    "name": "Cimeterre",
+    "kind": "object",
+    "description": "Sabre courbe, manié à une main en mêlée."
+  },
+  "v370-template-3f73ea9f89037ff4f264a551": {
+    "name": "Dague de jet",
+    "kind": "object",
+    "description": "Dague équilibrée pour être lancée."
+  },
+  "v370-template-f4c3cb763186c6c7315d1d3a": {
+    "name": "LA CANNE",
+    "kind": "object",
+    "description": "Canne en bois au pommeau en forme de tête d’aigle."
+  },
+  "v370-template-731a6b3577674fa99b2afbab": {
+    "name": "Beau gant en cuir noir (femme)",
+    "kind": "object",
+    "description": "Gant de cuir noir finement travaillé."
+  },
+  "v370-template-e0bcc82b8344b295205a0dab": {
+    "name": "Dague de lancer",
+    "kind": "object",
+    "description": "Dague conçue pour être lancée."
+  },
+  "v370-template-f8b1472bb15c167d10351ffa": {
+    "name": "Rapière droite",
+    "kind": "object",
+    "description": "Rapière de finesse destinée à la main droite."
+  },
+  "v370-template-88491631fc6b2467da4b12db": {
+    "name": "Rapière gauche",
+    "kind": "object",
+    "description": "Rapière de finesse destinée à la main gauche."
+  },
+  "v370-template-ad90c00b6d2b0f4fc33fb7e5": {
+    "name": "Fléchettes",
+    "kind": "object",
+    "description": "Petits projectiles à pointe."
+  },
+  "v370-template-90c4224c47c50f82fe2696cd": {
+    "name": "Protections de fléchettes",
+    "kind": "object",
+    "description": "Étui de cuir à rabat pour ranger et protéger les fléchettes."
+  },
+  "v370-template-eb64bec52cb81b5a7feb862d": {
+    "name": "Kit de couture",
+    "kind": "object",
+    "description": "Nécessaire pour repriser ou assembler du tissu."
+  },
+  "v370-template-7dc64ee6c7ef831c3f595a4a": {
+    "name": "Aphrodisiaque",
+    "kind": "object",
+    "description": "Préparation aphrodisiaque dont la prise peut être signalée dans les effets du personnage."
+  },
+  "v370-template-bdd2d9a674dc144334b6fdda": {
+    "name": "Somnifère",
+    "kind": "object",
+    "description": "Préparation destinée à endormir la personne qui l’absorbe."
+  },
+  "v370-template-d29417860cce105b93bb7f17": {
+    "name": "Fouet Lacérant",
+    "kind": "object",
+    "description": "Fouet à une main qui permet de frapper à l’allonge."
+  },
+  "v370-template-c5581f16dc6efde977dd373f": {
+    "name": "Dague — 1d20+4 physique",
+    "kind": "object",
+    "description": "Dague de finesse qui inflige des dégâts physiques en mêlée."
+  },
+  "v370-template-56f7619809ee647c12c89b7c": {
+    "name": "Arbalète de poing",
+    "kind": "object",
+    "description": "Arbalète compacte qui se manie à une main."
+  },
+  "v370-template-1ed91c1043da790f93301f1a": {
+    "name": "Jeu de cartes truqué",
+    "kind": "object",
+    "description": "Jeu de cartes préparé pour tricher."
+  },
+  "v370-template-0c3709549793f2ba26c3baae": {
+    "name": "Carte honorifique de la guilde des marchands",
+    "kind": "object",
+    "description": "Carte honorifique décernée par la guilde des marchands."
+  },
+  "v370-template-75838b12ba6af869c39b8483": {
+    "name": "Rapière éthérée droite",
+    "kind": "object",
+    "description": "Rapière éthérée destinée à la main droite."
+  },
+  "v370-template-c79714649db68628fb7a5655": {
+    "name": "Rapière éthérée gauche",
+    "kind": "object",
+    "description": "Rapière éthérée destinée à la main gauche."
+  },
+  "v370-template-5ec5f08a803a58d2fd9404d9": {
+    "name": "Bâton Druidique",
+    "kind": "object",
+    "description": "Bâton de druide utilisé à deux mains en mêlée."
+  },
+  "v370-template-ba4dfb0b15f73294e033428f": {
+    "name": "Cape",
+    "kind": "object",
+    "description": "Vêtement d’extérieur qui se porte sur les épaules."
+  },
+  "v370-template-561a4c2b23d79e5d3ba98d7b": {
+    "name": "Parchemin",
+    "kind": "object",
+    "description": "Support d’écriture en parchemin."
+  },
+  "v370-template-bc70eea5b124221f0cade694": {
+    "name": "Chaîne lacérante — 1d70+20 physique",
+    "kind": "object",
+    "description": "Chaîne de combat à deux mains, conçue pour frapper à distance."
+  },
+  "item-template-036af6e5-51fd-421b-a7a0-21142bdb05ec": {
+    "name": "Potion élémentaire",
+    "kind": "object",
+    "description": "Composant alchimique utilisé par Mania pour son Souffle élémentaire."
+  },
+  "item-template-7b0cfaed-0022-459d-926f-54d523dd449d": {
+    "name": "torche",
+    "kind": "object",
+    "description": "Torche portative destinée à éclairer."
+  },
+  "v370-template-db1a71ca37b0dca9c9dba0bb": {
+    "name": "Amulette de saut",
+    "kind": "object",
+    "description": "Amulette associée au saut, à porter autour du cou."
+  },
+  "v370-template-cbe480d3e4b2ab5d719da473": {
+    "name": "Cristal de brume",
+    "kind": "object",
+    "description": "Cristal aux reflets voilés."
+  },
+  "v370-template-fb63c381949c21ab88fda7c5": {
+    "name": "Artefact d’illusion fusionné",
+    "kind": "object",
+    "description": "Bracelet serti de gemmes porté par Kokaku."
+  },
+  "v370-template-0ac5324b2cbd2abc7ce64d66": {
+    "name": "Artefact de localisation niveau 1",
+    "kind": "object",
+    "description": "Boussole dorée à cinq aiguilles. Trois indiquent des directions distinctes et deux restent inactives."
+  },
+  "item-template-09113e65-9ef7-4594-97ec-2eecdaf0911f": {
+    "name": "Carreau lourd",
+    "kind": "object",
+    "description": "Carreau de verre infusé de magie bleue. Sert de munition au Lanceur stationnaire infusé de Leihr."
+  }
+}

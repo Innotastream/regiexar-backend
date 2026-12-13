@@ -41,4 +41,36 @@ $r=catalogCommand($db,'item.activate',['itemId'=>$bottle,'expectedItemRevision'=
 $zones=$db->payload('activity')['attackEnhancements']??[];specialCheck(count($zones)===1&&$zones[0]['mode']==='arbitration-zone'&&$zones[0]['remainingTurns']===10&&$zones[0]['fixedArea']['radiusCells']===4,'Zone width and duration doubled once and persisted');
 specialCheck($db->payload('token:scene-one:token-monster')===$before,'Stench invents no damage, conditions or stat penalty');
 $public=applicationPublicArmorReductionZones($zones,'scene-one','ground',static fn()=>true);specialCheck(count($public)===1&&$public[0]['label']==='Puanteur','Visible manual zone has public label');specialCheck(applicationPublicArmorReductionZones($zones,'scene-one','ground',static fn()=>false)===[],'Invisible zone is not revealed');
+
+$explosive=['id'=>'historical-small-explosive','name'=>'Petite potion explosive','kind'=>'object','category'=>'ability',
+    'active'=>['version'=>1,'useLabel'=>'Réservée aux compétences','authority'=>'owner','ingredientTag'=>'explosive-potion','effects'=>[]]];
+$normalized=normalizeItemStore(['version'=>1,'templates'=>[$explosive],'instances'=>[]])['templates'][0];
+specialCheck($normalized['kind']==='potion' && $normalized['category']==='usable'
+    && $normalized['active']['useLabel']==='Lancer' && !isset($normalized['active']['ingredientTag'])
+    && $normalized['active']['effects'][0]['kind']==='message','Historical small explosive is a throwable potion for the player.');
+$restricted=$explosive;
+$restricted['name']='Grande potion explosive';
+$restricted['active']['authority']='gm';
+$restricted['active']['effects']=[['kind'=>'message','text'=>'Explosion arbitrée','theme'=>'neutral','durationMs'=>1500]];
+$restricted['permissions']=['read'=>false,'pickup'=>false];
+$normalized=normalizeItemStore(['version'=>1,'templates'=>[$restricted],'instances'=>[]])['templates'][0];
+specialCheck($normalized['kind']==='potion' && $normalized['active']['authority']==='gm'
+    && sameItemDefinition($normalized['active']['effects'],$restricted['active']['effects'])
+    && !$normalized['permissions']['read'] && !$normalized['permissions']['pickup'],'Large variant keeps explicit authority, effects and rights.');
+$oldFulgurant=[...$restricted,'sourceAbilityId'=>'ability-9d9973fa-0555-4807-bbd6-af6f1adf640d','creatorCharacterId'=>'character-leihr'];
+$normalized=normalizeItemStore(['version'=>1,'templates'=>[$oldFulgurant],'instances'=>[]])['templates'][0];
+specialCheck($normalized['active']['authority']==='owner' && $normalized['active']['useLabel']==='Lancer'
+    && !isset($normalized['creatorCharacterId']) && !isset($normalized['sourceAbilityId']),
+    'The retired ability’s generic stock becomes throwable by its porter.');
+$oldFulgurant['active']['useLabel']='Faire exploser';
+$normalized=normalizeItemStore(['version'=>1,'templates'=>[$oldFulgurant],'instances'=>[]])['templates'][0];
+specialCheck($normalized['active']['authority']==='gm' && $normalized['active']['useLabel']==='Faire exploser',
+    'An explicit action keeps its custom label and GM authority.');
+$ordinary=$explosive;
+unset($ordinary['active']['ingredientTag']);
+specialCheck(applicationGenericExplosivePotion($ordinary)===$ordinary,'Same small-potion name alone does not unlock any action.');
+$ordinary=$explosive;
+$ordinary['name']='Petite potion explosive factice';
+specialCheck(applicationGenericExplosivePotion($ordinary)===$ordinary,'Near match and ingredient tag do not alter a distinct object.');
+
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");

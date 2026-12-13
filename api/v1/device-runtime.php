@@ -85,7 +85,7 @@ function onlineDeviceContext(PDO $db,array &$records,array &$pending,array $iden
         'roll'=>static function(array &$state,?array $owner,array $token,string $statId,int $penalty,string $label)use($db,&$records,&$pending,$identity):array {
             if(($identity['mechanicsAutomatic']??false)&&!empty($owner['ownerPlayerId']))$identity=['id'=>$owner['ownerPlayerId'],'display_name'=>$owner['name'],'effective_mode'=>'player','permanent_role'=>'player'];
             onlineDeviceFlush($state,$records,$pending);$source=$owner&&($owner['unitKind']??'')!=='token'?synchronizeOnlineCharacterToken($token,$owner):$token;
-            $stat=applicationAbilityCastingStat(onlineEnhancedStatRows($db,$records,$pending,$source,(string)($state['activeSceneId']??'')),$statId);
+            $stat=applicationAbilityCastingStat(onlineEnhancedStatRows($db,$records,$pending,$source,(string)($state['activeSceneId']??''),statId:$statId),$statId);
             $threshold=$statId==='luck'?onlineUnitLuckThreshold($db,$records,$pending,$source):($stat['value']??null);
             if($statId!=='luck'&&$threshold===null)dsError('La caractéristique de ce test est absente.');
             $rolled=onlineRollFormulaWithMode('1d100','normal',$threshold===null?null:(int)$threshold,$penalty,true);
@@ -411,7 +411,33 @@ function onlineDeviceCondition(array &$state,string $tokenId,string $label,bool 
     if($ci>=0){$state['characters'][$ci]=$value;foreach($state['map']['tokens'] as &$related)if(($related['characterId']??'')===$value['id']&&unitUsesCharacterSheet($related))$related=synchronizeOnlineCharacterToken($related,$value);unset($related);}
     else{$token['conditions']=$value['conditions'];$token['condition']=implode(', ',$value['conditions']);}return !$exists;
 }
-function onlineDeviceTimedCondition(array &$state,array $effect): void {
+function applicationProvocationSpiritThreshold(array $unit, array $token): ?int {
+    $spirit = $unit !== $token ? applicationCharacterStats($unit['stats'] ?? [])['spirit']
+        : (applicationResolveCharacterStat(applicationUnitStatRows($token['stats'] ?? []), 'character-stat-spirit')['value'] ?? null);
+    return $spirit === null ? null : (normalizeOnlineD100Difficulty($spirit) ?? 30);
+}
+function onlineDeviceAgitationResisted(array &$activity, array $unit, array $token, string $sceneId, string $label, string $sourceTokenId, ?array &$saves): bool {
+    $condition = applicationAgitationCondition($label);
+    if ($condition === '' || $sourceTokenId === '' || $sourceTokenId === ($token['id'] ?? '')) return false;
+    if ($condition === 'provocation') {
+        $spirit = applicationProvocationSpiritThreshold($unit, $token);
+        if ($spirit !== null) {
+            if (!isset($saves['spirit'])) {
+                $saves['spirit'] = applicationAgitationSave($spirit, alwaysRoll: true);
+                applicationRecordElementalConditionSave($activity, $unit, $sceneId, 'Esprit · '.$label, $saves['spirit'], $token);
+            }
+            if ($saves['spirit']['success']) return true;
+        }
+    }
+    $threshold = applicationPassiveAgitationResistance($unit, $label);
+    if ($threshold <= 0) return false;
+    if (!isset($saves['calm'])) {
+        $saves['calm'] = applicationAgitationSave($threshold);
+        applicationRecordElementalConditionSave($activity, $unit, $sceneId, 'Calme imperturbable · '.$label, $saves['calm'], $token);
+    }
+    return $saves['calm']['success'];
+}
+function onlineDeviceTimedCondition(array &$state,array $effect,?array &$agitationSave=null): void {
     $rider=$effect['rider'];$resisted=$effect['resisted'];
     if(!empty($effect['fieldId'])&&!applicationSpellFieldActive($state['devices'],$effect['fieldId']))return;$label=normalizeOnlineCondition($resisted?$rider['fallbackLabel']:$rider['label']);if($label==='')return;
     $target=$state['map']['tokens'][dsIndex($state['map']['tokens'],$effect['targetTokenId'])]??[];
@@ -427,6 +453,13 @@ function onlineDeviceTimedCondition(array &$state,array $effect): void {
     $remainingTurns=applicationPassiveEffectTurns($target,$resisted?$rider['fallbackTurns']:$rider['turns'],['family'=>applicationEffectFamily($label),'sourceItemKind'=>$effect['sourceItemKind']??'','harmful'=>true],$state);if($remainingTurns<=0)return;
     if ($poisonMeta!==[] && applicationElementalSavingConditionLabel($label)===null
         && !applicationPoisonMayLand($state,$target,$effect['sceneId'],['kind'=>'condition','label'=>$label,...$poisonMeta])) return;
+    if (empty($effect['sourceItemKind']) && applicationAgitationCondition($label) !== '') {
+        $unit = applicationPassiveSource($target, $state);
+        if (onlineDeviceAgitationResisted($state, $unit, $target, $effect['sceneId'], $label, (string) ($effect['sourceTokenId'] ?? ''), $agitationSave)) {
+            if (!$resisted && !empty($rider['fallbackLabel'])) onlineDeviceTimedCondition($state, [...$effect, 'resisted'=>true], $agitationSave);
+            return;
+        }
+    }
     if (empty($state['initiative']['active']) && ($save=applicationElementalConditionSave($resistanceTarget,$label))!==null) {
         $ci=dsIndex($state['characters'],applicationAbilityCastingOwner($target)['characterId']);
         applicationRecordElementalConditionSave($state,$state['characters'][$ci]??$target,$effect['sceneId'],$label,$save,$target);
@@ -498,7 +531,7 @@ function onlineDeviceProjectile(PDO $db,array &$records,array &$pending,array $i
     }
     onlineDeviceFlush($state,$records,$pending);return ['percent'=>$percent,'checks'=>$checks,'pending'=>count(array_filter($checks,static fn($entry)=>$entry['cast']['pendingGmApproval']))>0];
 }
-function onlineDeviceRider(PDO $db,array &$records,array &$pending,array $attack): array {
+function onlineDeviceRider(PDO $db,array &$records,array &$pending,array $attack,?array &$agitationSave=null): array {
     if(empty($attack['conditionRider'])||!empty($attack['areaAnchorOnly'])||($attack['riderApplied']??false)||!in_array($attack['status']??'', ($attack['conditionRider']['trigger']??'')==='attempt'?['applied','blocked','missed','defended']:['applied','blocked'],true))return $attack;
     $state=onlineDeviceSelectScene(onlineDeviceState($db,$records,$pending),(string)$attack['sceneId']);
     $i=dsIndex($state['map']['tokens'],$attack['targetTokenId']);if($i<0)return $attack;
@@ -510,19 +543,21 @@ function onlineDeviceRider(PDO $db,array &$records,array &$pending,array $attack
     if ($elementalImmune) {
         // No resistance roll, fallback or derived effect for an immune condition.
     }
-    elseif($immune)onlineDeviceTimedCondition($state,[...$effect,'resisted'=>true]);
-    elseif(applicationElementalSavingConditionLabel($rider['label'])!==null || !empty($rider['escape'])||($rider['resistance']??true)===false)onlineDeviceTimedCondition($state,[...$effect,'resisted'=>false]);
+    elseif($immune)onlineDeviceTimedCondition($state,[...$effect,'resisted'=>true],$agitationSave);
+    elseif (applicationElementalSavingConditionLabel($rider['label'])!==null || !empty($rider['escape']) || ($rider['resistance']??true)===false
+        || ($effect['sourceTokenId'] !== '' && $effect['sourceTokenId'] !== $target['id'] && applicationAgitationCondition($rider['label']) === 'provocation'))
+        onlineDeviceTimedCondition($state,[...$effect,'resisted'=>false],$agitationSave);
     else{
         $identity=['id'=>($owner['ownerPlayerId']??'')?:'mechanics-authority','display_name'=>$target['name'],'effective_mode'=>!empty($owner['ownerPlayerId'])?'player':'gm','permanent_role'=>!empty($owner['ownerPlayerId'])?'player':'gm'];
         $context=onlineDeviceContext($db,$records,$pending,$identity);$cast=($context['roll'])($state,$owner,$target,$rider['resistanceStatId'],0,$attack['attackName'].' · Résistance');
         if($cast['pendingGmApproval'])$state['devices']['pendingRolls'][]=['id'=>'validation-'.randomToken(16),'type'=>'condition','ownerId'=>$owner['id']??'','tokenId'=>$target['id'],'sceneId'=>$attack['sceneId'],'cast'=>$cast,'effect'=>$effect];
-        else onlineDeviceTimedCondition($state,[...$effect,'resisted'=>$cast['success']]);
+        else onlineDeviceTimedCondition($state,[...$effect,'resisted'=>$cast['success']],$agitationSave);
     }
     $criticalLabel=$rider['criticalLabel']??'';
     $criticalElemental=applicationElementalSavingConditionLabel($criticalLabel);
     if(!$immune&&!$elementalImmune&&$criticalLabel!==''&&($attack['hit']['outcome']['code']??'')==='critical-success'
         && ($criticalElemental===null||$criticalElemental!==applicationElementalSavingConditionLabel($rider['label'])))
-        onlineDeviceTimedCondition($state,[...$effect,'resisted'=>false,'rider'=>[...$rider,'label'=>$criticalLabel,'attackPenalty'=>0]]);
+        onlineDeviceTimedCondition($state,[...$effect,'resisted'=>false,'rider'=>[...$rider,'label'=>$criticalLabel,'attackPenalty'=>0]],$agitationSave);
     onlineDeviceFlush($state,$records,$pending);$attack['riderApplied']=true;return $attack;
 }
 function publicDeviceStore(array $store,?array $identity,array $characters,array $context,callable $visible): array {

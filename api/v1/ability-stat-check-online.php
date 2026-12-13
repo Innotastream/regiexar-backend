@@ -105,26 +105,34 @@ function onlineGenericStatDuelRoll(PDO $connection, array &$records, array &$pen
     $source = $scope[$side.'Rules'];
     $sheet = $scope[$side.'Character'];
     $opposition = $side === 'target';
+    $duelLabel = ($check['sourceProvocation'] ?? false) === true ? 'Provocation' : 'Duel de statistiques';
     $statId = $opposition ? $check['definition']['defenseStatId'] : $check['sourceStatId'];
-    $stat = applicationAbilityCastingStat(onlineEnhancedStatRows($connection,$records,$pending,$source,$sceneId),$statId);
+    $perception = ($check[$opposition ? 'defensePerception' : 'sourcePerception'] ?? false) === true;
+    $opponent = $scope[($opposition ? 'source' : 'target') . 'Rules'];
+    $stat = applicationAbilityCastingStat(onlineEnhancedStatRows($connection,$records,$pending,$source,$sceneId,statId:$statId),$statId);
     if ($stat === null) rejectOnlineCommand($connection, 409, 'La caractéristique choisie a disparu.', 'stat_duel_stat_missing');
     $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
     $forced = ($check['context'][$side.'IsMan'] ?? false) === true
-        && applicationStatDuelNeedsContext($statId,$scope[($opposition?'source':'target').'Rules']);
-    $plan = ['sceneId'=>$sceneId,'label'=>'Duel de statistiques','statId'=>$statId,'statLabel'=>$stat['label'],
+        && applicationStatDuelNeedsContext($statId, $opponent);
+    $plan = ['sceneId'=>$sceneId,'label'=>$duelLabel,'statId'=>$statId,'statLabel'=>$perception ? 'Perception' : $stat['label'],
         'threshold'=>max(0,min(100,(int)$stat['value'])),
         'criticalFailureAsFailure'=>applicationRollCriticalFailureProtected($source,
             onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId)];
     $rollArguments = array_intersect_key($arguments, array_fill_keys(['rollMode','modifier','modifierMode','useJoker'],true));
     if ($forced) $rollArguments['rollMode'] = 'disadvantage';
+    if ($perception) {
+        $penalty = applicationPerceptionTargetPenalty($opponent);
+        if (($rollArguments['modifierMode'] ?? '') === 'result') $plan['threshold'] = max(0, $plan['threshold'] - $penalty);
+        else $rollArguments['modifier'] = normalizeOnlineD100Modifier($rollArguments['modifier'] ?? 0) - $penalty;
+    }
     if (applicationRequestsSpecialSuccess($rollArguments))
         onlineConsumeSpecialSuccess($connection,$records,$pending,$scope[$side],$sceneId);
     $public = onlineGmTokenVisibleToPlayers($connection,$records,$table,$scope['source'],$sceneId)
         && onlineGmTokenVisibleToPlayers($connection,$records,$table,$scope['target'],$sceneId);
     $cast = onlineAbilityCastingRoll($plan,$source,$identity,$rollArguments,$check['layerId'],$sheet,$public,$source['id']);
     $roll = $cast['roll'];
-    $roll['label'] = 'Duel de statistiques · '.($opposition?'Opposition · ':'').$cast['statLabel'];
-    $roll['mapEvent']['label'] = $opposition ? 'Opposition' : 'Duel de statistiques';
+    $roll['label'] = $duelLabel.' · '.($opposition?'Opposition · ':'').$cast['statLabel'];
+    $roll['mapEvent']['label'] = $opposition ? 'Opposition' : $duelLabel;
     $roll['mapEvent']['sourceTokenId'] = $source['id'];
     $roll['mapEvent']['targetTokenId'] = $scope[$opposition?'source':'target']['id'];
     $roll['mapEvent']['diceAppearance'] = onlineDiceAppearance($source,$source['controllerPlayerId']!=='');
@@ -135,6 +143,77 @@ function onlineGenericStatDuelRoll(PDO $connection, array &$records, array &$pen
         onlineRecordCharacterLuckD100($connection,$records,$pending,$identity,$sheet['id']??'',[
             'formula'=>'1d100','rawD100'=>$roll['outcome']['raw'],'total'=>$roll['total']]);
     return $roll;
+}
+
+function onlineDuelProvocationSpiritRoll(PDO $connection, array &$records, array &$pending, array $table, array $check, array $scope): array
+{
+    $target = $scope['targetRules'];
+    $unit = $scope['targetCharacter'] ?: $target;
+    $threshold = applicationProvocationSpiritThreshold($unit, $target);
+    if ($threshold === null) rejectOnlineCommand($connection,409,'La caractéristique Esprit a disparu.','stat_duel_stat_missing');
+    $sceneId = $check['sceneId'];
+    $journal = [];
+    $save = applicationAgitationSave($threshold,alwaysRoll:true);
+    applicationRecordElementalConditionSave($journal,$unit,$sceneId,'Esprit · Provocation',$save,$target);
+    $roll = $journal['rolls'][0];
+    if (!onlineGmTokenVisibleToPlayers($connection,$records,$table,$scope['source'],$sceneId)
+        || !onlineGmTokenVisibleToPlayers($connection,$records,$table,$scope['target'],$sceneId)) {
+        $roll['visibility'] = 'gm';
+        $roll['revealed'] = false;
+    }
+    $roll['mapEvent'] = ['kind'=>'roll','sceneId'=>$sceneId,'layerId'=>$check['layerId'],'anchorTokenId'=>$target['id'],
+        'tokenId'=>$target['id'],'label'=>'Résistance · Esprit','value'=>$save['rolled'],'tone'=>$roll['outcome']['code'],
+        'diceAppearance'=>onlineDiceAppearance($target,!empty($target['controllerPlayerId']))];
+    onlineAppendAbilityEffectRoll($records,$pending,$roll);
+    return $roll;
+}
+
+function onlineApplyDuelProvocation(PDO $connection, array &$records, array &$pending, array $identity, array $check, array $scope): array
+{
+    if (($check['defenseRoll']['outcome']['success'] ?? false) === true) return ['spirit-resisted',null];
+    $target = $scope['targetRules'];
+    $unit = $scope['targetCharacter'] ?: $target;
+    $sceneId = $check['sceneId'];
+    $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records,'activity');
+    if (in_array('Provocation',normalizeOnlineConditions($unit['conditionImmunities']??$target['conditionImmunities']??[]),true)
+        || applicationHasAllHarmImmunity($target,$activity,$sceneId)) return ['immune',null];
+
+    $journal = [];
+    $saves = ['spirit'=>['success'=>false]];
+    $resisted = onlineDeviceAgitationResisted($journal,$unit,$target,$sceneId,'Provocation',$check['sourceTokenId'],$saves);
+    $calm = $journal['rolls'][0] ?? null;
+    if ($calm !== null) {
+        if (($check['defenseRoll']['visibility'] ?? '') === 'gm') {
+            $calm['visibility'] = 'gm';
+            $calm['revealed'] = false;
+        }
+        onlineAppendAbilityEffectRoll($records,$pending,$calm);
+    }
+    if ($resisted) return ['calm-resisted',$calm];
+
+    $applied = applyOnlineTokenConditionUpdate($connection,$records,$pending,$identity,$sceneId,
+        ['sceneId'=>$sceneId,'tokenId'=>$target['id'],'condition'=>'Provocation','active'=>true],true,logAction:false);
+    if (!$applied['changed']) onlineRetainDuelProvocation($connection,$records,$pending,$sceneId,$target['id'],$applied['characterId']);
+    return ['applied',$calm];
+}
+
+// After a manual application, a preexisting timer no longer owns removal of the shared condition.
+function onlineRetainDuelProvocation(PDO $connection, array &$records, array &$pending, string $sceneId, string $tokenId, string $characterId): void
+{
+    if (!isset($pending['devices']) && !isset($records['devices'])) {
+        $records = array_replace($records,applicationDomainRecords($connection,['devices']));
+    }
+    $devices = onlineLightPendingDomainPayload($records,$pending,'devices');
+    $changed = false;
+    foreach (($devices['timedConditions'] ?? []) as $index=>$effect) {
+        if (!empty($effect['introduced']) && ($effect['label']??'')==='Provocation'
+            && (($effect['sceneId']??'')===$sceneId && ($effect['targetTokenId']??'')===$tokenId
+                || $characterId!=='' && ($effect['targetCharacterId']??'')===$characterId)) {
+            $devices['timedConditions'][$index]['introduced'] = false;
+            $changed = true;
+        }
+    }
+    if ($changed) queueOnlineDomainUpsert($pending,$records,'devices',$devices);
 }
 
 function onlineStartStatDuel(PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments, bool $isGm): array
@@ -152,13 +231,26 @@ function onlineStartStatDuel(PDO $connection, array &$records, array &$pending, 
     $defenseStatId=$arguments['defenseStatId']??'';
     if (!in_array($sourceStatId,applicationStatIds(),true)||!in_array($defenseStatId,applicationStatIds(),true))
         rejectOnlineCommand($connection,400,'Choisissez les deux caractéristiques du duel.','stat_duel_stats_invalid');
+    $sourceProvocation = ($arguments['sourceProvocation'] ?? false) === true;
+    if (array_key_exists('sourceProvocation',$arguments) && !is_bool($arguments['sourceProvocation'])
+        || $sourceProvocation && ($sourceStatId!=='character-stat-spiritSocial' || $defenseStatId!=='character-stat-spirit'
+            || !empty($arguments['sourcePerception']) || !empty($arguments['defensePerception'])))
+        rejectOnlineCommand($connection,400,'Une provocation oppose le Social du lanceur à l’Esprit de la cible.','stat_duel_provocation_invalid');
+    if ($sourceProvocation) $check['sourceProvocation'] = true;
+    $perception = [];
+    foreach (['sourcePerception'=>$sourceStatId, 'defensePerception'=>$defenseStatId] as $field=>$statId) {
+        if (!array_key_exists($field, $arguments)) continue;
+        if (!is_bool($arguments[$field]) || $arguments[$field] && $statId !== 'character-stat-instinct')
+            rejectOnlineCommand($connection, 400, 'La Perception utilise la caractéristique Instinct.', 'perception_stat_invalid');
+        if ($arguments[$field]) $perception[$field] = true;
+    }
     $declared=[];
     foreach (['sourceIsMan','targetIsMan'] as $field) if (array_key_exists($field,$arguments)) {
         if (!$isGm) rejectOnlineCommand($connection,403,'Le MJ renseigne le contexte du duel.','stat_duel_context_forbidden');
         if (!is_bool($arguments[$field])) rejectOnlineCommand($connection,400,'Le contexte du duel est invalide.','stat_duel_context_invalid');
         $declared[$field]=$arguments[$field];
     }
-    $signature=onlineCommandRequestSignature('stat.duel.start',[...$check,'sourceStatId'=>$sourceStatId,'defenseStatId'=>$defenseStatId,...$declared]);
+    $signature=onlineCommandRequestSignature('stat.duel.start',[...$check,'sourceStatId'=>$sourceStatId,'defenseStatId'=>$defenseStatId,...$declared,...$perception]);
     $accountId=(string)$identity['id'];
     $receipt=onlinePersistentCommandReceipt($connection,$records,'ability-check',$requestId,$accountId,$signature,'stat_check');
     $scope=onlineStatCheckScope($connection,$records,$pending,$table,$identity,$check,$isGm,'start');
@@ -177,10 +269,10 @@ function onlineStartStatDuel(PDO $connection, array &$records, array &$pending, 
         if (applicationAbilityCastingStat($stats,$statId)===null)
             rejectOnlineCommand($connection,409,'Une caractéristique choisie est absente de la fiche.','stat_duel_stat_missing');
     }
-    $check=[...$check,'version'=>1,'id'=>'check-'.randomToken(16),'generic'=>true,'sourceStatId'=>$sourceStatId,
+    $check=[...$check,'version'=>1,'id'=>'check-'.randomToken(16),'generic'=>true,'sourceStatId'=>$sourceStatId,...$perception,
         'sourceUnitKey'=>$sourceUnitKey,'targetUnitKey'=>$targetUnitKey,
         'sourceName'=>$scope['sourceRules']['name']??'Unité','targetName'=>$scope['targetRules']['name']??'Cible',
-        'abilityId'=>'stat-duel','abilityName'=>'Duel de statistiques','definition'=>[
+        'abilityId'=>'stat-duel','abilityName'=>$sourceProvocation?'Provocation':'Duel de statistiques','definition'=>[
             'version'=>1,'defenseStatId'=>$defenseStatId,'oppositionMode'=>'required','resultModifier'=>0,
         ],'status'=>'awaiting-context',
         'revision'=>1,'createdAt'=>$now,'updatedAt'=>$now];
@@ -196,7 +288,12 @@ function onlineStartStatDuel(PDO $connection, array &$records, array &$pending, 
     onlineAppendStatCheck($records,$pending,$check);
     $logged=onlineAppendPlayerAction($connection,$records,$pending,$identity,$check['sceneId'],[
         'kind'=>'ability','characterName'=>$check['sourceName'],'targetName'=>$check['targetName'],
-        'summary'=>$roll!==null?'Duel de statistiques ouvert':'Duel de statistiques · contexte à préciser par le MJ']);
+        'summary'=>$sourceProvocation
+            ? match($check['provocationResult']??'') {
+                'source-failed'=>'Provocation · échec du jet de Social',
+                default=>$roll!==null?'Provocation lancée':'Provocation · contexte à préciser par le MJ',
+            }
+            : ($roll!==null?'Duel de statistiques ouvert':'Duel de statistiques · contexte à préciser par le MJ')]);
     $result=['check'=>publicApplicationStatCheck($check,$isGm,$scope['sourceOwned'],$scope['targetOwned'],false),
         'rolls'=>$roll!==null?[publicOnlineAttackRoll($roll,false,'roll')]:[],'deduplicated'=>false];
     onlineStorePersistentCommandReceipt($records,$pending,$receipt,'ability-check',$requestId,$accountId,
@@ -222,10 +319,16 @@ function onlineRespondStatCheck(PDO $connection,array &$records,array &$pending,
     if(!applicationStatCheckPending($check)||($arguments['expectedRevision']??null)!==$check['revision'])
         rejectOnlineCommand($connection,409,'Le duel a changé. Actualisez son résultat.','stat_check_revision_changed');
     $roll=null;
+    $calmRoll=null;
     $defenseRoll = $action === 'defend' || $action === 'validate' && $check['status'] === 'awaiting-validation';
     if($action==='defend'){
         if($check['status']!=='awaiting-opposition')rejectOnlineCommand($connection,409,'Aucune opposition n’est attendue.','stat_check_stage_changed');
-        if (($check['generic']??false)===true) {
+        if (($check['sourceProvocation']??false)===true) {
+            if (applicationRequestsSpecialSuccess($arguments) || normalizeOnlineD100Modifier($arguments['modifier']??0)!==0
+                || ($arguments['rollMode']??'normal')!=='normal')
+                rejectOnlineCommand($connection,400,'La résistance à la provocation utilise son Esprit de base et un seul dé.','stat_duel_provocation_defense_invalid');
+            $roll=onlineDuelProvocationSpiritRoll($connection,$records,$pending,$table,$check,$scope);
+        } elseif (($check['generic']??false)===true) {
             $roll=onlineGenericStatDuelRoll($connection,$records,$pending,$table,$identity,$check,$scope,'target',$arguments);
         } else {
         $target=$scope['target'];$owner=applicationAbilityCastingOwner($target);
@@ -257,21 +360,30 @@ function onlineRespondStatCheck(PDO $connection,array &$records,array &$pending,
     }
     try{$next=applicationAdvanceStatCheck($check,$arguments,$roll,$context['now']);}
     catch(RuntimeException $error){rejectOnlineCommand($connection,$error->getCode()?:409,$error->getMessage(),'stat_check_conflict');}
+    if ($action==='defend' && ($check['sourceProvocation']??false)===true) {
+        [$next['provocationResult'],$calmRoll] = onlineApplyDuelProvocation($connection,$records,$pending,$identity,$next,$scope);
+        $next['sourceWon'] = $next['provocationResult']==='applied';
+    }
     if($action==='validate'){$roll=$next[$defenseRoll?'defenseRoll':'sourceRoll'];onlineAppendAbilityEffectRoll($records,$pending,$roll);}
     if($roll!==null&&($action!=='validate'||($check['generic']??false)!==true))
-        onlineAppendAbilityRollActions($connection,$records,$pending,$identity,$check['sceneId'],[$roll]);
+        onlineAppendAbilityRollActions($connection,$records,$pending,$identity,$check['sceneId'],$calmRoll!==null?[$roll,$calmRoll]:[$roll]);
     $activity=$pending['activity']['payload']??applicationDomainPayload($records,'activity');
     $checks=$activity['statChecks']??[];$index=findEntryIndex($checks,$check['id']);$checks[$index]=$next;
     $activity['statChecks']=applicationTrimStatChecks($checks,$context['now']);queueOnlineDomainUpsert($pending,$records,'activity',$activity);
     $label=match($next['status']){
-        'completed'=>($next['sourceWon']??false)?'Duel réussi · suite à arbitrer par le MJ':'La cible résiste',
+        'completed'=>match($next['provocationResult']??'') {
+            'applied'=>'La cible est provoquée','source-failed'=>'Échec du jet de Social','immune'=>'La cible est immunisée',
+            'spirit-resisted'=>'La cible résiste avec son Esprit','calm-resisted'=>'La cible résiste grâce à Calme imperturbable',
+            default=>($next['sourceWon']??false)?'Duel réussi · suite à arbitrer par le MJ':'La cible résiste',
+        },
         'cancelled'=>'Duel annulé','awaiting-validation'=>'Opposition remarquable à valider',
         'awaiting-source-validation'=>'Jet remarquable à valider',default=>'Opposition attendue',
     };
     $logged=onlineAppendPlayerAction($connection,$records,$pending,$identity,$check['sceneId'],[
         'kind'=>'ability','characterName'=>$check['sourceName'],'targetName'=>$check['targetName'],'summary'=>$check['abilityName'].' · '.$label]);
     $result=['check'=>publicApplicationStatCheck($next,$isGm,$scope['sourceOwned'],$scope['targetOwned'],false),
-        'rolls'=>$roll!==null?[publicOnlineAttackRoll($roll,false,$defenseRoll?'opposition':'roll')]:[],'deduplicated'=>false];
+        'rolls'=>[...($roll!==null?[publicOnlineAttackRoll($roll,false,$defenseRoll?'opposition':'roll')]:[]),
+            ...($calmRoll!==null?[publicOnlineAttackRoll($calmRoll,false,'opposition')]:[])],'deduplicated'=>false];
     onlineStorePersistentCommandReceipt($records,$pending,$context,'ability-check',$requestId,$accountId,(string)($logged['id']??('duel-'.$check['id'])),$check['id'],$signature,$result,$isGm?'gm':'player');
     return $result;
 }

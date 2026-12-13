@@ -1,12 +1,31 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/passive-abilities.php';
+require_once __DIR__.'/health-state.php';
 function applicationPassiveSource(array $source,array $state=[]):array {
  if(!unitUsesCharacterSheet($source))return $source;
  foreach([...($state['characters']??[]),...($state['myCharacters']??[])] as $character)if($character['id']===($source['characterId']??''))return $character;
  return $source;
 }
 function applicationEnabledPassives(array $source,array $state,string $kind):array{return array_values(array_filter(applicationConfiguredPassiveAbilities(applicationPassiveSource($source,$state)),static fn($p)=>$p['enabled']&&$p['kind']===$kind));}
+function applicationAgitationCondition(string $label): string {
+ return match (onlineConditionKey($label)) {
+  'provocation', 'provoque', 'provoquee', 'taunt', 'taunted' => 'provocation',
+  'frenesie', 'en frenesie', 'frenetique', 'frenzy', 'rage', 'en rage', 'enrage', 'enragee' => 'frenzy',
+  default => '',
+ };
+}
+function applicationPassiveAgitationResistance(array $source, string $label, array $state = []): int {
+ return applicationAgitationCondition($label) === '' ? 0
+  : max([0, ...array_column(applicationEnabledPassives($source, $state, 'agitation-resistance'), 'percent')]);
+}
+function applicationAgitationSave(int $threshold, ?callable $roll = null, bool $alwaysRoll = false): array {
+ $raw = !$alwaysRoll && $threshold >= 100 ? null : ($roll ?? static fn(): int => random_int(1, 100))();
+ return ['threshold' => $threshold, 'rolled' => $raw, 'success' => $raw === null || $raw <= $threshold];
+}
+function applicationLongRestHitPointBonus(array $source, string $kind, array $state = []): int {
+ return $kind === 'long' ? max([0, ...array_column(applicationEnabledPassives($source,$state,'long-rest-hp-bonus'), 'amount')]) : 0;
+}
 const XAR_MANACEPTION_MAGIC_RESISTANCE = 10;
 function applicationMagicResistanceWithManaception(array $source, array $state = [], mixed $baseResistance = null): int {
  $base = normalizeOnlineMagicResistance($baseResistance ?? $source['magicArmor'] ?? 0)['percent'];
@@ -36,7 +55,15 @@ function applicationApplyPassiveStatRoll(array $spec,array $source,array $argume
  }
  $option=applicationResolvePassiveStatRoll($source,(string)($arguments['kind']??$spec['kind']),(string)($spec['statId']??$arguments['statId']??''),$arguments['rollOptionId']??null,$state);if($option===null)return $spec;
  if(applicationRequestsSpecialSuccess($arguments)||normalizeOnlineD100Modifier($arguments['modifier']??0)!==0)throw new RuntimeException('Choisissez ce passif seul, sans autre modificateur ni Joker.',400);
- $bonus=-$option['resultBonus'];return [...$spec,'label'=>$option['rollLabel'],'formula'=>'1d100'.($bonus!==0?($bonus>0?'+':'').$bonus:''),'modifier'=>0,'resultModifier'=>$bonus,'modifierMode'=>$bonus!==0?'result':'threshold','rollMode'=>$option['rollMode']!=='normal'?$option['rollMode']:$spec['rollMode']];
+ $resultModifier = -$option['resultBonus'];
+ return [...$spec,
+  'label' => $option['rollLabel'],
+  'formula' => '1d100'.($resultModifier !== 0 ? ($resultModifier > 0 ? '+' : '').$resultModifier : ''),
+  'modifier' => $option['thresholdBonus'] ?? 0,
+  'resultModifier' => $resultModifier,
+  'modifierMode' => $resultModifier !== 0 ? 'result' : 'threshold',
+  'rollMode' => $option['rollMode'] !== 'normal' ? $option['rollMode'] : $spec['rollMode'],
+ ];
 }
 function applicationPassiveEffectMatches(array $passive,array $context):bool {
  $family=$context['family']??applicationEffectFamily($context);
@@ -66,6 +93,9 @@ function applicationAssertInfusionManaLimit(int $value, mixed $maxMana): void {
 function applicationPassiveRangedAttackPenalty(array $target,array $attack=[],array $state=[]):int {
  if(($attack['reach']??'')!=='ranged'&&($attack['projectile']??false)!==true)return 0;
  $penalty=0;foreach(applicationEnabledPassives($target,$state,'ranged-target-evasion') as $p)$penalty=max($penalty,$p['thresholdPenalty']);return $penalty;
+}
+function applicationPerceptionTargetPenalty(array $target, array $state = []): int {
+ return max([0, ...array_column(applicationEnabledPassives($target, $state, 'perception-target-penalty'), 'thresholdPenalty')]);
 }
 function applicationPoisonResilience(array $source, array $state = []): array {
  $passives = applicationEnabledPassives($source,$state,'poison-resilience');

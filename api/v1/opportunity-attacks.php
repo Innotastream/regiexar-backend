@@ -31,8 +31,8 @@ function applicationOpportunityPassive(array $token,array $state):?array{
  return null;
 }
 function applicationOpportunityExitPoint(array $map,array $source,array $mover,array $route,float $reach):?array{
- $a=applicationTokenSpatialFootprint($source,$map);$b=applicationTokenSpatialFootprint($mover,$map);$level=$map['layers'][$a['layerId']??'ground']??$map;
- $grid=(float)($map['gridSize']??0);$width=(float)($level['naturalWidth']??$map['naturalWidth']??0);$height=(float)($level['naturalHeight']??$map['naturalHeight']??0);
+ $a=applicationTokenSpatialFootprint($source,$map);$b=applicationTokenSpatialFootprint($mover,$map);$level=$map['layers'][$a['layerId']??$map['activeLayerId']??'ground']??$map;
+ $grid=(float)($level['gridSize']??$map['gridSize']??0);$width=(float)(($level['naturalWidth']??0)?:($map['naturalWidth']??0));$height=(float)(($level['naturalHeight']??0)?:($map['naturalHeight']??0));
  if(!($grid>0&&$width>0&&$height>0))return null;
  $radius=((float)($a['size']??40)+(float)($b['size']??40))/2+$reach*$grid;$radii=['x'=>$radius*100/$width,'y'=>$radius*100/$height];
  for($i=1;$i<count($route);$i++){

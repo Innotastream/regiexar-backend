@@ -166,6 +166,8 @@ function applicationTacticalRollSignature(string $sceneId, array $arguments): st
         is_string($arguments['visibility'] ?? null) ? $arguments['visibility'] : 'public',
         ...(applicationRequestsSpecialSuccess($arguments)?['joker']:[]),
         ...(isset($arguments['rollOptionId'])&&$arguments['rollOptionId']!==''?['passive-option',$arguments['rollOptionId']]:[]),
+        ...(applicationIsTargetedPerception($arguments) ? [$arguments['targetTokenId'] ?? null] : []),
+        ...(($arguments['frenzy'] ?? false) === true ? ['frenzy'] : []),
     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 }
 
@@ -296,10 +298,64 @@ function applicationTacticalRollReceipt(array $activity, string $requestId, stri
     return null;
 }
 
+function onlineApplyFrenzyCoinOutcome(PDO $connection, array &$records, array &$pending, array $table,
+    array $identity, string $sceneId, string $tokenId, bool $isGm, int $face): bool
+{
+    if ($face !== 2) return false;
+    applyOnlineTokenConditionUpdate($connection, $records, $pending, $identity, onlineActiveSceneId($table),
+        ['sceneId'=>$sceneId, 'tokenId'=>$tokenId, 'condition'=>'Frénésie', 'active'=>true], $isGm, logAction:false);
+    return true;
+}
+
+function applicationIsTargetedPerception(array $arguments): bool {
+    return ($arguments['rollOptionId'] ?? '') === 'targeted-perception';
+}
+
+function onlinePerceptionTarget(PDO $connection, array &$records, array &$pending, array $table, array $source,
+    ?array $character, array $map, string $sceneId, string $targetId, string $accountId, bool $isGm): array
+{
+    $targetKey = onlineTokenDomainKey($sceneId, $targetId);
+    $records = array_replace($records, applicationDomainRecords($connection, [$targetKey]));
+    $target = applicationDomainPayload($records, $targetKey);
+    $order = applicationDomainPayload($records, 'token-index:' . $sceneId)['order'] ?? [];
+    if ($target === [] || !in_array($targetId, $order, true) || !in_array($source['id'], $order, true)
+        || onlineStatCheckUnitKey($source) === onlineStatCheckUnitKey($target)
+        || applicationIsNonCombatant($target) || !empty($target['artworkOnly']) || !onlineTokenOnActiveLayer($target, $map)) {
+        rejectOnlineCommand($connection, 409, 'La cible de Perception n’est plus disponible sur ce niveau.', 'perception_target_unavailable');
+    }
+    if (!$isGm) {
+        if (($table['tacticalSync']['paused'] ?? false) === true)
+            rejectOnlineCommand($connection, 423, 'La table est verrouillée.', 'table_locked');
+        $tokens = onlineSceneTokensForLights($connection, $records, $pending, $sceneId);
+        if (!onlineMapDirectAttackVisibility($connection, $records, $map, $accountId, $sceneId, $tokens)($target)
+            || !onlineAbilitySourceVisibility([...$map, 'tokens'=>$tokens], $source, $character, $sceneId)['token']($target)) {
+            rejectOnlineCommand($connection, 403, 'La cible de Perception n’est plus visible.', 'perception_target_hidden');
+        }
+    }
+    $holder = applicationAbilityCastingOwner($target)['characterId'];
+    if ($holder !== '') {
+        $characterKey = 'character:' . $holder;
+        $records = array_replace($records, applicationDomainRecords($connection, [$characterKey]));
+        $sheet = applicationDomainPayload($records, $characterKey);
+        if ($sheet !== []) $target = synchronizeOnlineCharacterToken($target, $sheet);
+    }
+    return $target;
+}
+
 function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments, bool $allowPlayerJoker=false): array {
     $isGm=($identity['effective_mode']??'')==='gm'&&($identity['permanent_role']??'')==='gm';
-    if(!$isGm&&(!$allowPlayerJoker||!applicationRequestsSpecialSuccess($arguments)))rejectOnlineCommand($connection,403,'Ces jets tactiques sont réservés au MJ.','gm_required');
+    $frenzy = ($arguments['frenzy'] ?? false) === true;
+    $perception = applicationIsTargetedPerception($arguments);
+    if(!$isGm&&!$frenzy&&!$perception&&(!$allowPlayerJoker||!applicationRequestsSpecialSuccess($arguments)))rejectOnlineCommand($connection,403,'Ces jets tactiques sont réservés au MJ.','gm_required');
     $tokenId = (string) ($arguments['tokenId'] ?? ''); $characterId = (string) ($arguments['characterId'] ?? '');
+    if ($frenzy && (($arguments['kind'] ?? '') !== 'coin' || applicationRequestsSpecialSuccess($arguments)
+        || !empty($arguments['rollOptionId']) || $tokenId === '')) {
+        rejectOnlineCommand($connection, 400, 'Lancez une pièce depuis le pion d’Arvin pour vérifier Frénésie.', 'invalid_frenzy_roll');
+    }
+    if ($perception && (($arguments['kind'] ?? '') !== 'stat' || $tokenId === '' || !validApplicationDomainIdentifier($arguments['targetTokenId'] ?? null, 80)
+        || applicationRequestsSpecialSuccess($arguments) || normalizeOnlineD100Modifier($arguments['modifier'] ?? 0) !== 0)) {
+        rejectOnlineCommand($connection, 400, 'Choisissez une cible pour la Perception avec la caractéristique Instinct.', 'invalid_perception_target');
+    }
     $sceneId = (string) ($arguments['sceneId'] ?? '');
     if ($tokenId !== '' && $sceneId === '') rejectOnlineCommand($connection, 409, 'La scène du jet est absente ; rouvrez la fiche.', 'tactical_roll_scene_required');
     if (($tokenId !== '' && !validApplicationDomainIdentifier($arguments['sceneId'] ?? null, 80)) || ($sceneId !== '' && !validApplicationDomainIdentifier($sceneId, 80))) rejectOnlineCommand($connection, 409, 'La scène du jet a changé ; rouvrez la fiche.', 'tactical_roll_scene_required');
@@ -308,7 +364,7 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     if (!validApplicationDomainKey($sourceKey)) rejectOnlineCommand($connection, 400, 'La source du jet est invalide.', 'invalid_tactical_roll_source');
     $keys = [$sourceKey, 'activity'];
     if ($sceneId !== '') $keys = [...$keys, 'map:' . $sceneId, 'scene:' . $sceneId];
-    if ($tokenId !== '' && ($arguments['rollOptionId'] ?? '') === 'concealment') $keys[] = 'token-index:' . $sceneId;
+    if ($tokenId !== '' && ($frenzy || $perception || ($arguments['rollOptionId'] ?? '') === 'concealment')) $keys[] = 'token-index:' . $sceneId;
     $records = array_replace($records, applicationDomainRecords($connection, $keys));
     $activity = applicationDomainPayload($records, 'activity');
     $requestId = (string) ($arguments['requestId'] ?? ''); $accountId = (string) $identity['id'];
@@ -344,9 +400,28 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     } else {
         $source = synchronizeOnlineCharacterToken(['characterId' => $characterId], $source);
     }
-    try { $spec = applicationTacticalRollSpecification([...$source,'initiativeBonus'=>applicationEffectiveInitiativeBonus($source,onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId),'stats'=>onlineEnhancedStatRows($connection,$records,$pending,$source,$sceneId)], $arguments); }
+    if ($frenzy && (!unitUsesCharacterSheet($source) || ($character['id'] ?? '') !== 'character-_YwcFjUB3yk_59Y7'
+        || !in_array($tokenId, applicationDomainPayload($records, 'token-index:' . $sceneId)['order'] ?? [], true)
+        || (!$isGm && ($character['ownerPlayerId'] ?? null) !== $accountId)
+        || !applicationHasPassive($character ?? [], 'frenzy-coin'))) {
+        rejectOnlineCommand($connection, 403, 'Frénésie est réservée au pion d’Arvin.', 'frenzy_source_forbidden');
+    }
+    $stats = ($arguments['kind'] ?? '') === 'stat' ? onlineEnhancedStatRows($connection, $records, $pending,
+        $source, $sceneId, statId:(string) ($arguments['statId'] ?? '')) : [];
+    $specArguments = $arguments;
+    if ($perception) {
+        $stat = applicationAbilityCastingStat($stats, (string) ($arguments['statId'] ?? ''));
+        if ($stat === null || applicationStatKey($stat) !== 'instinct')
+            rejectOnlineCommand($connection, 400, 'La Perception utilise la caractéristique Instinct.', 'perception_stat_invalid');
+        unset($specArguments['rollOptionId']);
+        $perceptionTarget = onlinePerceptionTarget($connection, $records, $pending, $table, $source, $character ?? null,
+            $map, $sceneId, $arguments['targetTokenId'], $accountId, $isGm);
+    }
+    try { $spec = applicationTacticalRollSpecification([...$source,'initiativeBonus'=>applicationEffectiveInitiativeBonus($source,onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId),'stats'=>$stats], $specArguments); }
     catch (RuntimeException $error) { rejectOnlineCommand($connection, in_array($error->getCode(),[400,403],true)?$error->getCode():400, $error->getCode()?$error->getMessage():'Vérifiez la statistique, le nom et la formule du jet.', $error->getMessage()); }
-    $spec['rollMode']=applicationOverdriveRollMode($source,$activity,$sceneId,(string)($arguments['statId']??''),$spec['rollMode']);
+    $spec['rollMode'] = $frenzy ? 'normal'
+        : applicationOverdriveRollMode($source, $activity, $sceneId, (string) ($arguments['statId'] ?? ''), $spec['rollMode']);
+    if ($perception) $spec = [...$spec, 'label'=>'Perception', 'modifier'=>-applicationPerceptionTargetPenalty($perceptionTarget), 'modifierMode'=>'threshold'];
     if ($spec['kind'] === 'luck') $spec['threshold'] = onlineUnitLuckThreshold($connection, $records, $pending, $source);
     $joker=applicationRequestsSpecialSuccess($arguments);
     $rolled = $joker?onlineConsumeSpecialSuccess($connection,$records,$pending,$source,$sceneId):onlineRollFormulaWithMode($spec['formula'], $spec['rollMode'], $spec['threshold'], $spec['modifier'], $spec['d100RollUnder']);
@@ -360,6 +435,18 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
         if ($fatigue !== null) $outcome['fatigue'] = $fatigue;
     }
     $roll = onlineRollEntry($identity, $rolled, $spec['label'], (string) ($source['name'] ?? 'Personnage'), $outcome);
+    if ($frenzy) {
+        $coinRevealAt = applicationResourceReceiptClock() + 1800;
+        $conditions = normalizeOnlineConditions($character['conditions'] ?? [], $character['condition'] ?? '');
+        $frenzyStarted = (int) $rolled['total'] === 2 && !in_array('frenesie', onlineConditionKeys($conditions), true);
+        $roll['frenzy'] = true;
+        $roll['frenzyStarted'] = $frenzyStarted;
+        $roll['sourceTokenId'] = $tokenId;
+        $roll['coinRevealAt'] = gmdate('Y-m-d\TH:i:s', intdiv($coinRevealAt, 1000)) . sprintf('.%03dZ', $coinRevealAt % 1000);
+        if ($frenzyStarted) onlineApplyFrenzyCoinOutcome($connection, $records, $pending, $table, $identity, $sceneId, $tokenId, $isGm, 2);
+        $frenzyApplied = (int) $rolled['total'] === 2;
+        $activity = $pending['activity']['payload'] ?? $activity;
+    }
     onlineAwardNaturalJoker($connection,$records,$pending,$source,$roll,$outcome,$sceneId);
     $roll['rollKind'] = $spec['kind'];
     if (in_array($spec['kind'], ['damage','custom-damage'], true)) $roll = onlineDamageRollPresentation($roll);
@@ -367,6 +454,7 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     $roll['diceAppearance'] = onlineDiceAppearance($source, !empty($source['controllerPlayerId']), $character ?? null);
     if ($tokenId !== '' && !in_array($spec['kind'], ['damage', 'custom-damage'], true)) $roll['mapEvent'] = ['kind' => 'roll', 'sceneId' => $sceneId, 'layerId' => onlineTokenLayerId($source, $map), 'anchorTokenId' => $tokenId, 'tokenId' => $tokenId, 'value' => $outcome['result'] ?? $rolled['total'], 'label' => $spec['label'], 'tone' => $outcome['code'] ?? 'normal', 'diceAppearance' => $roll['diceAppearance']];
     $sourceVisibleToPlayers = $tokenId !== '' && onlineGmTokenVisibleToPlayers($connection, $records, $table, $source, $sceneId);
+    if ($isGm && $perception && $sourceVisibleToPlayers) $sourceVisibleToPlayers = onlineGmTokenVisibleToPlayers($connection, $records, $table, $perceptionTarget, $sceneId);
     $roll = applicationTacticalRollVisibility($roll, $source, $spec['kind'], $spec['visibility'], $sourceVisibleToPlayers);
     if(!$isGm){$roll['rollerRole']='player';$roll['visibility']='public';$roll['revealed']=true;}
     if ($sceneId !== '' && $sceneId !== onlineActiveSceneId($table)) {
@@ -384,7 +472,7 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     $receipts = array_values(array_filter($activity['resourceReceipts'] ?? [], static fn($entry): bool => is_array($entry) && ($entry['expiresAt'] ?? 0) > $now));
     $initiativeUpdated = $tokenId !== '' && $spec['kind'] === 'initiative';
     if ($initiativeUpdated) onlineRecordTokenInitiative($connection, $records, $pending, $sceneId, $source, $rolled['total']);
-    $result = ['roll' => $roll, 'initiativeUpdated' => $initiativeUpdated];
+    $result = ['roll' => $roll, 'initiativeUpdated' => $initiativeUpdated, ...($frenzy ? ['frenzyApplied'=>$frenzyApplied] : [])];
     $receipts[] = ['kind' => 'token-roll', 'requestId' => $requestId, 'accountId' => $accountId, 'actionId' => $action['id'], 'sourceKey' => $tokenId !== '' ? $tokenId : $characterId, 'requestSignature' => $signature, 'expiresAt' => $now + XAR_RESOURCE_RECEIPT_TTL_MILLISECONDS, 'result' => $result];
     $activity['resourceReceipts'] = $receipts; queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
     return [...$result, 'deduplicated' => false];

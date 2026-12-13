@@ -40,4 +40,72 @@ foreach(['name','image','description','size','active','permission','stock','cano
  }
  poisonCheck(mergeKnownItemTemplateAliases($value)===$value,'Guard preserved: '.$guard);
 }
-echo "Poison alias preservation: $checks checks passed.\n";
+
+function elementalStockFixture():array
+{
+    $ability=XAR_ELEMENTAL_BREATH_ABILITY_ID;
+    return ['version'=>1,'templates'=>[
+        ['id'=>XAR_ELEMENTAL_POTION_ALIAS_ID,'name'=>'Potion infusée','kind'=>'object',
+            'sourceAbilityId'=>$ability,'creatorCharacterId'=>'character-mania',
+            'stockBindings'=>[['characterId'=>'unit_clone','abilityId'=>$ability]],
+            'active'=>['version'=>1,'ingredientTag'=>'elemental-infusion','effects'=>[]]],
+        ['id'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID,'name'=>'Potion élémentaire','kind'=>'object',
+            'image'=>'/media/potion-originale','description'=>'Valeur définie par le MJ.',
+            'stockBindings'=>[['characterId'=>'unit_clone','abilityId'=>$ability],['characterId'=>'character-other','abilityId'=>'ability-other']]]
+    ],'instances'=>[
+        ['id'=>'elemental-clone','templateId'=>XAR_ELEMENTAL_POTION_ALIAS_ID,'revision'=>7,
+            'location'=>['kind'=>'inventory','characterId'=>'unit_clone']],
+        ['id'=>'elemental-main','templateId'=>XAR_ELEMENTAL_POTION_TEMPLATE_ID,'revision'=>3,
+            'location'=>['kind'=>'inventory','characterId'=>'character-mania']]
+    ],'inventoryCatalog'=>['unit_clone'=>[XAR_ELEMENTAL_POTION_ALIAS_ID,XAR_ELEMENTAL_POTION_TEMPLATE_ID]],'pendingUses'=>[]];
+}
+
+$original=elementalStockFixture();
+$fixed=normalizeItemStore($original);
+$target=$fixed['templates'][0]??[];
+$expectedBindings=[...$original['templates'][1]['stockBindings'],['characterId'=>'character-mania','abilityId'=>XAR_ELEMENTAL_BREATH_ABILITY_ID]];
+poisonCheck(count($fixed['templates'])===1 && ($target['id']??'')===XAR_ELEMENTAL_POTION_TEMPLATE_ID,
+    'Fusion du modèle historique de Potion élémentaire avec liens du clone.');
+poisonCheck($target['stockBindings']===$expectedBindings,'Liens existants préservés, clone dédupliqué et créatrice conservée.');
+poisonCheck($target['image']==='/media/potion-originale' && $target['description']==='Valeur définie par le MJ.',
+    'Illustration et description du modèle canonique préservées.');
+$copies=$original['instances'];
+$copies[0]['templateId']=XAR_ELEMENTAL_POTION_TEMPLATE_ID;
+poisonCheck($fixed['instances']===$copies && $fixed['inventoryCatalog']['unit_clone']===[XAR_ELEMENTAL_POTION_TEMPLATE_ID],
+    'Révision, propriétaire de chaque exemplaire, inventaire du clone et compteur inchangés.');
+$withoutCopies=[...$fixed,'instances'=>[]];
+$elementalAbility=['id'=>XAR_ELEMENTAL_BREATH_ABILITY_ID];
+poisonCheck(readableLinkedStock($withoutCopies,['id'=>'unit_clone','abilities'=>[$elementalAbility]],XAR_ELEMENTAL_POTION_TEMPLATE_ID)
+    && readableLinkedStock($withoutCopies,['id'=>'character-mania','abilities'=>[$elementalAbility]],XAR_ELEMENTAL_POTION_TEMPLATE_ID)
+    && !readableLinkedStock($withoutCopies,['id'=>'unit_unrelated','abilities'=>[$elementalAbility]],XAR_ELEMENTAL_POTION_TEMPLATE_ID),
+    'Le stock vide reste lisible par ses deux titulaires seulement.');
+poisonCheck(normalizeItemStore($fixed)===$fixed,'Le retraitement du stock fusionné est idempotent.');
+
+$custom=$original;
+$custom['templates'][0]['stockBindings'][]=['characterId'=>'character-related','abilityId'=>'ability-unrelated'];
+$retained=mergeKnownItemTemplateAliases($custom);
+poisonCheck(count($retained['templates'])===2 && $retained['instances']===$custom['instances']
+    && $retained['templates'][1]['stockBindings']===$custom['templates'][1]['stockBindings'],
+    'Un lien d’une autre compétence bloque toute fusion ou copie partielle des liens.');
+
+$busy=$original;
+$busy['pendingUses']=[['itemId'=>'elemental-clone']];
+$retained=mergeKnownItemTemplateAliases($busy);
+poisonCheck(count($retained['templates'])===2 && $retained['instances']===$busy['instances']
+    && $retained['templates'][1]['stockBindings']===$busy['templates'][1]['stockBindings'],
+    'Une activation en attente bloque aussi la copie des liaisons.');
+
+$saturated=$original;
+$saturated['templates'][1]['stockBindings']=array_map(static fn(int $i):array=>[
+    'characterId'=>'other-owner-'.$i,'abilityId'=>'ability-other'
+],range(1,999));
+$retained=mergeKnownItemTemplateAliases($saturated);
+poisonCheck(count($retained['templates'])===2 && $retained['instances']===$saturated['instances']
+    && $retained['templates'][1]['stockBindings']===$saturated['templates'][1]['stockBindings'],
+    'La fusion au-delà de 1 000 liens conserve les deux modèles et leurs données.');
+$saturated['templates'][0]['creatorCharacterId']='unit_clone';
+$bounded=mergeKnownItemTemplateAliases($saturated);
+poisonCheck(count($bounded['templates'])===1 && count($bounded['templates'][0]['stockBindings'])===1000,
+    'Un doublon du créateur ne fait pas dépasser les 1 000 liens.');
+
+echo "Alias de poison et potion élémentaire : $checks contrôles réussis.\n";

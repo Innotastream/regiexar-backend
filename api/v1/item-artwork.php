@@ -19,3 +19,13 @@ function bundledPotionColor(array $template):string {
     $preset=applicationItemArtworkPresets()[$template['id']??'']??null;
     return applicationItemArtworkPresetMatches($template,$preset)?($preset['potionColor']??''):'';
 }
+
+function bundledItemDescription(array $template): string
+{
+    if (isset($template['document'])) return '';
+    static $presets = null;
+    $presets ??= json_decode((string)file_get_contents(__DIR__.'/item-description-presets.json'), true, 512, JSON_THROW_ON_ERROR);
+    $preset = $presets[$template['id']??''] ?? null;
+    return $preset !== null && ($template['kind']??'') === $preset['kind'] && ($template['name']??'') === $preset['name']
+        ? $preset['description'] : '';
+}

@@ -20,33 +20,65 @@ function applicationDrowCoatings(mixed $entries): array {
 }
 
 function applicationPoisonPotionTemplate(array $template): array {
-    if (!in_array($template['kind']??'',['potion','object'],true) || !empty($template['equipment']) || !empty($template['sourceAbilityId'])) return $template;
+    if (!in_array($template['kind']??'',['potion','object'],true) || !empty($template['equipment'])
+        || !empty($template['sourceAbilityId']) || ($template['category']??'')==='quick') return $template;
     $active=$template['active']??[];
     if (!is_array($active) || !is_array($active['effects']??[])) return $template;
-    $known=in_array($template['id']??'',['preset-poison-vial',APPLICATION_POISON_TEMPLATE_ID,APPLICATION_POISON_ALIAS_ID],true)
-        || preg_match('/^(?:potion|fiole) (?:de |du )?poison(?: |$)/',onlineConditionKey($template['name']??''))===1;
+    $vial=in_array($template['id']??'',['preset-poison-vial',APPLICATION_POISON_TEMPLATE_ID,APPLICATION_POISON_ALIAS_ID],true);
+    if (!$vial && (($template['kind']??'')!=='potion'
+        || !preg_match('/^(?:(?:petite|grande|forte) )?potion (?:de poison(?: (?:mineur|majeur|mortel))?|empoisonnee)(?: (?:petite|grande|forte))?$/',onlineConditionKey($template['name']??'')))) return $template;
     $effects=[];
-    $converted=false;
     foreach ($active['effects']??[] as $effect) {
         if (($effect['timing']??'')==='on-hit' || !in_array($effect['kind']??'',['damage','dot'],true)) { $effects[]=$effect; continue; }
-        if (($effect['kind']??'')==='dot' && applicationPeriodicDamageElement($effect)==='poison') {$converted=true;continue;}
+        if (($effect['kind']??'')==='dot' && applicationPeriodicDamageElement($effect)==='poison') continue;
         if (($effect['kind']??'')==='damage') {
-            $remaining=[];
-            foreach ($effect['components']??[] as $part) {
-                if (applicationDamageElement($part['element']??$part['type']??null)==='poison') $converted=true;
-                else $remaining[]=$part;
-            }
-            if ($known && $remaining===($effect['components']??[])) { $converted=true; continue; }
+            $remaining=array_values(array_filter($effect['components']??[],
+                static fn(array $part):bool=>applicationDamageElement($part['element']??$part['type']??null)!=='poison'));
             if ($remaining!==[]) $effects[]=[...$effect,'components'=>$remaining];
             continue;
         }
         $effects[]=$effect;
     }
-    if (!$known && (!$converted || ($template['kind']??'')!=='potion')) return $template;
     $effects[]=['kind'=>'dot','label'=>'Poison','family'=>'poison','damageType'=>'poison','formula'=>'1d20','turns'=>5];
-    $template['active']=['version'=>1,'useLabel'=>'Utiliser',...$active,'effects'=>$effects];
+    $label=$active['useLabel']??'';
+    if ($label==='') $label=$vial?'Utiliser':'Boire';
+    if ($label==='Utiliser · arbitrage MJ') $label='Utiliser';
+    if (($template['description']??'')==='') $template['description']=APPLICATION_POISON_DESCRIPTION;
+    $template['active']=['version'=>1,...($vial?['authority'=>'gm','ingredientTag'=>'poison-vial']:[]),
+        ...$active,'useLabel'=>$label,'effects'=>$effects];
     if (($template['potion']['hp']??0)<0) $template['potion']['hp']=0;
     return $template;
+}
+
+function applicationIngestiblePoison(array $template): ?array
+{
+    $active=$template['active']??[];
+    $vial=($active['ingredientTag']??'')==='poison-vial' && ($active['authority']??'')==='gm';
+    if ((!$vial && ($template['kind']??'')!=='potion') || isset($active['trap'])) return null;
+
+    $effects=[];
+    $hasPoison=false;
+    foreach ($active['effects']??[] as $effect) {
+        if (($effect['timing']??'')==='on-hit') continue;
+        if ($effect['kind']==='damage') {
+            $parts=array_values(array_filter($effect['components'],
+                static fn(array $part):bool=>applicationDamageElement($part['element']??$part['type']??null)==='poison'));
+            if ($parts===[]) continue;
+            $effect['components']=$parts;
+            $hasPoison=true;
+        } elseif ($effect['kind']==='dot' && empty($effect['manualHp']) && applicationPeriodicDamageElement($effect)==='poison') {
+            $hasPoison=true;
+        } elseif (!($effect['kind']==='message' && ($effect['theme']??'')==='poison')
+            && !($effect['kind']==='condition' && (applicationEffectFamily($effect)==='poison'
+                || applicationEffectFamily($effect['rider']['label']??'')==='poison'))) {
+            continue;
+        }
+        $effects[]=$effect;
+    }
+
+    if (!$hasPoison) return null;
+    unset($active['targeting']);
+    return [...$active,'effects'=>$effects];
 }
 
 function applicationDrowCoatWeapon(array &$state, array $actor, array $args, array $context): array {

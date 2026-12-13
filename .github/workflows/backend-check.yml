@@ -87,9 +87,16 @@ jobs:
           php tests/emblem-caster.php
           php tests/emblem-visual.php
           php tests/healing-touch.php
+          php tests/arvin-blood-assimilation.php
           php tests/stigma-cinematic.php
           php tests/metabolic-overdrive.php
           php tests/inho-passives.php
+          php tests/arvin-stealth.php
+          php tests/arvin-frenzy.php
+          php tests/keyrie-passives.php
+          php tests/gohachu-galvanizing-aura.php
+          php tests/gohachu-calm.php
+          php tests/blood-tracking.php
           php tests/leihr-passives.php
           php tests/hira-passives.php
           php tests/mania-passives.php
@@ -191,6 +198,8 @@ jobs:
           php tests/ability-assistant-combat.php
       - name: Authoritative tactical rolls and audio loops
         run: php tests/tactical-rolls-audio-contract.php
+      - name: Private Discord dice delivery notices
+        run: php tests/discord-dice-notice.php
       - name: Image Studio conversation idempotence
         run: php tests/image-studio-idempotence-contract.php
       - name: Authenticated diagnostic logs and expiring shares
@@ -253,6 +262,7 @@ jobs:
           php tests/perfidious-poison-contact.php
           php tests/potion-vessels.php
           php tests/potion-catalog.php
+          php tests/consumable-ingestion.php
           php tests/super-potion.php
           php tests/venom-visual-hooks.php
       - name: Real SQL media concurrency and heartbeat

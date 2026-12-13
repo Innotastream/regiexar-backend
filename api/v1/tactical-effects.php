@@ -19,8 +19,11 @@ function applicationMaximumFormula(string $formula):int { return parseEffectForm
 
 function applicationApplyTacticalEffect(array $source,array $target,array $ability,string $controller,array $clock,string $id):array {
     $e=applicationTacticalEffect($ability['tacticalEffect']??null);if(!$e)return [$source,$target];
-    if($e['kind']==='appearance')$source['appearanceState']=['version'=>1,'id'=>$id,'label'=>$ability['name'],'abilityId'=>$ability['id'],'active'=>true,
-        'baseImage'=>isset($source['appearanceState'])?$source['appearanceState']['baseImage']:($source['image']??null),'image'=>$target['image']??null,'targetTokenId'=>$target['id']];
+    if ($e['kind']==='appearance') {
+        applicationReleaseCosmeticForm($source, $source, false);
+        $source['appearanceState']=['version'=>1,'id'=>$id,'label'=>$ability['name'],'abilityId'=>$ability['id'],'active'=>true,
+            'baseImage'=>isset($source['appearanceState'])?$source['appearanceState']['baseImage']:($source['image']??null),'image'=>$target['image']??null,'targetTokenId'=>$target['id']];
+    }
     if($e['kind']==='control'&&applicationHasPassive($target,'mental-control-resistance'))return [$source,$target,['influenceTurns'=>$e['turns']]];
     if($e['kind']==='control')$target['controlEffect']=['version'=>1,'id'=>$id,'label'=>$ability['name'],'abilityId'=>$ability['id'],'sourceTokenId'=>$source['id'],'controllerId'=>$controller,
         'createdTurnSerial'=>$clock['turnSerial']??0,'combatId'=>($clock['active']??false)?($clock['combatId']??''):'','hasStarted'=>false,'remainingTurns'=>$e['turns']];
@@ -41,7 +44,7 @@ function applicationPredatoryResultBonus(array $source,string $opponent,string $
     $sum=0;foreach($source['predatoryMarks']??[] as $m)if(($m['active']??false)&&($m['trigger']==='after-target-attacks'||$m['targetTokenId']===$opponent))$sum+=$phase==='attack'?$m['attackBonus']:($phase==='defense'&&$statId==='character-stat-agility'?$m['dodgeBonus']:0);return $sum;
 }
 function applicationTacticalEffectsSummary(array $t):array {
-    $r=[];$a=$t['appearanceState']??[];$form=applicationCosmeticForms()[$a['presetId']??'']??null;if(!empty($a['active'])&&($form===null||($a['boundCharacterId']??'')===($t['characterId']??'')))$r[]=['id'=>$a['id'],'kind'=>'appearance','label'=>$a['label'],'detail'=>$form?'Apparence uniquement · retour : '.$form['returnCondition'].' (arbitrée)':'Apparence empruntée · jusqu’à révocation','ownerRevoke'=>true,...($form?['presetId'=>$form['id'],'abilityId'=>$form['abilityId']]:[])];
+    $r=[];$a=$t['appearanceState']??[];$form=applicationCosmeticForms()[$a['presetId']??'']??null;if(!empty($a['active'])&&($form===null||($a['boundCharacterId']??'')===($t['characterId']??'')))$r[]=['id'=>$a['id'],'kind'=>'appearance','label'=>$form['label']??$a['label'],'detail'=>$form?'Nausée au retour':'Apparence empruntée · jusqu’à révocation','ownerRevoke'=>true,...($form?['presetId'=>$form['id'],'abilityId'=>$form['abilityId']]:[])];
     if(!empty($t['controlEffect']))$r[]=['id'=>$t['controlEffect']['id'],'kind'=>'control','label'=>$t['controlEffect']['label'],'detail'=>'Contrôle jusqu’à la fin du prochain tour complet joué par cette unité · révocable par le MJ'];
     foreach($t['predatoryMarks']??[] as $m)$r[]=['id'=>$m['id'],'kind'=>'mark','label'=>$m['label'],'detail'=>'Attaques +'.$m['attackBonus'].' · esquives +'.$m['dodgeBonus'].' au résultat · '.($m['active']?'actif':'attend une attaque de la cible').' · jusqu’à la fin du combat ou au retrait MJ'];return $r;
 }

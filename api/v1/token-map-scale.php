@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/cosmetic-forms.php';
 
 const XAR_UNIT_SIZE_CATEGORIES = ['small', 'normal', 'large', 'huge', 'custom'];
 const XAR_UNIT_SIZE_MAXIMUM = 1000;
@@ -48,7 +49,7 @@ function applicationUnitSizeCategory(array $token): string {
     foreach (empty($token['linkedTokenId']) ? array_map(static fn($key)=>(string)($token[$key]??''), ['characterId','libraryTemplateId','id','cloneSourceCharacterId','cloneSourceTokenId']) : [] as $id) {
         if (isset($defaults[$id])) return $defaults[$id];
     }
-    $size = is_numeric($token['size'] ?? null) && is_finite((float)$token['size']) && $token['size']>0 ? (float)$token['size'] : 40.0;
+    $size = (float)applicationCosmeticNormalSize($token);
     return match ($size) { 20.0, 30.0 => 'small', 40.0 => 'normal', 60.0 => 'large', 80.0, 100.0 => 'huge', default => 'custom' };
 }
 
@@ -91,15 +92,13 @@ function applicationScaleUnitForMap(array $token, array $map, ?string $layerId =
     $category = applicationUnitSizeCategory($token);
     $token['sizeCategory'] = $category;
     if ($category === 'custom') {
-        $token['size'] = max(10, min(XAR_UNIT_SIZE_MAXIMUM, is_numeric($token['size'] ?? null) && is_finite((float)$token['size']) ? (float)$token['size'] : 40));
-        return $token;
+        return applicationResizeCosmeticForm($token, max(10, min(XAR_UNIT_SIZE_MAXIMUM, applicationCosmeticNormalSize($token))));
     }
     $settings = applicationMapScaleSettings($map, $layerId);
     $wide = $settings['unitScalePreset'] === 'wide' || ($settings['unitScaleProfile'] ?? null) === 'wide';
     $multiplier = ($wide ? ['small' => 0.8, 'normal' => 1, 'large' => 1.4, 'huge' => 2.5]
         : ['small' => 0.75, 'normal' => 1, 'large' => 1.5, 'huge' => 2.5])[$category];
-    $token['size'] = max(10, min(XAR_UNIT_SIZE_MAXIMUM, round($settings['gridSize'] * $multiplier, 3)));
-    return $token;
+    return applicationResizeCosmeticForm($token, max(10, min(XAR_UNIT_SIZE_MAXIMUM, round($settings['gridSize'] * $multiplier, 3))));
 }
 
 function applicationValidMapScaleSettings(array $value): bool {

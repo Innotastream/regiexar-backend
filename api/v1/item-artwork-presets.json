@@ -369,5 +369,35 @@
     "name": "Station d’interpolation tellurique",
     "kind": "object",
     "image": "/assets/device-vfx/telluric-station-v1.png"
+  },
+  "template-kx5_69NEDOQyP9MpupvC1g": {
+    "name": "Lanceur stationnaire infusé",
+    "kind": "object",
+    "image": "/assets/device-vfx/stationary-launcher.png"
+  },
+  "item-template-09113e65-9ef7-4594-97ec-2eecdaf0911f": {
+    "name": "Carreau lourd",
+    "kind": "object",
+    "image": "/assets/item-art/carreau-lourd.png"
+  },
+  "v370-template-3e024f29be697e05c5f5360c": {
+    "name": "Petite potion explosive",
+    "kind": "potion",
+    "image": "/assets/item-art/potion-explosive-petite.png"
+  },
+  "item-template-7b0cfaed-0022-459d-926f-54d523dd449d": {
+    "name": "torche",
+    "kind": "object",
+    "image": "/assets/item-art/torche.png"
+  },
+  "v370-template-0ac5324b2cbd2abc7ce64d66": {
+    "name": "Artefact de localisation niveau 1",
+    "kind": "object",
+    "image": "/assets/item-art/artefact-localisation.png"
+  },
+  "v370-template-fb63c381949c21ab88fda7c5": {
+    "name": "Artefact d’illusion fusionné",
+    "kind": "object",
+    "image": "/assets/item-art/artefact-illusion-kokaku.png"
   }
 }

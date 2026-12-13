@@ -10,7 +10,7 @@ function assertSharedGmCommands(source) {
   const guard = source.match(/if \(\$isGm && !in_array\(\$command, \[([^\]]+)\], true\) && !in_array\(\s*\$command,\s*\[([^\]]+)\],\s*true\s*\)\)/);
   assert.ok(guard, "la liste commune doit rester sous le contrôle du mode MJ");
   const parseCommands = (list) => [...list.matchAll(/'([^']+)'/g)].map((match) => match[1]).sort();
-  assert.deepEqual(parseCommands(guard[1]), ["ability.cooldown.start", "ability.mixture", "character.recover-pdf", "chrono", "map.animation", "map.time-weather", "rest.recover", "stat.duel.start", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
+  assert.deepEqual(parseCommands(guard[1]), ["ability.cooldown.start", "ability.mixture", "character.recover-pdf", "chrono", "map.animation", "map.blood-tracking", "map.time-weather", "rest.recover", "stat.duel.start", "strategy-break", "table-tokens", "token.attack.series", "token.initiative.batch"]);
   const actual = parseCommands(guard[2]);
   assert.equal(new Set(actual).size, actual.length, "aucune commande commune en double");
   assert.deepEqual(actual.sort(), [...expectedSharedGmCommands].sort());
@@ -107,8 +107,8 @@ test("aucune source PHP ne redéclare une fonction de premier niveau", async () 
 
 test("le backend partage la file Codex, porte les nouveaux schémas et conserve le domaine chance", async () => {
   const [index, domains, manifest] = await Promise.all([read("api/v1/index.php"), read("api/v1/domains.php"), read("manifest.json")]);
-  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.43'/);
-  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-8-cinematiques-portes-lanceur-20261213-1'/);
+  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.44'/);
+  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-5-9-audit-discord-valse-20261213-1'/);
   assert.match(index, /'build' => XAR_BACKEND_BUILD/);
   assert.match(index, /revisioned_domains_and_media_retention/);
   assert.match(index, /private_codex_image_studio/);
@@ -144,9 +144,10 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /legacyStateToDomains/);
   assert.match(domains, /readonly_luck_domain/);
   assert.match(domains, /\['table', 'roster', 'luck', 'items', 'devices', 'activity', 'audio'\]/);
-  assert.match(domains, /if \(!\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
-  assert.equal(JSON.parse(manifest).backendVersion, "0.19.43");
-  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.8");
+  assert.match(domains, /\} else \{\s*\$detailKeys\[\] = 'detached-combat';\s*\}/);
+  assert.match(domains, /if \(\$hasSceneKey && !\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
+  assert.equal(JSON.parse(manifest).backendVersion, "0.19.44");
+  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.5.9");
   assert.equal(JSON.parse(manifest).databaseSchemaVersion, 34);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
@@ -390,13 +391,13 @@ test("la commande ciblée déplace les tokens MJ et Joueur sans élargir les dro
   assert.match(domains, /\$allowed !== true/);
 });
 
-test("la santé reste publique et la politique Store admet uniquement 4.5.8", async () => {
+test("la santé reste publique et la politique Store admet 4.5.8 et 4.5.9 pendant la transition", async () => {
   const [index, readme, manifestSource, workflow] = await Promise.all([
     read("api/v1/index.php"), read("README.md"), read("manifest.json"), read(".github/workflows/backend-check.yml")
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.announcedApplicationVersion, "4.5.8");
-  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.8"]);
+  assert.equal(manifest.announcedApplicationVersion, "4.5.9");
+  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.8", "4.5.9"]);
   assert.equal(manifest.minimumApplicationVersion, "4.5.8");
   const policy = index.slice(index.indexOf("function clientPolicy"), index.indexOf("function requireSupportedClient"));
   const enforcement = index.slice(index.indexOf("function requireSupportedClient"), index.indexOf("function databaseConnection"));
@@ -420,7 +421,7 @@ test("la santé reste publique et la politique Store admet uniquement 4.5.8", as
 test("la transition demande la relève des anciennes sessions et les purge après le drainage", async () => {
   const [index, online] = await Promise.all([read("api/v1/index.php"), read("api/v1/online.php")]);
   assert.match(index, /XAR_BACKEND_SESSION_DRAIN_SECONDS = 30/);
-  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0\.19\.42'/);
+  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0\.19\.43'/);
   assert.match(index, /ALTER TABLE auth_sessions ADD COLUMN backend_version/);
   assert.match(index, /CREATE TABLE IF NOT EXISTS backend_release_state/);
   assert.match(index, /backend_release_session_drain/);

@@ -33,14 +33,18 @@ function applicationGenericExplosivePotion(array $template): array
     if (!is_array($active) || !in_array($template['kind'] ?? '', ['object','potion'], true)
         || !empty($template['equipment']) || !empty($template['potionVessel'])) return $template;
     if (($template['id'] ?? '') !== 'preset-explosive-potion'
-        && (applicationPotionCatalogueKey($template['name'] ?? '') !== 'potion explosive'
+        && (!preg_match('/^(?:(?:petite|grande) )?potion explosive$/D', applicationPotionCatalogueKey($template['name'] ?? ''))
             || ($active['ingredientTag'] ?? '') !== 'explosive-potion' && ($template['sourceAbilityId'] ?? '') !== $fulgurant)) return $template;
     $template['kind'] = 'potion';
     $template['potion'] ??= ['hp'=>0,'mana'=>0,'fatigue'=>0];
+    $automaticLabel = ($active['useLabel'] ?? 'Réservée aux compétences') === 'Réservée aux compétences';
     if (($active['ingredientTag'] ?? '') === 'explosive-potion') unset($active['ingredientTag']);
-    if (($template['sourceAbilityId'] ?? '') === $fulgurant) unset($template['sourceAbilityId'], $template['creatorCharacterId']);
+    if (($template['sourceAbilityId'] ?? '') === $fulgurant) {
+        if ($automaticLabel) $active['authority'] = 'owner';
+        unset($template['sourceAbilityId'], $template['creatorCharacterId']);
+    }
     if (($template['category'] ?? '') === 'ability') $template['category'] = 'usable';
-    if (($active['useLabel'] ?? '') === 'Réservée aux compétences' || !isset($active['useLabel'])) $active['useLabel'] = 'Lancer';
+    if ($automaticLabel) $active['useLabel'] = 'Lancer';
     if (($template['description']??'')==='') $template['description']='Potion à lancer. Le MJ arbitre l’explosion.';
     if (empty($active['effects']) && is_array($template['potion']) && !array_filter($template['potion'])) $active['effects'] = [[
         'kind'=>'message','text'=>'Potion explosive','theme'=>'neutral','durationMs'=>1500,

@@ -1,4 +1,64 @@
 {
+  "character-_YwcFjUB3yk_59Y7": [
+    {
+      "version": 1,
+      "id": "arvin-stealth",
+      "kind": "stat-roll-option",
+      "name": "Furtivité",
+      "description": "Ajoute 10 au seuil d’Agilité du jet de Furtivité. Une réussite ordinaire améliore aussi le résultat de 10.",
+      "polarity": "positive",
+      "statId": "character-stat-agility",
+      "thresholdBonus": 10,
+      "resultBonus": 10,
+      "rollMode": "normal"
+    },
+    {
+      "version": 1,
+      "id": "arvin-blood-tracking",
+      "kind": "blood-tracking",
+      "name": "Pistage sanguin",
+      "description": "Après avoir senti ou goûté son sang, peut marquer une cible et ressentir sa présence dans la même scène. La marque dure tant que le MJ ne la retire pas.",
+      "polarity": "positive"
+    },
+    {
+      "version": 1,
+      "id": "arvin-frenzy",
+      "kind": "frenzy-coin",
+      "name": "Frénésie",
+      "description": "Lancez une pièce pour vérifier si Arvin entre en frénésie. Pile laisse l’état intact et Face applique Frénésie.",
+      "polarity": "negative"
+    }
+  ],
+  "character-keyrie": [
+    {
+      "version": 1,
+      "id": "keyrie-nature-sense",
+      "kind": "stat-roll-option",
+      "name": "Sens de la nature",
+      "description": "Ajoute 20 au seuil des jets d’Esprit qui portent sur la nature.",
+      "polarity": "positive",
+      "statId": "character-stat-spirit",
+      "thresholdBonus": 20,
+      "resultBonus": 0,
+      "rollMode": "normal"
+    },
+    {
+      "version": 1,
+      "id": "keyrie-difficult-terrain-walker",
+      "kind": "manual",
+      "name": "Marcheuse en terrain difficile",
+      "description": "Keyrie se déplace en terrain difficile sans malus de déplacement, selon l’arbitrage du MJ.",
+      "polarity": "positive"
+    },
+    {
+      "version": 1,
+      "id": "keyrie-animal-communication",
+      "kind": "manual",
+      "name": "Communication animale",
+      "description": "Keyrie peut communiquer avec les animaux. Quand un jet est nécessaire, utilisez un jet ordinaire de Social.",
+      "polarity": "positive"
+    }
+  ],
   "character-NsfJkXJmCDX6lzMg": [
     {
       "version": 1,
@@ -57,6 +117,15 @@
       "description": "Les soins magiques reçus lui font perdre des PV. Corps toxique continue de transformer les dégâts de poison en soins.",
       "polarity": "negative",
       "existingCloneDefault": true
+    },
+    {
+      "version": 1,
+      "id": "varska-long-rest-regeneration",
+      "kind": "long-rest-hp-bonus",
+      "name": "Régénération au repos long",
+      "description": "Récupère automatiquement 10 PV supplémentaires à chaque repos long, dans la limite de ses PV maximum.",
+      "polarity": "positive",
+      "amount": 10
     }
   ],
   "character-gohachu": [
@@ -77,6 +146,31 @@
       "description": "Gohachu ne récupère des PV que par des moyens traditionnels, comme le repos ou les soins médicaux. Les potions et les soins magiques ne lui rendent aucun PV.",
       "polarity": "negative",
       "existingCloneDefault": true
+    },
+    {
+      "version": 1,
+      "id": "gohachu-galvanizing-aura",
+      "kind": "galvanizing-aura",
+      "name": "Aura Galvanisation",
+      "description": "Donne +10 en Social et en Esprit aux autres personnages joueurs à 3 cases ou moins, soit 6 m maximum, en combat comme en exploration.",
+      "polarity": "positive"
+    },
+    {
+      "version": 1,
+      "id": "gohachu-survival-instinct",
+      "kind": "manual",
+      "name": "Instinct de survie",
+      "description": "Gohachu sent un danger immédiat. Le MJ décide quand et comment il le ressent.",
+      "polarity": "positive"
+    },
+    {
+      "version": 1,
+      "id": "gohachu-unflappable",
+      "kind": "agitation-resistance",
+      "name": "Calme imperturbable",
+      "description": "Si une compétence doit encore lui infliger Provocation, Frénésie ou Rage après l’opposition normale, Gohachu résiste sur un d100 de 50 ou moins.",
+      "percent": 50,
+      "polarity": "positive"
     }
   ],
   "character-amxWfdDZFvFZjLzT": [

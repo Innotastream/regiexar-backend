@@ -70,6 +70,24 @@ $check($movedView['tokens'] === $current['map']['tokens']
     && array_column($movedView['tokens'], 'id') === ['token-player', 'token-monster']
     && empty($movedView['tokens'][1]['dimSilhouette']), 'The movement ACK reveals the new creature, removes the old one and omits hidden tokens');
 
+foreach ([false, true] as $isGm) {
+    $db = fixture();
+    $account = $isGm ? 'account-gm' : 'account-player';
+    $db->put('initiative:scene-one', ['active'=>false,'order'=>[],'currentIndex'=>0,'round'=>1]);
+    $args = ['tokenId'=>'token-player','sceneId'=>'scene-one','layerId'=>'ground','x'=>28,'y'=>50];
+    $beforeReads = $db->domainReads;
+    $moved = runCommand($db, 'token.move', $args, $isGm, $account);
+    $token = $db->payload('token:scene-one:token-player');
+    $check($moved->status===200 && $moved->body['positionChanged']===true && (float)$token['x']===28.0
+        && $db->domainReads-$beforeReads<=($isGm?8:12), 'Ordinary movement keeps the new position with a bounded document read budget');
+    $db->put('token-index:scene-one', ['order'=>['token-monster','token-monster-two']]);
+    $revision = $db->revision;
+    $removed = runCommand($db, 'token.move', [...$args,'x'=>36], $isGm, $account);
+    $check($removed->status===403 && $removed->body['code']==='token_forbidden'
+        && $db->payload('token:scene-one:token-player')===$token && $db->revision===$revision,
+        'An unplaced token with a leftover document cannot move or advance the revision');
+}
+
 foreach([null,'controlled','following','unowned-sheet'] as $case){$s=$before;if($case==='controlled'){$s['map']['tokens'][0]['controllerPlayerId']='obsolete';$s['map']['tokens'][0]['controlEffect']=['controllerId'=>'current'];}if($case==='following')$s['map']['tokens'][3]['followCharacter']=true;if($case==='unowned-sheet'){$s['characters'][0]['ownerPlayerId']='';$s['map']['tokens'][0]['controllerPlayerId']='obsolete';}
     $all=array_map(static fn($token)=>[...$token,'ownedByYou'=>true],$s['map']['tokens']);$zonesNow=applicationPublicMovementEffectZones($s,$s['map'],$all,'scene','ground',static fn($x,$y)=>true);$positive=null;foreach($zonesNow as $zoneNow)if($zoneNow['id']==='positive')$positive=$zoneNow;
     foreach($s['map']['tokens'] as $target){$moved=[...$target,'x'=>40,'y'=>50];$preview=$s;foreach($preview['map']['tokens']as &$entry)if($entry['id']===$target['id'])$entry=$moved;unset($entry);$check(applicationEnhancementAuraAffects($s['attackEnhancements'][0],$moved,$preview,'scene')===in_array($target['id'],$positive['recipientTokenIds']??[],true),'Actual aura agrees with preview effective ownership '.$case.' '.$target['id']);}}

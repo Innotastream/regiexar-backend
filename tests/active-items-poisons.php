@@ -229,4 +229,37 @@ foreach ([
         'An explicit definition or unrelated name is preserved.');
 }
 
+$db = specialFixture();
+$varskaId = 'character-X4kmpvnbF9rQgNGc';
+$varska = $db->payload('character:character-player');
+$varska['id'] = $varskaId;
+$varska['resources']['hp'] = 85;
+$db->put('character:'.$varskaId, $varska);
+$roster = $db->payload('roster');
+$roster['characterOrder'][] = $varskaId;
+$db->put('roster', $roster);
+$token = $db->payload('token:scene-one:token-player');
+$token = synchronizeOnlineCharacterToken([...$token,'characterId'=>$varskaId], $varska);
+$db->put('token:scene-one:token-player', $token);
+$db->put('token:scene-one:varska-clone', [...$token, 'id'=>'varska-clone', 'followCharacter'=>false, 'passiveAbilities'=>[], 'hp'=>40]);
+$index = $db->payload('token-index:scene-one');
+$index['order'][] = 'varska-clone';
+$db->put('token-index:scene-one', $index);
+$selection = [$varskaId, 'character-player', 'unit_varska-clone', $varskaId];
+$short = itemCommandTest($db, 'item.effects.rest', ['unitIds'=>$selection,'kind'=>'short']);
+specialCheck($short->status===200 && !isset($short->body['restHpBonuses']) && $db->payload('character:'.$varskaId)['resources']['hp']===85,
+    'Varska gains nothing from a short group rest.');
+$longRest = ['unitIds'=>$selection,'kind'=>'long','requestId'=>'same-varska-long-rest'];
+$first = itemCommandTest($db, 'item.effects.rest', $longRest);
+specialCheck($first->status===200 && ($first->body['restHpBonuses']??[])===[['unitId'=>$varskaId,'hp'=>10]], 'One long rest grants ten HP to Varska once.');
+specialCheck($db->payload('character:'.$varskaId)['resources']['hp']===95 && $db->payload('token:scene-one:token-player')['hp']===95
+    && $db->payload('token:scene-one:varska-clone')['hp']===40 && $db->payload('character:character-player')['resources']['hp']===100,
+    'The linked pawn follows the sheet while the independent clone and other participant keep their own HP.');
+$retry = itemCommandTest($db, 'item.effects.rest', $longRest);
+specialCheck(($retry->body['deduplicated']??false) && ($retry->body['restHpBonuses']??null)===$first->body['restHpBonuses']
+    && $db->payload('character:'.$varskaId)['resources']['hp']===95, 'Retry returns the same recovery without a second gain.');
+$capped = itemCommandTest($db, 'item.effects.rest', [...$longRest,'requestId'=>'next-varska-long-rest']);
+specialCheck(($capped->body['restHpBonuses']??[])===[['unitId'=>$varskaId,'hp'=>5]] && $db->payload('character:'.$varskaId)['resources']['hp']===100,
+    'A distinct long rest reports only the HP missing to the cap.');
+
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");

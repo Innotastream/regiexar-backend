@@ -583,9 +583,11 @@ if (is_array($deduplicatedAttack)) {
     if ($castingPlan !== null) {
         $abilityRequestSignature = applicationAbilityRequestSignature('token.attack', $sceneId, $arguments, $hasCastingCheck);
     }
-    $stats = onlineEnhancedStatRows($connection,$records,$pending,$source,$sceneId);
-    if (($custom['customStat'] ?? false) === true) $stats = [['id' => 'custom', 'label' => $custom['statLabel'], 'value' => $custom['threshold']]];
     $hitStatId = $castingPlan['statId'] ?? (($custom['customStat'] ?? false) === true ? 'custom' : $selectedStatId);
+    $stats = ($custom['customStat'] ?? false) === true
+        ? [['id' => 'custom', 'label' => $custom['statLabel'], 'value' => $custom['threshold']]]
+        : onlineEnhancedStatRows($connection,$records,$pending,$source,$sceneId,
+            statId:$hasCastingCheck && $chainGate === null ? $hitStatId : '');
     $stat = $usesWeaponStat ? applicationResolveCharacterStat($stats, $hitStatId)
         : ($stats[findEntryIndex($stats, $hitStatId)] ?? null);
     if ($usesWeaponStat && !is_numeric($stat['value'] ?? null)) {

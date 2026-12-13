@@ -19,6 +19,7 @@ function duelCommand(PDO $db,array $actor,array $args):array{
         $result=match($args['action']??''){
             'cast'=>onlineUseAbility($db,$records,$pending,$table,$actor,$args,$isGm),
             'start'=>onlineStartStatDuel($db,$records,$pending,$table,$actor,$args,$isGm),
+            'token-roll'=>onlineGmTacticalRoll($db,$records,$pending,$table,$actor,$args),
             default=>onlineRespondStatCheck($db,$records,$pending,$table,$actor,$args,$isGm),
         };
         if($pending!==[])persistDomainChangesInTransaction($db,$actor,$clock,array_values($pending));$db->commit();return $result;
@@ -132,6 +133,138 @@ try{
     $repeat=duelCommand($fresh,$gm,$requests[$winner]);
     duelAssert($repeat['deduplicated']&&$repeat['rolls'][0]['id']===$roll['id'],
         'The winning simultaneous command can be replayed after reconnecting');
+
+    $instinct='character-stat-instinct';
+    $perception=['version'=>1,'id'=>'fixture-sensation-flou','kind'=>'perception-target-penalty','enabled'=>true,'thresholdPenalty'=>20];
+    $source['stats'][]=['id'=>$instinct,'label'=>'Instinct','value'=>70];
+    $target['stats'][]=['id'=>$instinct,'label'=>'Instinct','value'=>70];
+    $target['passiveAbilities']=[$attraction,$perception];
+    upsertApplicationDomain($db,'scene:duel-scene',['name'=>'Palais fictif'],4,null);
+    upsertApplicationDomain($db,'token-index:duel-scene',['order'=>[$source['id'],$target['id']]],4,null);
+    upsertApplicationDomain($db,'token:duel-scene:duel-source',$source,4,null);
+    upsertApplicationDomain($db,'token:duel-scene:duel-target',$target,4,null);
+    $direct=['action'=>'token-roll','requestId'=>'sql-instinct-perception-plain','kind'=>'stat','statId'=>$instinct,
+        'sceneId'=>'duel-scene','layerId'=>'ground','tokenId'=>$source['id']];
+    $normal=duelCommand($db,$gm,$direct);
+    duelAssert($normal['roll']['label']==='Instinct'&&$normal['roll']['outcome']['threshold']===70,'Un jet ordinaire garde Instinct à 70');
+    $aimed=[...$direct,'requestId'=>'sql-instinct-perception-target','rollOptionId'=>'targeted-perception','targetTokenId'=>$target['id']];
+    $observed=duelCommand($db,$owner,$aimed);
+    duelAssert($observed['roll']['label']==='Perception'&&$observed['roll']['outcome']['threshold']===50,'La commande Joueur de Perception applique le malus du pion observé');
+    $replayed=duelCommand($db,$owner,$aimed);
+    duelAssert(($replayed['deduplicated']??false)===true,'Recharger le reçu Perception ne lance aucun nouveau dé');
+    $status=0;try{duelCommand($db,$owner,[...$aimed,'targetTokenId'=>$source['id']]);}catch(RuntimeException $e){$status=$e->getCode();}
+    duelAssert($status===409,'Choisir un autre pion invalide la réutilisation de la référence Perception');
+
+    $ordinaryDuel=[...$request,'requestId'=>'sql-ordinary-instinct-duel','sourceStatId'=>$instinct,'defenseStatId'=>$instinct];
+    $judged=duelCommand($db,$gm,$ordinaryDuel);
+    $observing=duelCommand($db,$gm,[...$ordinaryDuel,'requestId'=>'sql-perception-instinct-duel','sourcePerception'=>true]);
+    $duelRolls=array_column(applicationDomainPayload(applicationDomainRecords($db),'activity')['rolls'],null,'id');
+    duelAssert($duelRolls[$judged['rolls'][0]['id']]['outcome']['threshold']===70
+        &&$duelRolls[$observing['rolls'][0]['id']]['outcome']['threshold']===50,
+        'En duel, seul le choix explicite de la Perception applique le malus');
+    upsertApplicationDomain($db,'token:duel-scene:duel-target',[...$target,'hidden'=>true],5,null);
+    $status=0;try{duelCommand($db,$owner,[...$aimed,'requestId'=>'sql-instinct-perception-hidden']);}catch(RuntimeException $e){$status=$e->getCode();}
+    duelAssert($status===403,'Le Joueur ne dispose pas de la Perception ciblée sur un pion masqué');
+
+    $spirit='character-stat-spirit';
+    $provocation=[...$request,'requestId'=>'sql-provocation-init-0001','sourceProvocation'=>true,'defenseStatId'=>$spirit];
+    $status=0;try{duelCommand($db,$owner,[...$provocation,'defenseStatId'=>$social]);}catch(RuntimeException $e){$status=$e->getCode();}
+    duelAssert($status===400,'Une provocation requiert Social contre Esprit');
+    $status=0;try{duelCommand($db,$owner,[...$provocation,'defensePerception'=>true]);}catch(RuntimeException $e){$status=$e->getCode();}
+    duelAssert($status===400,'Une provocation refuse la combinaison avec Perception');
+
+    $targetKey='token:duel-scene:duel-target';
+    $setupProvocation=static function(string $suffix,int $baseSpirit,array $options=[])use($db,$owner,$provocation,$targetKey,$target,$spirit):array {
+        $rows=applicationDomainRecords($db,['activity',$targetKey]);
+        $member=[...$target,'condition'=>'','conditions'=>[],'fatigue'=>['current'=>149,'max'=>150],
+            'stats'=>[...$target['stats'],['id'=>$spirit,'label'=>'Esprit','value'=>$baseSpirit]],'passiveAbilities'=>[],...$options];
+        $member['stats']=array_map(static fn(array $stat):array=>[...$stat,'value'=>(string)$stat['value']],$member['stats']);
+        upsertApplicationDomain($db,$targetKey,$member,$rows[$targetKey]['revision']+1,null);
+        $request=[...$provocation,'requestId'=>'sql-provocation-init-'.$suffix];
+        $opened=duelCommand($db,$owner,$request);
+        duelAssert($opened['check']['sourceProvocation']===true&&$opened['check']['abilityName']==='Provocation',
+            'La commande Joueur ouvre et publie le type Provocation ('.$suffix.')');
+        $rows=applicationDomainRecords($db,['activity']);
+        $activity=applicationDomainPayload($rows,'activity');
+        $index=findEntryIndex($activity['statChecks'],$opened['check']['id']);
+        $check=$activity['statChecks'][$index];
+        $roll=$check['sourceRoll'];
+        // Fix only the archived source result for deterministic combinations of Esprit and Calme.
+        $failed=applicationResolveGenericStatCheckSource($check,[...$roll,'outcome'=>classifyOnlineD100Outcome(60,40,0,0,false)],1000);
+        duelAssert($failed['status']==='completed'&&$failed['provocationResult']==='source-failed'&&!$failed['sourceWon']&&!isset($failed['defenseRoll']),
+            'L’échec du Social clôt la provocation sans lancer de résistance ('.$suffix.')');
+        $critical=applicationResolveGenericStatCheckSource($check,[...$roll,'outcome'=>classifyOnlineD100Outcome(11,40)],1000);
+        $validated=applicationAdvanceStatCheck($critical,['action'=>'validate','expectedRevision'=>$critical['revision'],'confirmed'=>true],null,2000);
+        duelAssert($critical['status']==='awaiting-source-validation'&&$validated['status']==='awaiting-opposition',
+            'La réussite remarquable validée attend quand même l’Esprit ('.$suffix.')');
+        unset($check['resolvedAt'],$check['sourceWon'],$check['provocationResult']);
+        $activity['statChecks'][$index]=applicationResolveGenericStatCheckSource($check,[...$roll,'total'=>48,
+            'outcome'=>classifyOnlineD100Outcome(48,100,0,0,false)],$check['createdAt']);
+        upsertApplicationDomain($db,'activity',$activity,$rows['activity']['revision']+1,null);
+        return ['requestId'=>'sql-provocation-defend-'.$suffix,'action'=>'defend','checkId'=>$check['id'],'expectedRevision'=>$check['revision']];
+    };
+
+    $defend=$setupProvocation('esprit',100);
+    $status=0;try{duelCommand($db,$owner,$defend);}catch(RuntimeException $e){$status=$e->getCode();}
+    duelAssert($status===403,'Le lanceur ne peut pas lancer l’Esprit de sa cible');
+    foreach(['modifier'=>-70,'rollMode'=>'disadvantage','useJoker'=>true] as $option=>$value) {
+        $status=0;try{duelCommand($db,$other,[...$defend,$option=>$value]);}catch(RuntimeException $e){$status=$e->getCode();}
+        duelAssert($status===400,'Une option de dé interdite est refusée avant le jet ('.$option.')');
+    }
+    $saved=duelCommand($db,$other,$defend);
+    $rows=applicationDomainRecords($db,['activity',$targetKey]);
+    $result=applicationDomainPayload($rows,'activity')['statChecks'];
+    $result=$result[findEntryIndex($result,$defend['checkId'])];
+    duelAssert($saved['check']['provocationResult']==='spirit-resisted'&&count($saved['rolls'])===1
+        &&$result['defenseRoll']['label']==='Résistance · Esprit · Provocation'&&$result['defenseRoll']['outcome']['threshold']===100
+        &&$result['defenseRoll']['rollMode']==='normal'&&applicationDomainPayload($rows,$targetKey)['conditions']===[],
+        'Base Esprit seule, pas de fatigue, désavantage, Joker ni état si elle suffit');
+
+    $defend=$setupProvocation('manuel',0);
+    $beforeSource=applicationDomainPayload(applicationDomainRecords($db,['token:duel-scene:duel-source']),'token:duel-scene:duel-source');
+    $applied=duelCommand($db,$other,$defend);
+    $rows=applicationDomainRecords($db,['activity','devices','token:duel-scene:duel-source',$targetKey]);
+    duelAssert($applied['check']['provocationResult']==='applied'&&$applied['check']['sourceWon']===true&&count($applied['rolls'])===1
+        &&in_array('Provocation',applicationDomainPayload($rows,$targetKey)['conditions'],true)
+        &&empty(applicationDomainPayload($rows,'devices')['timedConditions'])
+        &&applicationDomainPayload($rows,'token:duel-scene:duel-source')===$beforeSource,
+        'Une cible ordinaire qui échoue reçoit un état manuel, le lanceur reste intact');
+    $revision=domainClockRecord($db)['globalRevision'];
+    $replayed=duelCommand(duelDb($schema),$other,$defend);
+    duelAssert($replayed['deduplicated']===true&&$replayed['rolls']===$applied['rolls']&&domainClockRecord($db)['globalRevision']===$revision,
+        'Le reçu de Provocation persiste et ne répète ni jet ni application');
+
+    $calm=['version'=>1,'id'=>'fixture-calm','kind'=>'agitation-resistance','enabled'=>true,'percent'=>50];
+    $defend=$setupProvocation('calme',0,['passiveAbilities'=>[$calm]]);
+    $saved=duelCommand($db,$other,$defend);
+    $rows=applicationDomainRecords($db,['activity',$targetKey]);
+    $journal=array_column(applicationDomainPayload($rows,'activity')['rolls'],null,'id');
+    $calmRoll=$journal[$saved['rolls'][1]['id']];
+    $resisted=$calmRoll['outcome']['raw']<=50;
+    duelAssert(count($saved['rolls'])===2&&$calmRoll['label']==='Résistance · Calme imperturbable · Provocation'
+        &&$calmRoll['outcome']['threshold']===50&&$saved['check']['provocationResult']===($resisted?'calm-resisted':'applied')
+        &&in_array('Provocation',applicationDomainPayload($rows,$targetKey)['conditions'],true)===!$resisted,
+        'Après échec Esprit un seul jet Calme à 50 décide du statut');
+
+    $defend=$setupProvocation('immune',0,['conditionImmunities'=>['Provocation'],'passiveAbilities'=>[$calm]]);
+    $immune=duelCommand($db,$other,$defend);
+    duelAssert($immune['check']['provocationResult']==='immune'&&count($immune['rolls'])===1&&!$immune['check']['sourceWon'],
+        'Une immunité explicite protège sans jet Calme supplémentaire');
+
+    $defend=$setupProvocation('persistance',0,['condition'=>'Provocation, Doute','conditions'=>['Provocation','Doute']]);
+    $timers=dsEmpty();
+    $timers['timedConditions']=[
+        ['id'=>'sql-provocation-existing','sceneId'=>'duel-scene','targetTokenId'=>$target['id'],'label'=>'Provocation','remainingTurns'=>2,'introduced'=>true],
+        ['id'=>'sql-doubt-existing','sceneId'=>'duel-scene','targetTokenId'=>$target['id'],'label'=>'Doute','remainingTurns'=>2,'introduced'=>true],
+    ];
+    upsertApplicationDomain($db,'devices',$timers,1,null);
+    $applied=duelCommand($db,$other,$defend);
+    $rows=applicationDomainRecords($db,['devices',$targetKey]);
+    $after=array_column(applicationDomainPayload($rows,'devices')['timedConditions'],null,'id');
+    duelAssert($applied['check']['provocationResult']==='applied'&&$after['sql-provocation-existing']['remainingTurns']===2
+        &&$after['sql-provocation-existing']['introduced']===false&&$after['sql-doubt-existing']['introduced']===true
+        &&applicationDomainPayload($rows,$targetKey)['conditions']===['Provocation','Doute'],
+        'Le compteur précédemment introduit ne retirera pas la provocation manuelle et les autres états sont intacts');
     echo "Local MySQL stat check integration passed.\n";
 }finally{
     if($db?->inTransaction())$db->rollBack();

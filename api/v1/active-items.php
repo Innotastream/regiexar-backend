@@ -166,7 +166,23 @@ function applicationApplyActiveItem(array &$state,array $template,array &$unit,?
 function applicationItemEffectRest(array &$state,array $ids,string $kind):array {
  $holders=array_map(static fn($id)=>str_starts_with($id,'unit_')?'token:'.substr($id,5):'character:'.$id,$ids);$next=[];$expired=0;
  foreach($state['attackEnhancements']??[] as $e){if(in_array($e['expiry']??'',['long-rest','combat-or-rest'],true)&&in_array($e['holder'],$holders,true)){if($kind==='long'||($e['expiry']??'')==='combat-or-rest'){$expired++;continue;}$next[]=$e;continue;}if(($e['expiry']??'')!=='rests'||!in_array($e['holder'],$holders,true)){$next[]=$e;continue;}$left=$kind==='long'?0:($e['remainingShortRests']??1)-1;if($left<=0)$expired++;else{$e['remainingShortRests']=$left;$next[]=$e;}}
- $state['attackEnhancements']=$next;return ['expired'=>$expired];
+ $state['attackEnhancements']=$next;
+ $restHpBonuses = [];
+ if ($kind === 'long') foreach (array_unique($ids) as $unitId) {
+  $unit = unitById($state, $unitId, false);
+  $bonus = $unit ? applicationLongRestHitPointBonus($unit, $kind, $state) : 0;
+  $before = $unit['resources']['hp'] ?? null;
+  $maximum = $unit['resources']['maxHp'] ?? null;
+  if (!$bonus || !is_numeric($before) || !is_numeric($maximum) || !is_finite((float)$before) || !is_finite((float)$maximum)
+      || $maximum <= 0 || $before >= $maximum) continue;
+  $after = min(1000000000, +$maximum, $before + $bonus);
+  if ($after <= $before) continue;
+  $unit['resources']['hp'] = $after;
+  $unit['fatigue'] ??= ['current'=>0,'max'=>150];
+  persistUnitResources($state, $unit);
+  $restHpBonuses[] = ['unitId'=>$unitId, 'hp'=>$after-$before];
+ }
+ return ['expired'=>$expired, ...($restHpBonuses !== [] ? ['restHpBonuses'=>$restHpBonuses] : [])];
 }
 function applicationAttackPoisonStacks(array &$state,array &$attack,array $source,array $target,callable $id):void {
  if($source===[])return;

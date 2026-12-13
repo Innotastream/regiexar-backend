@@ -1,3 +1,7 @@
+## Candidat backend 0.19.44 pour le client 4.5.9 — 13 décembre 2026
+
+La transition admet les clients 4.5.8 et 4.5.9 et annonce 4.5.9 comme mise à jour. La génération 0.19.44 conserve les sessions du backend 0.19.43. Les commandes de jeu appliquent les nouveaux passifs, l’ingestion du poison et les effets configurés des nouveaux objets. Les jets confirmés sont conservés dans la Régie lorsque Discord ne confirme pas leur transmission.
+
 ## Candidat backend 0.19.43 pour le client 4.5.8 — 13 décembre 2026
 
 Les poses de matériel vérifient le point et l’étage avant de valider la dépense. Les portes gardent leurs dimensions lors du recalibrage de la grille, et le saignement des objets est écarté. La génération 0.19.43 reprend les sessions du backend 0.19.42.

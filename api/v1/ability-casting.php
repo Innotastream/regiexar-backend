@@ -8,6 +8,7 @@ require_once __DIR__.'/stationary-launcher.php';
 
 require_once __DIR__ . '/ability-validation.php';
 require_once __DIR__ . '/combat-round-lifecycle.php';
+require_once __DIR__ . '/blood-assimilation.php';
 
 function validApplicationAbilityCastingFields(array $ability): bool {
     foreach (['manaCost' => 1000000000, 'hpCost' => 1000000000, 'fatigueCost' => 1000000000, 'difficultyIncrement' => 100, 'cooldownRounds' => 999, 'activationHpMaxPercent' => 100] as $key => $limit) {
@@ -130,6 +131,12 @@ function applicationAbilityRequestSignature(string $route, string $sceneId, arra
         ...(applicationRequestsSpecialSuccess($arguments)?['joker']:[]),
         ...(array_key_exists('variantId',$arguments)?[['variantId'=>$arguments['variantId']]]:[]),
         ...(array_key_exists('areaVariantId',$arguments)?[['areaVariantId'=>$arguments['areaVariantId']]]:[]),
+        ...($route === 'ability.use' && $abilityId === XAR_BLOOD_ASSIMILATION_ABILITY_ID ? [[
+            'bloodAssimilationType'=>$arguments['bloodAssimilationType'] ?? null,
+            'bloodAssimilationStatId'=>$arguments['bloodAssimilationStatId'] ?? null,
+            'bloodAssimilationDeactivate'=>$arguments['bloodAssimilationDeactivate'] ?? false,
+            'bloodAssimilationEffectId'=>$arguments['bloodAssimilationEffectId'] ?? null,
+        ]] : []),
         ...(($attack || $route === 'ability.use') && (array_key_exists('infusionMana',$arguments) || $attack && array_key_exists('weaponAttackId',$arguments)) ? [[...(array_key_exists('infusionMana',$arguments)?['infusionMana'=>$arguments['infusionMana']]:[]),...($attack && array_key_exists('weaponAttackId',$arguments)?['weaponAttackId'=>$arguments['weaponAttackId']]:[])]] : []),
     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 }
@@ -202,7 +209,7 @@ function applicationAbilityCastingPlan(array $ability, array $source, string $sc
     // Absence preserves the old attack-dialogue statistic; an explicit empty
     // string means no casting check. Legacy simple rolls had no check.
     $visualD75 = ($ability['visualD75'] ?? false) === true;
-    $statId = $visualD75 || !empty($ability['manualD100'])?'':(array_key_exists('castingStatId', $ability) ? $ability['castingStatId'] : ($legacyStatId ?? ''));
+    $statId = applicationSelectedAbilityCastingStatId($ability, $legacyStatId);
     $bestStat = $statId === 'best-stat';
     $stat = null;
     if ($statId !== '') {
@@ -235,6 +242,11 @@ function applicationAbilityCastingPlan(array $ability, array $source, string $sc
         ...($bestStat ? ['bestStat'=>true] : []), 'threshold' => $stat === null ? null : max(0, min(100, (int) $stat['value']))];
 }
 
+function applicationSelectedAbilityCastingStatId(array $ability, ?string $legacyStatId): string {
+    if (($ability['visualD75'] ?? false) === true || !empty($ability['manualD100'])) return '';
+    return (string) (array_key_exists('castingStatId', $ability) ? $ability['castingStatId'] : $legacyStatId);
+}
+
 function applicationAbilityFailedCooldownRounds(array $plan, array $cast): int {
     return ($cast['success'] ?? false) !== true
         && ($plan['reducedFailureEnabled'] ?? false) === true
@@ -258,7 +270,10 @@ function onlinePrepareAbilityCasting(PDO $connection, array $ability, array $sou
         $source['mana'] = $station['mana']; $source['maxMana'] = max($source['maxMana'] ?? 0, $station['mana']);
     }
     try {
-        $statSource=[...$source,'_reservedFatigue'=>applicationReservedOverdriveFatigue($source,$activity,$sceneId),'stats'=>onlineEnhancedStatRows($connection,$statRecords,[],$source,$sceneId,$activity)];
+        $statId = applicationSelectedAbilityCastingStatId($ability, $legacyStatId);
+        $stats = $statId === '' ? [] : onlineEnhancedStatRows($connection, $statRecords, [], $source,
+            $sceneId, $activity, statId:$statId === 'best-stat' ? null : $statId);
+        $statSource=[...$source,'_reservedFatigue'=>applicationReservedOverdriveFatigue($source,$activity,$sceneId),'stats'=>$stats];
         $plan = applicationAbilityCastingPlan($ability, $statSource, $sceneId, $initiative, $activity['actionTimers'] ?? [], $legacyStatId, $manaMultiplier);
         if ($personalInfusionMana > 0) {
             if ($personalMana < $personalInfusionMana + ($stationIndex === null ? $plan['manaCost'] : 0)) throw new RuntimeException('ability_mana_insufficient');

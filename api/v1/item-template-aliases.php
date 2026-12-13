@@ -24,6 +24,7 @@ function applicationRecognizedLargeHealingCanonical(array $template):bool{
 }
 const APPLICATION_POISON_ALIAS_ID='v370-template-8e0a02fe1713a545f9d1aba3';
 const APPLICATION_POISON_TEMPLATE_ID='v370-template-fad0fbf7691b2b40a2a9a7dc';
+const APPLICATION_POISON_DESCRIPTION='Inflige 1d20 dégâts de poison par tour pendant cinq tours.';
 const XAR_ELEMENTAL_POTION_TEMPLATE_ID='item-template-036af6e5-51fd-421b-a7a0-21142bdb05ec';
 const XAR_ELEMENTAL_POTION_ALIAS_ID='potion-infused-elemental';
 const XAR_ELEMENTAL_POTION_CATALOG_ID='potion-catalog-elemental-component';
@@ -34,7 +35,7 @@ function applicationRecognizedPoisonTemplate(array $template,bool $alias):bool{
     if(($template['id']??'')!==($alias?APPLICATION_POISON_ALIAS_ID:APPLICATION_POISON_TEMPLATE_ID)
         ||($template['name']??'')!==($alias?'Poison rudimentaire':'Fiole de poison mortel')||($template['kind']??'')!=='object'
         ||$alias&&array_key_exists('image',$template)&&$template['image']!==null&&$template['image']!==''
-        ||($template['description']??'')!==''||array_key_exists('size',$template)&&(!is_int($template['size'])&&!is_float($template['size'])||$template['size']!=40)
+        ||!in_array($template['description']??'',['',APPLICATION_POISON_DESCRIPTION],true)||array_key_exists('size',$template)&&(!is_int($template['size'])&&!is_float($template['size'])||$template['size']!=40)
         ||array_key_exists('category',$template)&&!in_array($template['category'],['usable','utility'],true)
         ||array_diff(array_keys($template),['id','name','kind','description','image','size','permissions','category','active','potionColor'])
         ||$alias&&array_key_exists('potionColor',$template)&&$template['potionColor']!=='#83e31d')return false;
@@ -50,7 +51,7 @@ function applicationRecognizedPoisonTemplate(array $template,bool $alias):bool{
     }));
     $effect=is_array($effects)?($effects[0]??null):null;
     return is_array($active)&&($active['version']??null)===1&&($active['authority']??'')==='gm'
-        &&($active['useLabel']??'')==='Utiliser · arbitrage MJ'&&($active['ingredientTag']??'')==='poison-vial'
+        &&in_array($active['useLabel']??'',['Utiliser · arbitrage MJ','Utiliser'],true)&&($active['ingredientTag']??'')==='poison-vial'
         &&!array_diff(array_keys($active),['version','effects','useLabel','authority','ingredientTag'])
         &&is_array($effects)&&count($effects)===1&&is_array($effect)&&($effect['kind']??'')==='message'
         &&($effect['text']??'')==='Fiole de poison'&&($effect['theme']??'')==='poison'&&($effect['durationMs']??null)===1500
@@ -151,9 +152,42 @@ function applicationRecognizedElementalPotionAlias(array $template):bool{
     return ($template['id']??'')===XAR_ELEMENTAL_POTION_ALIAS_ID
         && is_string($template['name']??null) && itemNameKey(applicationElementalPotionText($template['name']))==='potion elementaire'
         && ($template['kind']??'')==='object'
-        && empty($template['image']) && empty($template['stockBindings'])
+        && empty($template['image']) && applicationElementalPotionAliasBindings($template)!==null
         && applicationRecognizedElementalPotionComponent($template,'elemental-infusion')
         && (!isset($template['size'])||(is_int($template['size'])||is_float($template['size']))&&$template['size']==40);
+}
+function applicationElementalPotionAliasBindings(array $template): ?array
+{
+    $bindings=array_key_exists('stockBindings',$template)?$template['stockBindings']:[];
+    if (!is_array($bindings) || !array_is_list($bindings) || count($bindings)>1000) return null;
+    foreach ($bindings as $binding) {
+        if (!is_array($binding) || !itemId($binding['characterId']??null)
+            || ($binding['abilityId']??'')!==XAR_ELEMENTAL_BREATH_ABILITY_ID) return null;
+    }
+    if (array_key_exists('sourceAbilityId',$template) && $template['sourceAbilityId']!==XAR_ELEMENTAL_BREATH_ABILITY_ID) return null;
+    if (array_key_exists('creatorCharacterId',$template)) {
+        if (!itemId($template['creatorCharacterId']??null) || ($template['sourceAbilityId']??'')!==XAR_ELEMENTAL_BREATH_ABILITY_ID) return null;
+        $bindings[]=['characterId'=>$template['creatorCharacterId'],'abilityId'=>XAR_ELEMENTAL_BREATH_ABILITY_ID];
+    }
+    return $bindings;
+}
+function applicationMergeElementalPotionStockBindings(array $target, array $donor): ?array
+{
+    $bindings=array_key_exists('stockBindings',$target)?$target['stockBindings']:[];
+    if (!is_array($bindings) || !array_is_list($bindings) || count($bindings)>1000) return null;
+    $seen=[];
+    foreach ($bindings as $binding) {
+        if (!is_array($binding) || !itemId($binding['characterId']??null) || !itemId($binding['abilityId']??null)) return null;
+        $seen[$binding['characterId'].':'.$binding['abilityId']]=true;
+    }
+    foreach ($donor as $binding) {
+        $key=$binding['characterId'].':'.$binding['abilityId'];
+        if (isset($seen[$key])) continue;
+        if (count($bindings)>=1000) return null;
+        $seen[$key]=true;
+        $bindings[]=$binding;
+    }
+    return $bindings;
 }
 function applicationRecognizedElementalPotionComponent(array $template,string $ingredient):bool{
     $active=$template['active']??[];
@@ -223,8 +257,17 @@ function applicationResolveElementalPotionAlias(array $value):array{
         if($target===null)$candidate['templates'][]=['id'=>$targetId,'name'=>$preset['names'][0],'kind'=>$preset['kind'],'description'=>$preset['description']];
         $merged=applicationMergeKnownItemTemplateAlias($candidate,XAR_ELEMENTAL_POTION_ALIAS_ID,$targetId,
             'applicationRecognizedElementalPotionAlias','applicationRecognizedElementalPotion',true);
-        if($merged!==$candidate){
+        $donorBindings=applicationElementalPotionAliasBindings($alias??[]);
+        $mergedBindings=$merged!==$candidate&&$donorBindings!==null
+            ?applicationMergeElementalPotionStockBindings($target??[],$donorBindings):null;
+        if($mergedBindings!==null){
             $working=$merged;
+            if ($mergedBindings!==($target['stockBindings']??[])) {
+                foreach ($working['templates'] as &$template) {
+                    if (($template['id']??'')===$targetId) $template['stockBindings']=$mergedBindings;
+                }
+                unset($template);
+            }
             foreach(array_keys($oldInstances)as$index){
                 $name=$working['instances'][$index]['name']??'';
                 if(is_string($name)&&itemNameKey(applicationElementalPotionText($name))==='potion elementaire')unset($working['instances'][$index]['name']);

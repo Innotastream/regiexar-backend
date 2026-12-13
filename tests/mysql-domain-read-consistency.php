@@ -14,8 +14,12 @@ function requireGmIdentity(PDO $connection):array { return ['id'=>'fixture-gm','
 // revision. This is deterministic and does not require sleeps or a worker race.
 final class InterleavedSqlConnection extends PDO {
     public ?PDO $writer=null;
-    public int $clockReads=0;
+    public int $clockReads=0, $documentReads=0;
     public bool $armed=false, $writerCommitted=false;
+    public function prepare(string $query,array $options=[]):PDOStatement|false {
+        if(str_starts_with($query,'SELECT domain_key, schema_version'))$this->documentReads++;
+        return parent::prepare($query,$options);
+    }
     public function query(string $query,?int $fetchMode=null,mixed ...$fetchModeArgs):PDOStatement|false {
         $result=$fetchMode===null?parent::query($query):parent::query($query,$fetchMode,...$fetchModeArgs);
         if($this->armed&&str_starts_with($query,'SELECT global_revision, state_schema_version')&&++$this->clockReads===2){
@@ -62,12 +66,13 @@ try {
         $writer->exec('UPDATE application_domain_clock SET global_revision=10');
         $writer->exec('DELETE FROM application_domain_changes');
         $writer->exec("INSERT INTO application_domain_changes VALUES(10,'character:character-player',1,'upsert')");
-        $reader->clockReads=0;$reader->armed=true;$reader->writerCommitted=false;
+        $reader->clockReads=0;$reader->documentReads=0;$reader->armed=true;$reader->writerCommitted=false;
         $result=match($mode){'private'=>domainApplicationStateRecord($reader),'player'=>playerApplicationStateRecord($reader),default=>sqlSnapshotResponse($reader,$mode==='delta'?9:0)};
         $character=$result['state']['characters'][0]??array_column($result['domains'],'payload','key')['character:character-player'];
         sqlSnapshotCheck($result['revision']===10&&$character['resources']['hp']===10,$mode.': one real SQL snapshot keeps revision and payload coherent');
         sqlSnapshotCheck($reader->writerCommitted&&(int)$writer->query('SELECT global_revision FROM application_domain_clock')->fetchColumn()===11,$mode.': writer commits while reader holds its MVCC view');
         sqlSnapshotCheck(!$reader->inTransaction(),$mode.': read transaction ends before response');
+        if($mode==='player')sqlSnapshotCheck($reader->documentReads===3,'The live map, tokens and roster require only three document SELECTs');
         // MariaDB uses this variable; the starting session policy remains intact.
         sqlSnapshotCheck($reader->query('SELECT @@tx_isolation')->fetchColumn()==='READ-COMMITTED',$mode.': isolation override does not change the session default');
     }
@@ -214,6 +219,19 @@ try {
         $freshRecords['token:scene-copy:'.$copy],$freshRecords['token:scene-copy:rider'])
         && isset($freshRecords['token:scene-one:legacy-guard'],$freshRecords['token:scene-pending:legacy-guard']),
         'Real SQL cascade deletes even unsubmitted token documents while preserving other scenes');
+    // Start from an empty domain store again inside this disposable schema.
+    $writer->exec('CREATE TABLE application_state (singleton_id INT PRIMARY KEY, schema_version INT, revision BIGINT, payload JSON) ENGINE=InnoDB');
+    $writer->exec("INSERT INTO application_state VALUES (1,19,491,'{}')");
+    $writer->exec('DELETE FROM application_domain_changes');
+    $writer->exec('DELETE FROM application_domains');
+    $writer->exec('UPDATE application_domain_clock SET global_revision=0, initialized_at=NULL WHERE singleton_id=1');
+    $initializedRevision=ensureDomainStoreInitialized($reader);
+    $clockFromOtherConnection=domainClockRecord($writer);
+    sqlSnapshotCheck($initializedRevision===491&&$clockFromOtherConnection['globalRevision']===491
+        &&$clockFromOtherConnection['initializedAt']!==null&&!$reader->inTransaction(),
+        'Initialization returns the migrated revision only after the transaction commits.');
+    sqlSnapshotCheck(ensureDomainStoreInitialized($reader)===491,
+        'An already initialized connection returns the same committed revision.');
     echo json_encode(['ok'=>true,'checks'=>$GLOBALS['sqlSnapshotChecks'],'productionAccess'=>false],JSON_THROW_ON_ERROR)."\n";
     echo "Local MySQL consistent domain read integration passed.\n";
 }finally{

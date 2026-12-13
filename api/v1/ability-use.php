@@ -64,10 +64,32 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     };
     $abilities = normalizeOnlineAbilities($rules['abilities'] ?? []);
     $abilityIndex = findEntryIndex($abilities, (string) ($arguments['abilityId'] ?? '')); $ability = $abilityIndex >= 0 ? $abilities[$abilityIndex] : null;
+    $isPersonalRecovery = ($ability['healingMode'] ?? '') === 'self-max-hp-percent';
+    $assimilationStat = null;
+    $initiative = applicationDomainPayload($records, 'initiative:' . $sceneId);
+    if (($ability['id'] ?? null) === XAR_BLOOD_ASSIMILATION_ABILITY_ID && $isPersonalRecovery) {
+        if (!unitUsesCharacterSheet($source) || ($character['id'] ?? null) !== XAR_BLOOD_ASSIMILATION_CHARACTER_ID
+            || (!$isGm && ($character['ownerPlayerId'] ?? null) !== $accountId)) {
+            rejectOnlineCommand($connection, 403, 'L’Assimilation sanguine est réservée au pion d’Arvin.', 'blood_assimilation_source_forbidden');
+        }
+        if (($arguments['targetTokenId'] ?? null) !== $source['id'] || ($arguments['returnForm'] ?? false) === true
+            || !is_bool($arguments['bloodAssimilationDeactivate'] ?? false)) {
+            rejectOnlineCommand($connection, 400, 'L’Assimilation sanguine s’applique sur son lanceur.', 'ability_self_only');
+        }
+        if (($arguments['bloodAssimilationDeactivate'] ?? false) === true) {
+            return onlineDeactivateBloodAssimilation($connection, $records, $pending, $identity, $arguments, $source,
+                $activity, $initiative, $sceneId, applicationAbilityRequestSignature('ability.use', $sceneId, $arguments, false));
+        }
+        $assimilationStat = applicationBloodAssimilationStat($arguments['bloodAssimilationType'] ?? null,
+            $arguments['bloodAssimilationStatId'] ?? null);
+        if ($assimilationStat === null) {
+            rejectOnlineCommand($connection, 400, 'Choisissez le type de sang et une caractéristique correspondante.', 'blood_assimilation_stat_invalid');
+        }
+    }
     if ($continuation === null && ($ability['visualD75'] ?? false) === true && onlineIsPreviousStoreRelease()) {
         rejectOnlineCommand($connection, 409, 'La Prière au d75 nécessite la Régie 4.4.6. Mettez aussi à jour le client MJ pour choisir le visuel.', 'visual_d75_client_update');
     }
-    if((isset($ability['attackEnhancement']['aura'])||($ability['attackEnhancement']['target']??'')==='self')&&($arguments['targetTokenId']??'')!==$source['id'])rejectOnlineCommand($connection,400,'Cette compétence s’applique sur son lanceur.','ability_self_only');
+    if(($isPersonalRecovery||isset($ability['attackEnhancement']['aura'])||($ability['attackEnhancement']['target']??'')==='self')&&($arguments['targetTokenId']??'')!==$source['id'])rejectOnlineCommand($connection,400,'Cette compétence s’applique sur son lanceur.','ability_self_only');
     $returning = ($arguments['returnForm'] ?? false) === true;
     $metamorphosis = $returning || ($ability['effect'] ?? '') === 'metamorphosis' || ($source['transformation']['requestId'] ?? '') === $requestId;
     $formPlan = null; $target = [];
@@ -104,7 +126,7 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
         $target = applicationDomainPayload($records, onlineTokenDomainKey($sceneId, $arguments['targetTokenId'] ?? ''));
         if ($target === [] || !onlineTokenOnActiveLayer($target, $map) || !$targetVisible($target)) rejectOnlineCommand($connection, 403,
             $ability['effect'] === 'enhancement' ? 'Le bénéficiaire du buff n’est plus visible. Rouvrez la capacité.' : 'La cible du soin n’est pas visible.', 'healing_target_hidden');
-        if ($ability['effect'] === 'healing') {
+        if ($ability['effect'] === 'healing' && !$isPersonalRecovery) {
             $targetOwner = applicationAbilityCastingOwner($target);
             $targetSheet = $targetOwner['characterId'] !== '' ? applicationDomainPayload($records, 'character:'.$targetOwner['characterId']) : [];
             if (applicationTraditionalHealingOnly($targetSheet ?: $target)) {
@@ -135,14 +157,17 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     $infusion = $continuation['plan']['healingInfusion'] ?? null;
     if ($continuation === null) {
         $infusionSource = $character !== [] ? $character : $rules;
-        $definition = !$returning && ($ability['effect'] ?? '') === 'healing'
+        $definition = !$returning && !$isPersonalRecovery && ($ability['effect'] ?? '') === 'healing'
             ? applicationCombatInfusion(applicationSpellInfusion($ability), $infusionSource) : null;
         try { $infusedMana = applicationInfusionAmount($definition, $arguments['infusionMana'] ?? 0, $infusionSource['resources']['maxMana'] ?? $infusionSource['maxMana'] ?? 0); }
         catch (RuntimeException $error) { rejectOnlineCommand($connection, 400, $error->getMessage(), 'infusion_rejected'); }
         if ($infusedMana) $infusion = ['mana'=>$infusedMana, 'bonus'=>$infusedMana * $definition['ratio'], 'refundOnMiss'=>$definition['refundOnMiss']];
     }
-    $plan = $continuation['plan'] ?? ($returning ? null : onlinePrepareAbilityCasting($connection, $ability, $rules, $sceneId, applicationDomainPayload($records, 'initiative:' . $sceneId), $activity,
+    $plan = $continuation['plan'] ?? ($returning ? null : onlinePrepareAbilityCasting($connection, $ability, $rules, $sceneId, $initiative, $activity,
         personalInfusionMana: $infusion['mana'] ?? 0));
+    if ($assimilationStat !== null) {
+        $plan['attackEnhancement'] = ['mode'=>'stats', 'turns'=>3, 'bonuses'=>[$assimilationStat=>10], 'target'=>'self'];
+    }
     if ($plan !== null && $sourceSight) $plan['sourceSight'] = true;
     if ($infusion !== null) $plan['healingInfusion'] = $infusion;
     if($continuation===null&&$plan!==null&&empty(applicationSpellVisualBindings()[$ability['id']??'']['onResolvedDamage'])){
@@ -192,6 +217,16 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     }
     $effectRoll = null;
     $result = ['effect' => $metamorphosis ? 'metamorphosis' : ($ability['effect'] ?? 'healing'), 'appliedDelta' => 0];
+    if ($cast['success'] && $assimilationStat !== null) {
+        $holder = applicationEnhancementHolder($rules);
+        foreach ($pending['activity']['payload']['attackEnhancements'] ?? [] as $enhancement) {
+            if (!applicationIsBloodAssimilationEnhancement($enhancement) || $enhancement['holder'] !== $holder) continue;
+            $result['bloodAssimilation'] = ['effectId'=>$enhancement['id'], 'type'=>$arguments['bloodAssimilationType'],
+                'statId'=>$arguments['bloodAssimilationStatId'], 'bonus'=>$enhancement['bonuses'][$assimilationStat],
+                'remainingTurns'=>$enhancement['remainingTurns']];
+            break;
+        }
+    }
     if ($cast['success'] && $metamorphosis) {
         $formState = onlineDeviceState($connection, $records, $pending);
         applicationApplyMetamorphosisPlan($formState, $formPlan);
@@ -263,8 +298,9 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
         $rolled = onlineRollFormulaWithMode($healingFormula, 'normal');
         onlineRecordCharacterLuckD100($connection, $records, $pending, $identity, $owner['characterId'] !== '' ? $owner['characterId'] : ($source['characterId'] ?? ''), $rolled);
         if ($rolled['total'] <= 0) rejectOnlineCommand($connection, 400, 'Le soin doit rendre au moins un PV.', 'invalid_healing_total');
+        $rollLabel = $ability['name'] . ($isPersonalRecovery ? ' · % des PV max' : ' · Soin');
         $effectRoll = onlineAbilityRollVisibility(
-            onlineRollEntry($identity, $rolled, (string) $ability['name'] . ' · Soin', (string) ($rules['name'] ?? 'Personnage')),
+            onlineRollEntry($identity, $rolled, $rollLabel, (string) ($rules['name'] ?? 'Personnage')),
             $rules,
             $identity,
             $sourceVisibleToPlayers,
@@ -274,9 +310,12 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
         if (($isGm && $sceneId !== onlineActiveSceneId($table)) || ($continuation !== null && ($cast['roll']['visibility'] ?? '') === 'gm')) {
             $effectRoll['visibility'] = 'gm'; $effectRoll['revealed'] = false;
         }
-        $amount = max(0, min(1000000000, $rolled['total']));
+        $healing = $isPersonalRecovery ? max(1, round(($rules['maxHp'] ?? 0) * $rolled['total'] / 100)) : $rolled['total'];
+        $amount = (int) max(0, min(1000000000, $healing));
         if ($amount > 0) {
-            $adjustment = onlineApplyMagicalHealing($connection, $records, $pending, $sceneId, $target, $amount, $accountId);
+            $adjustment = $isPersonalRecovery
+                ? applyOnlineTokenResourceAdjustment($connection, $records, $pending, $sceneId, $target['id'], 'hp', $amount, $accountId, true, null, true)
+                : onlineApplyMagicalHealing($connection, $records, $pending, $sceneId, $target, $amount, $accountId);
             $operation = ['kind' => 'resource-adjust', 'requestId' => $requestId, 'sceneId' => $sceneId, 'tokenId' => $target['id'], 'characterId' => $adjustment['characterId'] ?? '', 'resource' => 'hp', 'appliedDelta' => $adjustment['appliedDelta'], 'previous' => $adjustment['previous'], 'current' => $adjustment['current'], 'maximum' => $adjustment['maximum'], 'formula' => $rolled['formula'], 'rollTotal' => $rolled['total'], 'rollBreakdown' => $rolled['breakdown']];
             $result['appliedDelta'] = $adjustment['appliedDelta'];
             $inverted = !empty($adjustment['healingInverted']);

@@ -25,6 +25,7 @@ function applicationPlayerMoveMapProjection(array $projection, string $sceneId, 
         'lights' => is_array($map['lights'] ?? null) ? $map['lights'] : [],
         'lightGlow' => $map['lightGlow'] ?? null,
         'movementEffectZones' => is_array($projection['movementEffectZones'] ?? null) ? $projection['movementEffectZones'] : [],
+        ...(isset($map['bloodTrackingMarks']) ? ['bloodTrackingMarks' => $map['bloodTrackingMarks']] : []),
         // The visibility mask and the already-filtered token list must describe the same view.
         ...($visibilityLimited && is_array($map['tokens'] ?? null) ? ['tokens' => array_values($map['tokens'])] : []),
     ];

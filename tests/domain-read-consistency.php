@@ -15,7 +15,7 @@ final class SnapshotReadStatement extends PDOStatement {
 }
 final class SnapshotReadConnection extends PDO {
     public ?MemoryConnection $snapshot = null;
-    public int $clockReads=0, $begins=0, $commits=0, $rollbacks=0;
+    public int $clockReads=0, $documentReads=0, $begins=0, $commits=0, $rollbacks=0;
     public bool $isolationSet=false, $failDomainRead=false;
     public array $changes=[['global_revision'=>10,'domain_key'=>'character:character-player','domain_revision'=>1,'operation'=>'upsert']];
     private ?array $snapshotChanges=null;
@@ -42,7 +42,9 @@ final class SnapshotReadConnection extends PDO {
         $rows=$view->executeSql($sql,$params);
         $clock=str_starts_with($sql,'SELECT global_revision, state_schema_version');
         if($clock)$this->clockReads++;
-        $firstDocuments=str_starts_with($sql,'SELECT domain_key, schema_version')&&in_array('table',$params,true);
+        $documents=str_starts_with($sql,'SELECT domain_key, schema_version');
+        if($documents)$this->documentReads++;
+        $firstDocuments=$documents&&in_array('table',$params,true);
         if(($this->interleave==='clock'&&$clock&&$this->clockReads===2)||($this->interleave==='documents'&&$firstDocuments)){
             $this->interleave='done';
             $character=$this->live->payload('character:character-player');$character['resources']['hp']=77;
@@ -72,6 +74,19 @@ foreach(['private','player','delta','reset'] as $mode){
 // A write between the table/index fetch and character fetch must not tear a player snapshot either.
 $db=new SnapshotReadConnection(fixture(),'documents');$state=playerApplicationStateRecord($db);
 snapshotCheck($state['revision']===10&&$state['state']['characters'][0]['resources']['hp']===10,'The multi-query player read stays on one committed state');
+snapshotCheck($db->documentReads===3&&array_column($state['state']['map']['tokens'],'id')===['token-player','token-monster','token-monster-two'],
+    'The active map and its roster use three document reads and preserve the table order');
+
+$db=new SnapshotReadConnection(fixture(),'none');
+$db->live->put('table',[...$db->live->payload('table'),'tacticalSync'=>['paused'=>true]]);
+$state=playerApplicationStateRecord($db);
+snapshotCheck($db->documentReads===4&&count($state['state']['map']['tokens'])===3,
+    'A historic paused table without a presentation falls back to the indexed scene');
+$db->documentReads=0;
+$db->live->put('presentation:scene-one',['map'=>['tokens'=>[['id'=>'published-only','name'=>'Snapshot figure']]],'initiative'=>[]]);
+$state=playerApplicationStateRecord($db);
+snapshotCheck($db->documentReads===2&&array_column($state['state']['tacticalSync']['publishedMap']['tokens'],'id')===['published-only'],
+    'A paused table with its published scene avoids reading the live documents');
 
 // The read must not commit or roll back a transaction owned by its caller.
 $db=new SnapshotReadConnection(fixture(),'none');$db->beginTransaction();

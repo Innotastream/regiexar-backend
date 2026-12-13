@@ -19,7 +19,6 @@ require_once __DIR__.'/item-copy.php';
 require_once __DIR__.'/fixed-structures.php';
 
 function itemFailure(string $message, int $status = 400): never { throw new RuntimeException($message, $status); }
-function itemId(mixed $value): bool { return is_string($value) && preg_match('/^[A-Za-z0-9_-]{1,180}$/D', $value) === 1; }
 function itemText(mixed $value, int $maximum): string { if (!is_string($value)) return ''; $value = str_replace("\0", '', $value); if (function_exists('mb_substr')) return mb_substr($value, 0, $maximum); preg_match('/^.{0,' . $maximum . '}/us', $value, $match); return $match[0] ?? ''; }
 function itemPermissions(array $template):array {return array_replace(['read'=>true,'pickup'=>true,'transfer'=>true,'destroy'=>false,'boundToCarrier'=>false],$template['permissions']??[]);}
 function normalizeItemPermissions(mixed $value):array {
@@ -43,7 +42,12 @@ function normalizeItemTemplate(array $value): array {
     if ($name === '') itemFailure('Donnez un nom à l’objet.');
     $image = itemImage($value['image'] ?? '') ?: bundledItemArtwork([...$value,'name'=>$name]);
     if (($value['image'] ?? '') !== '' && $image === '') itemFailure('L’image de l’objet est invalide.');
-    $result = ['id' => $value['id'], 'kind' => $value['kind'], 'name' => $name, 'description' => itemText(applicationElementalPotionItemDescription($value, $value['description'] ?? ''), 4000), 'image' => $image,...potionVesselTemplateFields([...$value,'name'=>$name])];
+    $description = itemText(applicationElementalPotionItemDescription($value, $value['description'] ?? ''), 4000);
+    if (trim($description) === '') {
+        $fallback = itemText(bundledItemDescription([...$value, 'name'=>$name]), 4000);
+        if ($fallback !== '') $description = $fallback;
+    }
+    $result = ['id' => $value['id'], 'kind' => $value['kind'], 'name' => $name, 'description' => $description, 'image' => $image,...potionVesselTemplateFields([...$value,'name'=>$name])];
     if(array_key_exists('category',$value)){if(!in_array($value['category'],['ability','usable','reading','equipment','utility','quick'],true)&&!customItemCategoryId($value['category']))itemFailure('La catégorie d’objet est invalide.');$result['category']=$value['category'];}
     if(is_int($value['weaponCatalogRevision']??null)&&$value['weaponCatalogRevision']>0)$result['weaponCatalogRevision']=$value['weaponCatalogRevision'];
     if(is_int($value['potionCatalogRevision']??null)&&$value['potionCatalogRevision']>0)$result['potionCatalogRevision']=$value['potionCatalogRevision'];
@@ -233,6 +237,9 @@ function itemLootAccess(array $state,string $targetTokenId,string $sourceTokenId
 
 function applyDynamicItemCommand(array $state, array $identity, string $command, array $args,array $context=[]): array {
     $items = normalizeItemStore($state['items'] ?? null); $isGm = ($identity['role'] ?? '') === 'gm';
+    if (array_key_exists('drink',$args) && ($command!=='item.consume' || !is_bool($args['drink']))) {
+        itemFailure('Mode de consommation invalide.',400);
+    }
     if(!in_array($command,['item.vessel.request','item.vessel.resolve'],true))foreach($items['instances'] as $item)if(isset($item['vesselRequest'])&&($item['id']===($args['itemId']??'')||in_array($item['id'],$args['itemIds']??[],true)))itemFailure('Cette fiole attend la validation de sa transformation par le MJ.',409);
     if(in_array($command,['item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate'],true)){$result=applyItemUseCommand($state,$items,$identity,$command,$args,$context);return ['items'=>normalizeItemStore($items),'result'=>$result,'activeState'=>$state];}
     $character = static function($id) use ($state): array {
@@ -476,9 +483,25 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
             $item['location'] = ['kind' => 'ground', 'sceneId' => $state['activeSceneId'], 'layerId' => $token['layerId'] ?? $state['map']['activeLayerId'] ?? 'ground', 'x' => $token['x'], 'y' => $token['y']];
         } elseif ($command === 'item.consume') {
             $template = applicationDefaultConsumableMarker(effectivePotionVesselTemplate($template, $item, $items), $item, $source);
-            if(isset($template['active'])&&(isset($template['active']['targeting'])||isset($template['active']['trap'])||array_filter($template['active']['effects'],static fn($e)=>in_array($e['kind'],['damage','dot','condition','summon','armor-reduction'],true)))){$result=applyItemUseCommand($state,$items,$identity,'item.activate',$args,$context);return ['items'=>normalizeItemStore($items),'result'=>$result,'activeState'=>$state];}
+            $drinksPoison = ($args['drink']??false)===true;
             $recipient = $source; $recipientToken = null;
-            if (!empty($args['targetTokenId']) && $args['targetTokenId'] !== ($args['tokenId'] ?? null)) {
+            if ($drinksPoison) {
+                $active = applicationIngestiblePoison($template);
+                if ($active===null) itemFailure('Ce poison ne peut pas être bu.',400);
+                if (!empty($args['targetTokenId']) || isset($args['targetPoint']) || isset($args['summonPoint'])
+                    || ($args['opposed']??false)!==false) {
+                    itemFailure('La dose bue s’applique uniquement à son porteur, sans opposition.',400);
+                }
+                foreach ($items['pendingUses']??[] as $use) {
+                    if ($use['itemId']===$item['id']) itemFailure('Cet exemplaire attend déjà la résolution de son effet.',409);
+                }
+                $recipientToken = $tokenFor($source['id']);
+                $template['active'] = $active;
+            } elseif (isset($template['active']) && (isset($template['active']['targeting']) || isset($template['active']['trap'])
+                || array_filter($template['active']['effects'],static fn($e)=>in_array($e['kind'],['damage','dot','condition','summon','armor-reduction'],true)))) {
+                $result=applyItemUseCommand($state,$items,$identity,'item.activate',$args,$context);
+                return ['items'=>normalizeItemStore($items),'result'=>$result,'activeState'=>$state];
+            } elseif (!empty($args['targetTokenId']) && $args['targetTokenId'] !== ($args['tokenId'] ?? null)) {
                 if (!itemCanBeAdministered($template)) itemFailure('Cet objet ne s’administre pas directement à un autre pion.', 400);
                 if (!empty($state['tacticalSync']['paused']) && !$isGm) itemFailure('La table est temporairement verrouillée par le MJ.', 423);
                 if (($args['sceneId'] ?? '') !== $state['activeSceneId']) itemFailure('La scène a changé.', 409);

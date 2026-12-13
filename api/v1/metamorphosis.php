@@ -24,7 +24,10 @@ function applicationSetMorphTokens(array &$state, array $ids, array $transformat
     $byId = array_fill_keys($ids, true); $characters = array_column($state['characters'] ?? [], null, 'id'); $character = $characters[$characterId] ?? [];
     $update = static function(array $tokens) use ($byId, $transformation, $characterId, $character, $condition): array {
         foreach ($tokens as &$token) if (isset($byId[$token['id']]) && applicationMorphLinked($token)) {
-            if(($token['characterId']??'')!==$characterId&&isset($token['appearanceState']['presetId'])){$token['appearanceState']['active']=false;$token['image']=$character['portrait']??$character['image']??null;}
+            if (($token['characterId'] ?? '') !== $characterId && isset($token['appearanceState']['presetId'])) {
+                applicationReleaseCosmeticForm($token, $token, false);
+                $token['image'] = $character['portrait'] ?? $character['image'] ?? null;
+            }
             $token['characterId'] = $characterId; $token['transformation'] = $transformation;
             if($condition!==''){$token['conditions']=$character['conditions']??applicationAddArbitratedCondition($token,$condition);$token['condition']=implode(', ',$token['conditions']);}
             foreach (['hp', 'maxHp', 'mana', 'maxMana'] as $field) $token[$field] = $character['resources'][$field] ?? 0;

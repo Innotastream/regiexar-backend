@@ -104,8 +104,11 @@ foreach ([[$sizeDb, $sizeWeb['id']], [$manualDb, $manualId]] as [$moveDb, $webId
 $otherStructure = [...$manualWeb, 'id'=>'structure-test-fixed'];
 unset($otherStructure['fixedStructure']['definition']['artworkPreset']);
 $manualDb->put('token:scene-one:' . $otherStructure['id'], $otherStructure);
+$index = $manualDb->payload('token-index:scene-one');
+$index['order'][] = $otherStructure['id'];
+$manualDb->put('token-index:scene-one', $index);
 $otherMove = runCommand($manualDb, 'token.move', [
     'sceneId'=>'scene-one','layerId'=>'ground','tokenId'=>$otherStructure['id'],'x'=>40,'y'=>50
 ], true, 'account-gm');
-specialCheck($otherMove->status === 409, 'The GM still cannot drag unrelated fixed structures.');
+specialCheck($otherMove->status === 409 && $otherMove->body['code'] === 'token_immovable', 'The GM still cannot drag unrelated placed fixed structures.');
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");

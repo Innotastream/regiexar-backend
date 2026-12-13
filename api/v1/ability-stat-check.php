@@ -49,6 +49,15 @@ function applicationResolveGenericStatCheckSource(array $check, array $roll, int
 {
     $check['sourceRoll'] = $roll;
     if (($roll['outcome']['requiresGmValidation'] ?? false) === true) $check['status'] = 'awaiting-source-validation';
+    elseif (($check['sourceProvocation'] ?? false) === true) {
+        if (($roll['outcome']['success'] ?? false) === true) $check['status'] = 'awaiting-opposition';
+        else {
+            $check['status'] = 'completed';
+            $check['sourceWon'] = false;
+            $check['resolvedAt'] = $now;
+            $check['provocationResult'] = 'source-failed';
+        }
+    }
     elseif (($roll['outcome']['breaksOpposition'] ?? false) === true || ($roll['outcome']['code'] ?? '') === 'critical-failure') {
         $check['status'] = 'completed';
         $check['sourceWon'] = ($roll['outcome']['code'] ?? '') !== 'critical-failure';
@@ -62,7 +71,9 @@ function applicationAdvanceStatCheck(array $value, array $command, ?array $roll,
     if (!is_int($command['expectedRevision']??null) || $command['expectedRevision']!==$value['revision']) throw new RuntimeException('Le duel a changé. Actualisez son résultat.',409);
     $complete=static function(array &$next) use($now): void {
         $next['status']='completed';$next['resolvedAt']=$now;
-        $next['sourceWon']=!onlineDefenderWinsOpposition($next['sourceRoll']['outcome'],$next['defenseRoll']['outcome']);
+        $next['sourceWon']=($next['sourceProvocation']??false)===true
+            ? ($next['defenseRoll']['outcome']['success']??false)===false
+            : !onlineDefenderWinsOpposition($next['sourceRoll']['outcome'],$next['defenseRoll']['outcome']);
     };
     $next=$value; $action=$command['action']??'';
     if($action==='cancel'){$next['status']='cancelled';$next['resolvedAt']=$now;}
@@ -90,7 +101,7 @@ function applicationAdvanceStatCheck(array $value, array $command, ?array $roll,
     $next['updatedAt']=$now;$next['revision']++;return $next;
 }
 function publicApplicationStatCheck(array $value, bool $isGm=false, bool $sourceOwned=false, bool $targetOwned=false, bool $includeDetails=true): array {
-    $fields=['id','sceneId','layerId','sourceTokenId','sourceName','targetTokenId','targetName','abilityId','abilityName','status','revision','createdAt','updatedAt','resolvedAt','sourceWon','generic','sourceStatId'];
+    $fields=['id','sceneId','layerId','sourceTokenId','sourceName','targetTokenId','targetName','abilityId','abilityName','status','revision','createdAt','updatedAt','resolvedAt','sourceWon','generic','sourceStatId','sourceProvocation','provocationResult'];
     return [...array_intersect_key($value,array_fill_keys($fields,true)),
         ...(isset($value['sourceRoll'])?['sourceRoll'=>publicOnlineAttackRoll($value['sourceRoll'],$includeDetails&&($isGm||$sourceOwned),'roll')]:[]),
         ...(isset($value['defenseRoll'])?['defenseRoll'=>publicOnlineAttackRoll($value['defenseRoll'],$includeDetails&&($isGm||$targetOwned),'opposition')]:[]),
@@ -115,8 +126,18 @@ function validApplicationStatChecks(mixed $values): bool {
         foreach(['createdAt','updatedAt'] as $f)if(!is_int($v[$f]??null)||$v[$f]<0)return false;
         $generic=($v['generic']??false)===true;
         if(in_array($v['status'],['awaiting-context','awaiting-source-validation'],true)&&!$generic)return false;
+        if (array_key_exists('sourceProvocation',$v)) {
+            if (!is_bool($v['sourceProvocation'])) return false;
+            if ($v['sourceProvocation'] && (!$generic || ($v['sourceStatId']??'')!=='character-stat-spiritSocial'
+                || $v['definition']['defenseStatId']!=='character-stat-spirit' || !empty($v['sourcePerception']) || !empty($v['defensePerception']))) return false;
+        }
+        if (array_key_exists('provocationResult',$v) && (($v['sourceProvocation']??false)!==true || $v['status']!=='completed'
+            || !in_array($v['provocationResult'],['source-failed','spirit-resisted','calm-resisted','applied','immune'],true)
+            || ($v['sourceWon']??null)!==($v['provocationResult']==='applied'))) return false;
         if($generic){
             if(!in_array($v['sourceStatId']??'',applicationStatIds(),true)||($v['definition']['oppositionMode']??'')!=='required')return false;
+            foreach (['sourcePerception'=>$v['sourceStatId'], 'defensePerception'=>$v['definition']['defenseStatId']] as $field=>$statId)
+                if (isset($v[$field]) && (!is_bool($v[$field]) || $v[$field] && $statId !== 'character-stat-instinct')) return false;
             $sides=$v['contextSides']??[];
             if(!is_array($sides)||!array_is_list($sides)||count($sides)>2)return false;
             foreach($sides as $side)if(!in_array($side,['source','target'],true))return false;

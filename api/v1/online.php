@@ -29,6 +29,7 @@ require_once __DIR__.'/total-opposition.php';
 require_once __DIR__.'/attack-series.php';
 require_once __DIR__.'/planned-strikes.php';
 require_once __DIR__.'/monster-reinforcement.php';
+require_once __DIR__.'/blood-tracking.php';
 
 const XAR_CONNECTION_SECONDS = 45;
 const XAR_MEDIA_MAXIMUM_BYTES = 300 * 1024 * 1024;
@@ -138,6 +139,9 @@ function normalizeOnlineCondition(mixed $value): string
         'confus' => 'Confus',
         'confuse' => 'Confus',
         'confusion' => 'Confus',
+        'frenesie' => 'Frénésie', 'frenzy' => 'Frénésie',
+        'provocation' => 'Provocation', 'provoque' => 'Provocation', 'provoquee' => 'Provocation', 'taunt' => 'Provocation', 'taunted' => 'Provocation',
+        'rage' => 'Rage',
         'desoriente' => 'Confus',
         'desorientee' => 'Confus',
         'prone' => 'À terre',
@@ -1378,6 +1382,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
     }
     $rolls = array_values($rolls);
     $mapAnimation = publicApplicationMapAnimation($map, $visibleLayerId);
+    $bloodTrackingMarks = $streamPov || $effectSceneId === '' ? [] : applicationPublicBloodTrackingMarks($map, $charactersById, $accountId);
     $map = stripForbiddenPlayerData($map);
     $initiative = stripForbiddenPlayerData($initiative);
     $map = is_array($map) ? $map : [];
@@ -1385,6 +1390,8 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
     unset($map['layers']);
     unset($map['walls']);
     unset($map['mapTimeWeather']);
+    unset($map['bloodTrackingMarks']);
+    if ($bloodTrackingMarks !== []) $map['bloodTrackingMarks'] = $bloodTrackingMarks;
     if ($mapAnimation !== null) $map['mapAnimation'] = $mapAnimation;
     else unset($map['mapAnimation']);
     // A hidden carrier may cast visible light without leaking its token id.
@@ -1632,7 +1639,9 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
         ];
     }
     $movementEffectZones=$streamPov?[]:applicationPublicMovementEffectZones($fullState,[...$map,'tokens'=>array_values($sourceTokensById)],$tokens,$visibleSceneId,$visibleLayerId,static fn($x,$y)=>!$strictPointIsHidden($x,$y),$paused);
+    $failureId = $streamPov ? null : applicationDiscordDiceFailureId($fullState, $accountId);
     return [
+        ...($failureId !== null ? ['discordDiceFailureId' => $failureId] : []),
         'strategyBreak' => applicationStrategyBreakProjection($fullState['strategyBreak'] ?? null),
         'chrono' => applicationChronoProjection($fullState['chrono'] ?? null),
         'tableTokens' => applicationTableTokensProjection($fullState['tableTokens'] ?? null, $identity),
@@ -1763,6 +1772,7 @@ function readOnlineState(PDO $connection, bool $headOnly = false): never
     $state['revision'] = $record['revision'];
     $state['chrono'] = applicationChronoProjection($state['chrono'] ?? null);
     $visible = $streamPov ? publicPlayerState($state, $identity, [], true) : ((string) $identity['effective_mode'] === 'gm' ? $state : publicPlayerState($state, $identity, $presence, false, true));
+    unset($visible['discordDiceFailures']);
     sendJson(200, ['ok' => true, 'state' => $visible, 'revision' => $record['revision'], 'presence' => $presence], $headOnly);
 }
 
@@ -4717,6 +4727,7 @@ function publicOnlineAttackRoll(mixed $value, bool $detailsVisible = false, stri
         'id', 'rollId', 'raw', 'total', 'formula', 'breakdown', 'rollMode', 'selectedIndex',
         'visibility', 'revealed', 'rollerName', 'rollerRole', 'characterName', 'defenderName', 'createdAt',
         'skipped', 'reason', 'requiresGmValidation', 'cancelled', 'sourceTokenId', 'sourceSceneId', 'initiativeBatchId',
+        'frenzy', 'frenzyStarted', 'coinRevealAt',
     ]);
     $resourceLabel = $phase === 'roll' && in_array($source['mapEvent']['label'] ?? null, ['Ajout de PV', 'Retrait de PV'], true)
         ? (string) $source['mapEvent']['label'] : null;
@@ -4918,7 +4929,7 @@ function onlineElementalConditionApplication(PDO $db,array &$records,array &$pen
     return $save;
 }
 
-function applyOnlineTokenConditionUpdate(PDO $connection, array &$records, array &$pending, array $identity, string $sceneId, array $arguments, bool $isGm, bool $characterOnly = false): array
+function applyOnlineTokenConditionUpdate(PDO $connection, array &$records, array &$pending, array $identity, string $sceneId, array $arguments, bool $isGm, bool $characterOnly = false, bool $logAction = true): array
 {
     $requestedSceneId = $characterOnly ? $sceneId : trim((string) ($arguments['sceneId'] ?? ''));
     if (!$characterOnly && ($requestedSceneId === '' || (!$isGm && $requestedSceneId !== $sceneId)
@@ -4996,7 +5007,7 @@ function applyOnlineTokenConditionUpdate(PDO $connection, array &$records, array
             queueOnlineDomainUpsert($pending, $records, $tokenKey, $token);
         }
         if ($active && !$characterOnly) onlineGainBleedingCharges($connection, $records, $pending, $requestedSceneId, $token, 0, [$condition]);
-        onlineAppendPlayerAction($connection, $records, $pending, $identity, $requestedSceneId, [
+        if ($logAction) onlineAppendPlayerAction($connection, $records, $pending, $identity, $requestedSceneId, [
             'kind' => 'condition', 'characterName' => (string) ($entity['name'] ?? $token['name'] ?? 'Pion'),
             'summary' => ($active ? 'Ajoute l’effet ' : 'Retire l’effet ') . $condition,
             'detail' => (string) ($entity['name'] ?? $token['name'] ?? 'Pion'),
@@ -5661,7 +5672,8 @@ function applyOnlineAttackConditions(PDO $connection, array &$records, array &$p
     $attack=onlineApplyAttackApproach($connection,$records,$pending,$attack);
     $attack = onlineStructureContact($connection,$records,$pending,$attack);
     $attack = onlineApplyTerrainBarrier($connection,$records,$pending,$attack);
-    $attack = onlineDeviceRider($connection, $records, $pending, $attack);
+    $agitationSave = null;
+    $attack = onlineDeviceRider($connection, $records, $pending, $attack, $agitationSave);
     $attack = onlineApplyAttackKnockback($connection, $records, $pending, $attack);
     if (($attack['areaAnchorOnly'] ?? false) || ($attack['effectsApplied'] ?? false) || !in_array($attack['status'] ?? '', ['applied', 'blocked'], true)) return $attack;
     $conditions = normalizeOnlineConditions($attack['onHitConditions'] ?? []);
@@ -5686,10 +5698,24 @@ function applyOnlineAttackConditions(PDO $connection, array &$records, array &$p
     $riderLabel=empty($attack['riderApplied'])?null:applicationElementalSavingConditionLabel($attack['conditionRider']['label']??null);
     $criticalLabel=empty($attack['riderApplied'])||($attack['hit']['outcome']['code']??'')!=='critical-success'
         ?null:applicationElementalSavingConditionLabel($attack['conditionRider']['criticalLabel']??null);
+    $timedConditions = empty($attack['riderApplied']) ? [] : normalizeOnlineConditions([
+        $attack['conditionRider']['label'] ?? '',
+        ($attack['hit']['outcome']['code'] ?? '') === 'critical-success' ? ($attack['conditionRider']['criticalLabel'] ?? '') : '',
+    ]);
     $avoided=[];
-    $conditions=array_values(array_filter($conditions,static function(string $label)use($connection,&$records,&$pending,$attack,$statusTarget,$target,$character,$riderLabel,$criticalLabel,&$avoided):bool {
+    $conditions=array_values(array_filter($conditions,static function(string $label)use($connection,&$records,&$pending,$attack,$statusTarget,$target,$character,$riderLabel,$criticalLabel,$timedConditions,&$agitationSave,&$avoided):bool {
         $canonical=applicationElementalSavingConditionLabel($label);
-        if ($canonical===null) return true;
+        if ($canonical===null) {
+            if (applicationAgitationCondition($label) === '') return true;
+            $unit = $character ?: $target;
+            if (in_array($label, $timedConditions, true) && (applicationAgitationCondition($label) === 'provocation'
+                || applicationPassiveAgitationResistance($unit, $label) > 0)) return false;
+            $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
+            $lastRoll = $activity['rolls'][0]['id'] ?? null;
+            $resisted = onlineDeviceAgitationResisted($activity, $unit, $target, (string) $attack['sceneId'], $label, (string) ($attack['sourceTokenId'] ?? ''), $agitationSave);
+            if (($activity['rolls'][0]['id'] ?? null) !== $lastRoll) queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+            return !$resisted;
+        }
         if ($canonical===$riderLabel||$canonical===$criticalLabel) return false;
         return !($avoided[$canonical]??= !empty(onlineElementalConditionApplication($connection,$records,$pending,(string)$attack['sceneId'],
             $label,$statusTarget,$character?:$target,$target)['success']));
@@ -6488,7 +6514,8 @@ function synchronizeOnlineCharacterToken(array $token, array $character, ?array 
         foreach (['name', 'color', 'image', 'size', 'visionDistance', 'darkVision', 'elementalResistances'] as $key) {
             if (array_key_exists($key, $linked)) {
                 if ($key === 'size' && applicationUnitSizeCategoryValid($previousCategory) && $linkedCategory!=='custom') continue;
-                $token[$key] = $key==='image'?applicationTacticalImage($token,$linked[$key]):$linked[$key];
+                if ($key === 'size' && is_numeric($linked[$key])) $token = applicationResizeCosmeticForm($token, $linked[$key] + 0);
+                else $token[$key] = $key==='image'?applicationTacticalImage($token,$linked[$key]):$linked[$key];
             }
         }
         if (applicationUnitSizeCategoryValid($previousCategory)) {
@@ -6707,6 +6734,61 @@ function onlineGroupedDiceDiscord(string $command, array $arguments, array $resu
     };
 }
 
+function recordOnlineDiceDiscordFailure(PDO $connection, array $identity): void
+{
+    $accountId = (string) ($identity['id'] ?? '');
+    if ($accountId === '') return;
+    $now = (int) floor(microtime(true) * 1000);
+    $connection->beginTransaction();
+    try {
+        $clock = domainClockRecord($connection, true);
+        $records = applicationDomainRecords($connection, ['activity']);
+        $activity = applicationDomainPayload($records, 'activity');
+        if ($activity === [] || (int) ($activity['discordDiceFailures'][$accountId]['at'] ?? 0) > $now - 15000) {
+            $connection->rollBack();
+            return;
+        }
+        $recent = array_filter($activity['discordDiceFailures'] ?? [],
+            static fn (mixed $entry): bool => is_array($entry) && (int) ($entry['at'] ?? 0) >= $now - 120000);
+        $activity['discordDiceFailures'] = array_slice([
+            $accountId => ['id' => randomToken(16), 'at' => $now],
+        ] + $recent, 0, 64, true);
+        $pending = [];
+        queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
+        persistDomainChangesInTransaction($connection, $identity, $clock, array_values($pending));
+        $connection->commit();
+    } catch (Throwable $error) {
+        if ($connection->inTransaction()) $connection->rollBack();
+        throw $error;
+    }
+}
+
+function deferOnlineDiceDiscord(PDO $connection, array $configuration, array $identity, array $messages, bool $notifyFailure): void
+{
+    register_shutdown_function(static function () use ($connection, $configuration, $identity, $messages, $notifyFailure): void {
+        ignore_user_abort(true);
+        fastcgi_finish_request();
+        $failed = false;
+        foreach ($messages as [$content, $diagnosticCode]) {
+            $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
+            if ($discord['error'] === '') continue;
+            $failed = true;
+            if (function_exists('recordBackendDiagnostic')) {
+                recordBackendDiagnostic(['source' => 'php-discord', 'code' => $diagnosticCode, 'message' => $discord['error']]);
+            }
+        }
+        if ($failed && $notifyFailure) {
+            try {
+                recordOnlineDiceDiscordFailure($connection, $identity);
+            } catch (Throwable) {
+                if (function_exists('recordBackendDiagnostic')) {
+                    recordBackendDiagnostic(['source' => 'php-discord', 'code' => 'dice_delivery_notice_failed']);
+                }
+            }
+        }
+    });
+}
+
 function tryPostOnlineDiscordText(PDO $connection, array $configuration, string $target, string $content): array
 {
     try {
@@ -6907,8 +6989,8 @@ function onlinePerformAttackOpposition(
                     'reason' => $decision === 'skip' ? ($automatic ? 'no-defense-stat' : 'gm-disallowed') : 'target-ko',
                     'rolledByGm' => $isGm, ...($automatic ? ['automatic'=>true] : [])];
             } else {
-                $stats = onlineEnhancedStatRows($connection,$records,$pending,$target,$attackSceneId);
                 $requestedDefenseStatId = $attack['defenseStatId'] ?? $defenseAbility['statId'] ?? (string) ($arguments['statId'] ?? '');
+                $stats = onlineEnhancedStatRows($connection,$records,$pending,$target,$attackSceneId,statId:$requestedDefenseStatId);
                 $resolvedDefenseStat = !empty($attack['defenseStatId']) ? applicationAbilityCastingStat($stats, (string) $requestedDefenseStatId) : null;
                 $statIndex = findEntryIndex($stats, (string) ($resolvedDefenseStat['id'] ?? $requestedDefenseStatId));
                 if ($statIndex < 0 || !is_numeric($stats[$statIndex]['value'] ?? null)) {
@@ -7222,6 +7304,9 @@ function commandOnlineState(PDO $connection, array $configuration): never
         }
         $table = applicationDomainPayload($records, 'table');
         $sceneId = onlineActiveSceneId($table);
+        if ($command === 'token.roll' && array_key_exists('frenzy', $arguments) && !is_bool($arguments['frenzy'])) {
+            rejectOnlineCommand($connection, 400, 'Indiquez si ce lancer concerne Frénésie.', 'invalid_frenzy_choice');
+        }
         foreach ([$arguments, is_array($arguments['command'] ?? null) ? $arguments['command'] : []] as $jokerArguments) {
             if (array_key_exists('useJoker', $jokerArguments) && !is_bool($jokerArguments['useJoker'])) rejectOnlineCommand($connection, 400, 'Le choix du Joker doit être activé ou désactivé.', 'invalid_joker_choice');
         }
@@ -7261,7 +7346,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','token.initiative.batch','ability.mixture','rest.recover','token.attack.series','character.recover-pdf','ability.cooldown.start','stat.duel.start'], true) && !in_array(
+        if ($isGm && !in_array($command, ['strategy-break','chrono','table-tokens','map.time-weather','map.animation','map.blood-tracking','token.initiative.batch','ability.mixture','rest.recover','token.attack.series','character.recover-pdf','ability.cooldown.start','stat.duel.start'], true) && !in_array(
             $command,
             ['timer.delete', 'luck.reset', 'unit.friendly-fire', 'mechanics.command', 'passage.create', 'passage.visibility', 'passage.edit', 'passage.link', 'passage.remove', 'passage.use', 'ensure-player', 'admin.character.delete', 'token.move', 'token.mount', 'door.interact', 'rest.announce', 'item.category.create', 'item.template.delete', 'item.quick.create', 'item.equipment.create', 'item.equipment.update', 'item.equipment.set', 'item.equipment.set.delete', 'item.equipment.equip', 'item.vessel.request','item.vessel.resolve','item.activate','item.defenses.select','item.trap.resolve','item.use.cancel','item.opposition','item.opposition.validate','item.template.create', 'item.template.update', 'item.spawn', 'item.move', 'item.configure', 'item.transfer', 'item.drop', 'item.pickup', 'item.loot', 'item.favorite.set', 'item.consume', 'item.effects.rest', 'item.destroy', 'tokens.layers', 'tokens.transform', 'token.clone', 'token.reinforce', 'token.conditions.update', 'character.conditions.update', 'light.carry', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond', 'token.roll', 'roll.reveal', 'combat.effect.remove', 'combat.effect.stack', 'combat.effect.periodic-hp', 'combat.dot.resolve', 'action.undo', 'token.attack', 'token.attack.oppose', 'token.attack.area.oppose', 'token.attack.resolve', 'token.attack.area.resolve', 'ping'],
             true
@@ -7828,12 +7913,12 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 }
             }
             $commandActionAlreadyLogged = is_array($receiptContext);
+        } elseif ($command === 'map.blood-tracking') {
+            $result = onlineBloodTrackingCommand($connection, $records, $pending, $table, $identity, $arguments, $isGm);
+            $commandActionAlreadyLogged = true;
         } elseif($command==='unit.friendly-fire') {
             $result=onlineSetFriendlyFire($connection,$records,$pending,$table,$identity,$arguments,$isGm);
         } elseif ($command === 'token.move') {
-            // Movement must see the current execution under the same transaction
-            // as the token, including its path and remaining distance.
-            $records = array_replace($records, applicationDomainRecords($connection, ['activity']));
             if (!$isGm && ($table['tacticalSync']['paused'] ?? false) === true) {
                 rejectOnlineCommand($connection, 423, 'La table est temporairement verrouillée.', 'table_locked');
             }
@@ -7848,32 +7933,42 @@ function commandOnlineState(PDO $connection, array $configuration): never
             $tokenKey = onlineTokenDomainKey($moveSceneId, $arguments['tokenId'] ?? '');
             $initiativeKey = 'initiative:' . $moveSceneId;
             $mapKey = 'map:' . $moveSceneId;
-            $records = array_replace($records, applicationDomainRecords($connection, [$tokenKey, $initiativeKey, $mapKey, 'activity']));
+            $indexKey = 'token-index:' . $moveSceneId;
+            // The token, scene membership and current movement execution share this transaction.
+            $records = array_replace($records, applicationDomainRecords($connection, [$tokenKey, $initiativeKey, $mapKey, $indexKey, 'activity']));
             $token = $tokenKey === '' ? [] : applicationDomainPayload($records, $tokenKey);
-            if (!$isGm && $token !== [] && !onlineTokenOnActiveLayer($token, applicationDomainPayload($records, $mapKey))) rejectOnlineCommand($connection, 409, 'Ce pion n’est plus sur le niveau actif.', 'stale_token_layer');
-            if (!empty($arguments['layerId']) && $arguments['layerId'] !== onlineTokenLayerId($token, applicationDomainPayload($records, $mapKey))) rejectOnlineCommand($connection, 409, 'Le pion a changé de niveau pendant le déplacement.', 'stale_token_layer');
-            $records = onlineSceneTokenRecords($connection, $moveSceneId, $records);
-            $sceneMountTokens = onlineSceneTokensForLights($connection, $records, $pending, $moveSceneId);
-            $storedMovementToken=$token;$abilityMovementStep=applicationActiveAbilityMovementStep($pending['activity']['payload']['abilityExecutions']??applicationDomainPayload($records,'activity')['abilityExecutions']??[],$moveSceneId,(string)($token['id']??''));
+            $sceneOrder = applicationDomainPayload($records, $indexKey)['order'] ?? [];
+            if ($token === [] || !is_array($sceneOrder) || !in_array($token['id'] ?? '', $sceneOrder, true)) {
+                rejectOnlineCommand($connection, 403, 'Déplacement refusé.', 'token_forbidden');
+            }
+            $map = applicationDomainPayload($records, $mapKey);
+            if (!$isGm && !onlineTokenOnActiveLayer($token, $map)) rejectOnlineCommand($connection, 409, 'Ce pion n’est plus sur le niveau actif.', 'stale_token_layer');
+            if (!empty($arguments['layerId']) && $arguments['layerId'] !== onlineTokenLayerId($token, $map)) rejectOnlineCommand($connection, 409, 'Le pion a changé de niveau pendant le déplacement.', 'stale_token_layer');
+            $sceneTokens = onlineSceneTokensForLights($connection, $records, $pending, $moveSceneId);
+            $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
+            $activeExecutions = $activity['abilityExecutions'] ?? [];
+            $storedMovementToken = $token;
+            $abilityMovementStep = applicationActiveAbilityMovementStep($activeExecutions,$moveSceneId,$token['id']);
             $mountedAbilityMovement=!empty($token['mountedOnTokenId'])&&$abilityMovementStep!==null;
-            $movementBody=$mountedAbilityMovement?applicationAbilityMovementSource($token,['tokens'=>$sceneMountTokens],($abilityMovementStep['mountedMovement']??false)===true):$token;
+            $movementBody=$mountedAbilityMovement?applicationAbilityMovementSource($token,['tokens'=>$sceneTokens],($abilityMovementStep['mountedMovement']??false)===true):$token;
             if($mountedAbilityMovement){$token=[...$token,'x'=>$movementBody['x'],'y'=>$movementBody['y'],'size'=>$movementBody['size']??40];unset($token['mountedOnTokenId'],$token['mountedAt']);}
             elseif(!empty($token['mountedOnTokenId']))rejectOnlineCommand($connection,409,'Descendez de la monture avant de déplacer le cavalier.','rider_mounted');
-            $effectiveControllerId = $token === [] ? '' : onlineTokenControllerIdFromRecords($connection, $records, $mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)===true?$movementBody:$token);
-            $pilot = $effectiveControllerId === '' ? onlineMountPilot($sceneMountTokens, $mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)===true?$movementBody:$token) : null;
+            $effectiveControllerId = onlineTokenControllerIdFromRecords($connection, $records, $mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)===true?$movementBody:$token);
+            $pilot = $effectiveControllerId === '' ? onlineMountPilot($sceneTokens, $mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)===true?$movementBody:$token) : null;
             $movementControllerId = $pilot !== null ? onlineTokenControllerIdFromRecords($connection, $records, $pilot) : $effectiveControllerId;
-            if ($token === [] || (!$isGm
-                && ($movementControllerId !== $accountId || ($token['hidden'] ?? false) === true))) {
+            if (!$isGm && ($movementControllerId !== $accountId || ($token['hidden'] ?? false) === true)) {
                 rejectOnlineCommand($connection, 403, 'Déplacement refusé.', 'token_forbidden');
             }
             $gmSilkWebPlacement = $isGm && empty($token['terrainBarrier']) && applicationIsSilkWeb($token);
-            $abilityMoveLock=applicationAbilityMovementLock($pending['activity']['payload']['abilityExecutions']??applicationDomainPayload($records,'activity')['abilityExecutions']??[],$moveSceneId,$token['id'],onlineSceneTokensForLights($connection,$records,$pending,$moveSceneId),null,$pending['activity']['payload']['abilityMovementLeases']??applicationDomainPayload($records,'activity')['abilityMovementLeases']??[]);if($abilityMoveLock!==null)rejectOnlineCommand($connection,409,$abilityMoveLock['label'],'ability_movement_locked');
+            $abilityMoveLock=applicationAbilityMovementLock($activeExecutions,$moveSceneId,$token['id'],$sceneTokens,null,$activity['abilityMovementLeases']??[]);if($abilityMoveLock!==null)rejectOnlineCommand($connection,409,$abilityMoveLock['label'],'ability_movement_locked');
             if (!$gmSilkWebPlacement && (($token['immovable'] ?? false) === true||$mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)===true&&($movementBody['immovable']??false)===true)) rejectOnlineCommand($connection, 409, 'Ce pion est inamovible.', 'token_immovable');
             if (!$isGm) {
                 $records = array_replace($records, applicationDomainRecords($connection, ['devices']));
-                $movingGroup = $mountedAbilityMovement && ($abilityMovementStep['mountedMovement'] ?? false) === true
-                    ? array_values(array_filter($sceneMountTokens, static fn ($mover) => in_array($mover['id'], applicationAbilityMovementTokenIds($storedMovementToken, ['tokens'=>$sceneMountTokens], true), true)))
-                    : [$storedMovementToken];
+                $movingGroup = [$storedMovementToken];
+                if ($mountedAbilityMovement && ($abilityMovementStep['mountedMovement'] ?? false) === true) {
+                    $groupIds = array_fill_keys(applicationAbilityMovementTokenIds($storedMovementToken, ['tokens'=>$sceneTokens], true), true);
+                    $movingGroup = array_filter($sceneTokens, static fn(array $mover): bool => isset($groupIds[$mover['id']]));
+                }
                 $resistanceState=null;
                 foreach ($movingGroup as $mover) {
                     $resistanceTarget=null;
@@ -7904,20 +7999,12 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 'x' => max(0.0, min(100.0, is_finite($x) ? $x : 50.0)),
                 'y' => max(0.0, min(100.0, is_finite($y) ? $y : 50.0)),
             ];
-            $map = applicationDomainPayload($records, $mapKey);
             // MJ inspection can use a different floor without changing the broadcast.
             if ($isGm) {
                 $moveLayerId = onlineTokenLayerId($token, $map);
                 $map = array_replace($map, $map['layers'][$moveLayerId] ?? [], ['activeLayerId' => $moveLayerId]);
             }
-            $records = onlineSceneTokenRecords($connection, $moveSceneId, $records);
-            $sceneTokens = [];
-            foreach ($records as $recordKey => $_record) {
-                if (!str_starts_with($recordKey, 'token:' . $moveSceneId . ':')) continue;
-                $candidate = applicationDomainPayload($records, $recordKey);
-                if ($candidate !== []) $sceneTokens[] = $candidate;
-            }
-            foreach(($pending['activity']['payload']['abilityExecutions']??applicationDomainPayload($records,'activity')['abilityExecutions']??[]) as $e)if(($e['status']??'')==='active'&&($e['sceneId']??'')===$moveSceneId&&($e['sourceTokenId']??'')===($token['id']??'')&&!empty($e['workflow']['steps'][$e['currentStepIndex']]['charge']))$arguments['assisted']=true;
+            foreach($activeExecutions as $e)if(($e['status']??'')==='active'&&($e['sceneId']??'')===$moveSceneId&&($e['sourceTokenId']??'')===($token['id']??'')&&!empty($e['workflow']['steps'][$e['currentStepIndex']]['charge']))$arguments['assisted']=true;
             $freeObjectPlacement = $gmSilkWebPlacement || $isGm && applicationIsRectangularObstacle($token);
             $occlusion = $freeObjectPlacement ? null : applicationActiveMapOcclusionState($map, $sceneTokens);
             $resolved = $freeObjectPlacement ? [...$desired,'blocked'=>false] : ($isGm && ($arguments['assisted'] ?? false) !== true ? applicationResolveGmTokenPlacement(
@@ -7942,7 +8029,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                         'source' => 'token',
                     ]];
                     $visible = onlineVisiblePathPointTester(applicationActiveMapFogState($map), applicationComputeVisionMask($occlusion, $origins, $map['gridSize'] ?? 50));
-                } else $visible = onlineMapMovementVisibility($connection, $records, $map, $accountId, $moveSceneId);
+                } else $visible = onlineMapMovementVisibility($connection, $records, $map, $accountId, $moveSceneId, $sceneTokens);
                 $resolved = findApplicationVisibleTokenPath($occlusion['walls'], ['x' => (float) ($token['x'] ?? 50), 'y' => (float) ($token['y'] ?? 50)], $desired,
                     (float) ($token['size'] ?? 40), (float) $occlusion['naturalWidth'], (float) $occlusion['naturalHeight'], $visible,65536,onlineVisiblePathPointTester(applicationActiveMapFogState($map),['enabled'=>false]));
                 $result['path'] = $resolved['path'];
@@ -7960,18 +8047,28 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 $placement = prepareApplicationDomainUpsert($tokenKey, $token, $records[$tokenKey], allowSilkWebPlacement: true);
                 if ($placement !== null) $pending[$tokenKey] = $placement;
             } elseif ($positionChanged) {
-                $contactStarts=[];foreach($sceneMountTokens as$contactToken){$contactBody=applicationTokenSpatialFootprint($contactToken,[...$map,'tokens'=>$sceneMountTokens]);$contactStarts[$contactToken['id']]=['x'=>$contactBody['x'],'y'=>$contactBody['y']];}
-                $activity = $pending['activity']['payload'] ?? applicationDomainPayload($records, 'activity');
                 try {
-                    $executions = recordApplicationComplexAbilityMovement($activity['abilityExecutions'] ?? [], ['sceneId' => $moveSceneId, 'layerId' => onlineTokenLayerId($token, $map), 'source' => $token, 'destination' => $resolved, 'path' => $resolved['path'] ?? null, 'map' => $map, 'tokens'=>$sceneTokens, 'now' => (int) floor(microtime(true) * 1000)]);
+                    $executions = recordApplicationComplexAbilityMovement($activeExecutions, ['sceneId' => $moveSceneId, 'layerId' => onlineTokenLayerId($token, $map), 'source' => $token, 'destination' => $resolved, 'path' => $resolved['path'] ?? null, 'map' => $map, 'tokens'=>$sceneTokens, 'now' => (int) floor(microtime(true) * 1000)]);
                 } catch (ApplicationComplexAbilityException $error) { rejectOnlineCommand($connection, $error->httpStatus, $error->getMessage(), $error->errorCode); }
-                if ($executions !== ($activity['abilityExecutions'] ?? [])) { $activity['abilityExecutions'] = $executions; queueOnlineDomainUpsert($pending, $records, 'activity', $activity); }
-                $opportunities=applicationMovementAvoidsOpportunity($activity['abilityExecutions']??[],$moveSceneId,$token['id'])?[]:onlineOpportunityRequests($connection,$records,$pending,[...$map,'tokens'=>$sceneMountTokens],$token,$token,$resolved,$resolved['path']??null,$moveSceneId);
+                if ($executions !== $activeExecutions) { $activity['abilityExecutions'] = $executions; queueOnlineDomainUpsert($pending, $records, 'activity', $activity); }
+                $mapWithTokens = [...$map,'tokens'=>$sceneTokens];
+                $opportunities=applicationMovementAvoidsOpportunity($executions,$moveSceneId,$token['id'])?[]:onlineOpportunityRequests($connection,$records,$pending,$mapWithTokens,$token,$token,$resolved,$resolved['path']??null,$moveSceneId);
                 if($opportunities!==[]){$deviceStore=$pending['devices']['payload']??applicationDomainPayload($records,'devices',dsEmpty());if(count($deviceStore['pendingRolls'])+count($opportunities)>1000)rejectOnlineCommand($connection,429,'Traitez les réactions en attente avant ce déplacement.','opportunity_queue_full');$deviceStore['pendingRolls']=[...$deviceStore['pendingRolls'],...$opportunities];queueOnlineDomainUpsert($pending,$records,'devices',$deviceStore);}
-                $trapState=onlineDeviceSelectScene(onlineDeviceState($connection,$records,$pending),$moveSceneId);$trapState['map']=[...$map,'tokens'=>$sceneMountTokens];
+                $trapState=onlineDeviceSelectScene(onlineDeviceState($connection,$records,$pending),$moveSceneId);$trapState['map']=$mapWithTokens;
                 if(queueItemTrapPassages($trapState,$token,$token,$resolved,$resolved['path']??null,static fn($prefix)=>$prefix.'-'.randomToken(16)))queueOnlineDomainUpsert($pending,$records,'items',$trapState['items']);
-                $movingIds=$mountedAbilityMovement?applicationAbilityMovementTokenIds($storedMovementToken,['tokens'=>$sceneMountTokens],($abilityMovementStep['mountedMovement']??false)===true):[$token['id'],...array_column(onlineMountedRiders($sceneMountTokens,$token),'id')];
-                foreach($sceneMountTokens as $moved)if(in_array($moved['id'],$movingIds,true)){$moved['x']=$resolved['x'];$moved['y']=$resolved['y'];$moved['_movedAt']=(int)floor(microtime(true)*1000);if($mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)!==true&&$moved['id']===$storedMovementToken['id'])unset($moved['mountedOnTokenId'],$moved['mountedAt']);queueOnlineDomainUpsert($pending,$records,onlineTokenDomainKey($moveSceneId,$moved['id']),$moved);if($moved['id']===$storedMovementToken['id'])$token=$moved;}
+                $movingIds=$mountedAbilityMovement?applicationAbilityMovementTokenIds($storedMovementToken,$mapWithTokens,($abilityMovementStep['mountedMovement']??false)===true):[$token['id'],...array_column(onlineMountedRiders($sceneTokens,$token),'id')];
+                $movedIds = array_fill_keys($movingIds, true);
+                $contactStarts = [];
+                foreach ($sceneTokens as $moved) {
+                    $movedId = $moved['id'];
+                    if (!isset($movedIds[$movedId])) continue;
+                    $contactBody = applicationTokenSpatialFootprint($moved,$mapWithTokens);
+                    $contactStarts[$movedId] = ['x'=>$contactBody['x'],'y'=>$contactBody['y']];
+                    $moved['x']=$resolved['x'];$moved['y']=$resolved['y'];$moved['_movedAt']=(int)floor(microtime(true)*1000);
+                    if($mountedAbilityMovement&&($abilityMovementStep['mountedMovement']??false)!==true&&$movedId===$storedMovementToken['id'])unset($moved['mountedOnTokenId'],$moved['mountedAt']);
+                    queueOnlineDomainUpsert($pending,$records,onlineTokenDomainKey($moveSceneId,$movedId),$moved);
+                    if($movedId===$storedMovementToken['id'])$token=$moved;
+                }
             }
             if($positionChanged&&!$gmSilkWebPlacement)foreach($movingIds as$movedId){$moved=$pending[onlineTokenDomainKey($moveSceneId,$movedId)]['payload']??null;if($moved!==null)onlineContactZoneMovement($connection,$records,$pending,$identity,$moveSceneId,$moved,$contactStarts[$movedId],$resolved,$resolved['path']??[]);}
             $result['token'] = $pending[$tokenKey]['payload']??$token;
@@ -8217,6 +8314,9 @@ function commandOnlineState(PDO $connection, array $configuration): never
         } elseif ($command === 'token.initiative.batch') {
             $result = onlineGmInitiativeBatch($connection, $records, $pending, $table, $identity, $arguments);
             $commandActionAlreadyLogged = true;
+        } elseif ($command === 'token.roll' && (($arguments['frenzy'] ?? false) === true || applicationIsTargetedPerception($arguments))) {
+            $result = onlineGmTacticalRoll($connection, $records, $pending, $table, $identity, $arguments);
+            $commandActionAlreadyLogged = true;
         } elseif ($command === 'token.roll' && ($arguments['kind'] ?? '') === 'ability') {
             $result = onlineSimpleAbilityRoll($connection, $records, $pending, $table, $identity, $arguments, $isGm);
         } elseif ($command === 'token.roll' && ($isGm || applicationRequestsSpecialSuccess($arguments) || in_array($arguments['kind'] ?? '', ['custom-stat', 'custom-damage'], true))) {
@@ -8305,8 +8405,9 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 $formula = '1d100';
                 $threshold = onlineUnitLuckThreshold($connection, $records, $pending, $token);
             } elseif ($kind === 'stat') {
-                $stats = onlineEnhancedStatRows($connection,$records,$pending,$token,$sceneId);
-                $statIndex = findEntryIndex($stats, (string) ($arguments['statId'] ?? ''));
+                $statId = (string) ($arguments['statId'] ?? '');
+                $stats = onlineEnhancedStatRows($connection,$records,$pending,$token,$sceneId,statId:$statId);
+                $statIndex = findEntryIndex($stats, $statId);
                 if ($statIndex < 0 || !is_numeric($stats[$statIndex]['value'] ?? null)) {
                     rejectOnlineCommand($connection, 404, 'Cette statistique n’existe plus sur le token.', 'token_stat_missing');
                 }
@@ -8361,7 +8462,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     rejectOnlineCommand($connection, 400, 'Donnez un intitulé au jet.', 'invalid_roll_label');
                 }
             }
-            try{$passiveSpec=applicationApplyPassiveStatRoll(['kind'=>$kind,'statId'=>$arguments['statId']??'','label'=>$label,'formula'=>$formula,'modifier'=>$modifier,'resultModifier'=>$resultModifier,'modifierMode'=>$modifierMode,'rollMode'=>$rollMode],$token,$arguments,onlineAttackEnhancementState($connection,$records,$pending,$sceneId));}
+            $passiveSource = $tokenKey === '' ? $character : $token;
+            try{$passiveSpec=applicationApplyPassiveStatRoll(['kind'=>$kind,'statId'=>$arguments['statId']??'','label'=>$label,'formula'=>$formula,'modifier'=>$modifier,'resultModifier'=>$resultModifier,'modifierMode'=>$modifierMode,'rollMode'=>$rollMode],$passiveSource,$arguments,onlineAttackEnhancementState($connection,$records,$pending,$sceneId));}
             catch(RuntimeException $error){rejectOnlineCommand($connection,$error->getCode()?:400,$error->getMessage(),'passive_roll_option_refused');}
             $label=$passiveSpec['label'];$formula=$passiveSpec['formula'];$modifier=$passiveSpec['modifier'];$resultModifier=$passiveSpec['resultModifier'];$modifierMode=$passiveSpec['modifierMode'];$rollMode=applicationOverdriveRollMode($token,$pending['activity']['payload']??applicationDomainPayload($records,'activity'),$sceneId,(string)($arguments['statId']??''),$passiveSpec['rollMode']);
             $rollLayerId = $tokenKey !== ''
@@ -8967,7 +9069,8 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if ($command !== 'ability.cooldown.start' && ($command !== 'ability.mixture' || ($arguments['action'] ?? null) !== 'discard')) {
+        if (!in_array($command, ['ability.cooldown.start', 'map.blood-tracking'], true)
+            && ($command !== 'ability.mixture' || ($arguments['action'] ?? null) !== 'discard')) {
             applicationDeferNewFatigue($connection,$pending,$records);
             applicationSettleOverdriveDebts($connection,$pending,$records);
             $targetScenes = [];
@@ -8983,9 +9086,37 @@ function commandOnlineState(PDO $connection, array $configuration): never
             $endedByDeath = onlinePruneDeadInitiative($connection, $records, $pending);
             onlineFinishPrunedCombat($connection, $records, $pending, $identity, $endedByDeath);
 
-            $undoBefore=[];foreach($records as$key=>$record)$undoBefore[$key]=applicationDomainPayload($records,$key);$undoAfter=$undoBefore;foreach($pending as$key=>$change)if(($change['operation']??'upsert')==='delete')unset($undoAfter[$key]);else $undoAfter[$key]=$change['payload'];
-            $contactExclusions=$GLOBALS['onlineContactUndoExclusions'][spl_object_id($connection)]??['patches'=>[],'attackIds'=>[]];$actualUndoActivity=$undoAfter['activity']??[];if($contactExclusions['patches']!==[])$undoAfter=applicationExcludeContactUndoEffects($undoAfter,$contactExclusions['patches'],$contactExclusions['attackIds'],$contactExclusions['playerActionIds']??[]);
-            if(combatUndoRecord($undoBefore,$undoAfter,$command,$arguments,$result)!==null){$actualUndoActivity['combatActions']=$undoAfter['activity']['combatActions'];$marked=array_column($undoAfter['activity']['playerActions']??[],null,'id');foreach($actualUndoActivity['playerActions']??[]as$i=>$entry)if(isset($marked[$entry['id']]['combatActionId']))$actualUndoActivity['playerActions'][$i]['combatActionId']=$marked[$entry['id']]['combatActionId'];queueOnlineDomainUpsert($pending,$records,'activity',$actualUndoActivity);}
+            if (combatUndoCommandEligible($command, $arguments, $result)) {
+                $undoBefore = [];
+                foreach ($records as $key => $record) {
+                    $undoBefore[$key] = applicationDomainPayload($records, $key);
+                }
+                $undoAfter = $undoBefore;
+                foreach ($pending as $key => $change) {
+                    if (($change['operation'] ?? 'upsert') === 'delete') {
+                        unset($undoAfter[$key]);
+                    } else {
+                        $undoAfter[$key] = $change['payload'];
+                    }
+                }
+                $contactExclusions = $GLOBALS['onlineContactUndoExclusions'][spl_object_id($connection)] ?? ['patches' => [], 'attackIds' => []];
+                $actualUndoActivity = $undoAfter['activity'] ?? [];
+                if ($contactExclusions['patches'] !== []) {
+                    $undoAfter = applicationExcludeContactUndoEffects(
+                        $undoAfter, $contactExclusions['patches'], $contactExclusions['attackIds'], $contactExclusions['playerActionIds'] ?? []
+                    );
+                }
+                if (combatUndoRecord($undoBefore, $undoAfter, $command, $arguments, $result) !== null) {
+                    $actualUndoActivity['combatActions'] = $undoAfter['activity']['combatActions'];
+                    $marked = array_column($undoAfter['activity']['playerActions'] ?? [], null, 'id');
+                    foreach ($actualUndoActivity['playerActions'] ?? [] as $index => $entry) {
+                        if (isset($marked[$entry['id']]['combatActionId'])) {
+                            $actualUndoActivity['playerActions'][$index]['combatActionId'] = $marked[$entry['id']]['combatActionId'];
+                        }
+                    }
+                    queueOnlineDomainUpsert($pending, $records, 'activity', $actualUndoActivity);
+                }
+            }
         }
 
         $revision = $pending === []
@@ -9007,38 +9138,45 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
         $publicResultRolls = applicationPublicResultRolls($result);
+        $canDeferDiscord = function_exists('fastcgi_finish_request');
+        $notifyDiscordFailure = ($body['diceDeliveryNotices'] ?? null) === true;
+        $deferredDiscord = [];
         if (!$automaticRevealBatch && !$plannedStrikes && !$compactComplex && in_array($command, ['roll', 'token.roll', 'roll.reveal', 'combat.dot.resolve', 'token.resource.adjust', 'ability.use', 'ability.complex', 'ability.resolve', 'ability.check.respond','stat.duel.start'], true) && !in_array($result['check']['status']??'', ['awaiting-validation','awaiting-source-validation'], true) && ($result['pendingValidation'] ?? false) !== true && ($result['deduplicated'] ?? false) !== true && $publicResultRolls !== []) {
-            $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', onlineDiscordResultRollContent($result));
-            $result['discordPosted'] = $discord['posted'];
-            $result['discordError'] = $discord['error'];
+            $content = onlineDiscordResultRollContent($result);
+            if ($canDeferDiscord && $notifyDiscordFailure) {
+                $deferredDiscord[] = [$content, 'dice_roll_discord_failed'];
+            } else {
+                $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
+                $result['discordPosted'] = $discord['posted'];
+                $result['discordError'] = $discord['error'];
+            }
         }
         if (is_string($result['discordContent'] ?? null) && $result['discordContent'] !== '') {
             $content = $result['discordContent'];
             unset($result['discordContent']);
             $groupedDiscord = onlineGroupedDiceDiscord($command, $arguments, $result, $compactComplex);
             $replaying = ($result['deduplicated'] ?? false) === true;
-            if ($groupedDiscord && !$replaying && function_exists('fastcgi_finish_request')) {
+            if (!$replaying && $canDeferDiscord && ($groupedDiscord || $notifyDiscordFailure)) {
                 $diagnosticCode = match ($command) {
                     'roll.reveal' => 'roll_reveal_discord_failed',
                     'rest.recover' => 'rest_recover_discord_failed',
-                    default => 'grouped_attack_discord_failed',
+                    default => $groupedDiscord ? 'grouped_attack_discord_failed' : 'attack_discord_failed',
                 };
-                register_shutdown_function(static function () use ($connection, $configuration, $content, $diagnosticCode): void {
-                    ignore_user_abort(true);
-                    fastcgi_finish_request();
-                    $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
-                    if ($discord['error'] !== '' && function_exists('recordBackendDiagnostic')) {
-                        recordBackendDiagnostic(['source' => 'php-discord', 'code' => $diagnosticCode, 'message' => $discord['error']]);
-                    }
-                });
-            } elseif (!$groupedDiscord || !$replaying) {
+                $deferredDiscord[] = [$content, $diagnosticCode];
+            } elseif (!$replaying) {
                 $discord = tryPostOnlineDiscordText($connection, $configuration, 'dice', $content);
                 $result['discordPosted'] = $discord['posted'];
                 $result['discordError'] = $discord['error'];
             }
         }
-        if(!$isGm)$result=onlinePublicEnvironmentalResult($connection,$identity,$result);
+        if (!$isGm) {
+            $result = onlinePublicEnvironmentalResult($connection, $identity, $result);
+            $result = applicationWithoutBloodTrackingSource($result);
+        }
         $result = onlineWithoutStationCredit($result);
+        if ($deferredDiscord !== []) {
+            deferOnlineDiceDiscord($connection, $configuration, $identity, $deferredDiscord, $notifyDiscordFailure);
+        }
         sendJson(($result['pendingValidation'] ?? false) === true ? 202 : 200, ['ok' => true, 'revision' => $revision, ...$result]);
     } catch (Throwable $error) {
         if ($connection->inTransaction()) {
@@ -9128,14 +9266,13 @@ function touchOnlineConnection(PDO $connection, bool $delete = false): never
 function onlineEvents(PDO $connection, bool $headOnly = false): never
 {
     $identity = requireIdentity($connection);
-    ensureDomainStoreInitialized($connection);
-    $clock = domainClockRecord($connection);
+    $revision = ensureDomainStoreInitialized($connection);
     $takeoverAt = dateTimestamp($identity['takeover_requested_at'] ?? null);
     $backendHandoff = backendSessionNeedsHandoff($identity);
     $includePresence = (string) ($_GET['presence'] ?? '1') !== '0';
     sendJson(200, [
         'ok' => true,
-        'revision' => (int) $clock['globalRevision'],
+        'revision' => $revision,
         ...($includePresence ? ['presence' => liveOnlinePresence($connection)] : []),
         'takeoverRequested' => $backendHandoff || $takeoverAt >= time() - 30,
         ...($backendHandoff ? ['takeoverReason' => 'backend-update'] : []),
@@ -9220,8 +9357,7 @@ function streamOnlineEvents(PDO $connection): never
     }
     $revisionHint = $_GET['revision'] ?? $_SERVER['HTTP_LAST_EVENT_ID'] ?? 0;
     $knownRevision = max(0, is_numeric($revisionHint) ? (int) $revisionHint : 0);
-    ensureDomainStoreInitialized($connection);
-    $currentRevision = (int) domainClockRecord($connection)['globalRevision'];
+    $currentRevision = ensureDomainStoreInitialized($connection);
     $presence = liveOnlinePresence($connection);
     $presenceFingerprint = hash('sha256', json_encode($presence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 

@@ -168,7 +168,8 @@ function validApplicationAbilityEffects(array $entry): bool {
     if ($effect === 'enhancement') return applicationAttackEnhancement($entry['attackEnhancement'] ?? null) !== null;
     if ($effect === 'movement') return true;
     if ($effect === 'summoning') return validApplicationDomainIdentifier($entry['summonLinkedTokenId'] ?? null, 180);
-    if ($effect === 'healing') return validApplicationAbilityFormula($entry['healingFormula'] ?? null);
+    if ($effect === 'healing') return validApplicationAbilityFormula($entry['healingFormula'] ?? null)
+        && (!array_key_exists('healingMode', $entry) || $entry['healingMode'] === 'self-max-hp-percent');
     if ($effect === 'metamorphosis') return validApplicationDomainIdentifier($entry['formCharacterId'] ?? null, 180);
     if (!array_key_exists('damageComponents', $entry)) return true;
     $parts = applicationDamageComponents($entry['damageComponents']);
@@ -227,7 +228,11 @@ function applicationAbilityEffectFields(array $entry): array {
     if ($effect === 'enhancement') return [...$casting, ...$cue, ...$conditions, 'effect' => 'enhancement'];
     if ($effect === 'movement') return [...$casting, ...$cue, ...$conditions, ...$opposition, 'effect' => 'movement'];
     if ($effect === 'summoning') return [...$casting, ...$cue, ...$conditions, 'effect' => 'summoning', 'summonLinkedTokenId' => (string) ($entry['summonLinkedTokenId'] ?? '')];
-    if ($effect === 'healing') return [...$casting, ...$cue, ...$conditions, 'effect' => 'healing', 'healingFormula' => (string) ($entry['healingFormula'] ?? '1d6')];
+    if ($effect === 'healing') return [
+        ...$casting, ...$cue, ...$conditions, 'effect' => 'healing',
+        'healingFormula' => (string) ($entry['healingFormula'] ?? '1d6'),
+        ...(($entry['healingMode'] ?? '') === 'self-max-hp-percent' ? ['healingMode' => $entry['healingMode']] : []),
+    ];
     if ($effect === 'metamorphosis') return [...$casting, ...$cue, ...$conditions, 'effect' => 'metamorphosis', 'formCharacterId' => (string) ($entry['formCharacterId'] ?? ''),
         ...(($entry['formDurationTurns'] ?? 0) > 0 ? ['formDurationTurns' => $entry['formDurationTurns']] : []),
         ...(($entry['formBonusHp'] ?? 0) > 0 ? ['formBonusHp' => $entry['formBonusHp']] : [])];
@@ -458,7 +463,7 @@ function preserveApplicationAbilityRows(array $incoming, array $previous): array
             && (int) ($old['workflow']['version'] ?? 0) > (int) ($entry['workflow']['version'] ?? 0)) $entry['workflow'] = $old['workflow'];
         if (array_key_exists('effect', $entry)) return $entry;
         if (!array_key_exists('effect', $old) && !array_key_exists('damageComponents', $old)) return $entry;
-        foreach (['effect', 'attackEnhancement', 'damageComponents', 'damageOverTime', 'damageTargeting', 'areaVariants', 'persistentArea', 'opposition', 'healingFormula', 'formCharacterId', 'summonLinkedTokenId', 'onHitConditions', 'workflow', 'completionCue', 'formula', 'damageType'] as $field) if (array_key_exists($field, $old)) $entry[$field] = $old[$field];
+        foreach (['effect', 'attackEnhancement', 'damageComponents', 'damageOverTime', 'damageTargeting', 'areaVariants', 'persistentArea', 'opposition', 'healingFormula', 'healingMode', 'formCharacterId', 'summonLinkedTokenId', 'onHitConditions', 'workflow', 'completionCue', 'formula', 'damageType'] as $field) if (array_key_exists($field, $old)) $entry[$field] = $old[$field];
         return $entry;
     }, $incoming);
 }
@@ -478,6 +483,8 @@ function preserveApplicationAbilityExtensions(string $key, array $payload, array
         $payload['attackEnhancements'] = is_array($previous['attackEnhancements'] ?? null) ? $previous['attackEnhancements'] : [];
         $payload['pendingDotResolutions'] = $previous['pendingDotResolutions'] ?? [];
         $payload['rollRevelations'] = $previous['rollRevelations'] ?? [];
+        unset($payload['discordDiceFailures']);
+        if (!empty($previous['discordDiceFailures'])) $payload['discordDiceFailures'] = $previous['discordDiceFailures'];
         $privateConcealmentRolls = [];
         foreach ($previous['rolls'] ?? [] as $roll) {
             if (($roll['rollOptionId'] ?? '') === 'concealment' && is_string($roll['id'] ?? null)) $privateConcealmentRolls[$roll['id']] = $roll;

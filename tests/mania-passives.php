@@ -4,15 +4,31 @@ define('XAR_SPECIAL_FIXTURE_ONLY',true);require __DIR__.'/tactical-special-effec
 $presets=applicationConfiguredPassiveAbilities(['id'=>'character-amxWfdDZFvFZjLzT']);
 function passiveNativeCommand(MemoryConnection $db,string $command,array $args,bool $gm=true):TestResponse{return runCommand($db,$command,['requestId'=>'passive-'.randomToken(18),'sceneId'=>'scene-one','characterId'=>'character-player','tokenId'=>'token-player',...$args],$gm,$gm?'account-gm':'account-player');}
 function passiveNativeSource(MemoryConnection $db,array $passives):void{$c=$db->payload('character:character-player');$c['passiveAbilities']=$passives;$db->put('character:character-player',$c);$db->put('token:scene-one:token-player',synchronizeOnlineCharacterToken($db->payload('token:scene-one:token-player'),$c));}
-$db=specialFixture();passiveNativeSource($db,$presets);
-$template=['id'=>'native-resistance-test','name'=>'Préparation fictive','kind'=>'potion','active'=>['version'=>1,'effects'=>[['kind'=>'damage','components'=>[['type'=>'ignore','formula'=>'40']]],['kind'=>'dot','label'=>'Poison de recette','family'=>'poison','formula'=>'40','damageType'=>'ignore','turns'=>3]]]];
-specialCheck(passiveNativeCommand($db,'item.template.create',['template'=>$template])->status===200,'Native potion template');
-specialCheck(passiveNativeCommand($db,'item.spawn',['templateId'=>$template['id'],'itemId'=>'native-bottle','location'=>['kind'=>'inventory','characterId'=>'character-player']])->status===200,'Native potion inventory');
-$request='passive-once-'.randomToken(18);$args=['requestId'=>$request,'itemId'=>'native-bottle','expectedItemRevision'=>1];$result=passiveNativeCommand($db,'item.consume',$args,false);
-specialCheck($result->status===200,'Real potion consumption: '.json_encode($result->body));specialCheck($db->payload('character:character-player')['resources']['hp']===70,'Forty ignore-armour potion damage becomes thirty');
-$dots=$db->payload('activity')['damageOverTime'];
-$dot=array_values(array_filter($dots,static fn($dot)=>($dot['family']??'')==='poison'))[0];
+function passiveNativePoisonFixture(array $passives,string $name):array
+{
+    $db=specialFixture();
+    passiveNativeSource($db,$passives);
+    $template=['id'=>'native-resistance-test','name'=>$name,'kind'=>'potion','active'=>['version'=>1,'effects'=>[
+        ['kind'=>'damage','components'=>[['type'=>'ignore','formula'=>'40']]],
+        ['kind'=>'dot','label'=>'Poison de recette','family'=>'poison','formula'=>'40','damageType'=>'ignore','turns'=>3],
+    ]]];
+    specialCheck(passiveNativeCommand($db,'item.template.create',['template'=>$template])->status===200,'Native potion template');
+    specialCheck(passiveNativeCommand($db,'item.spawn',['templateId'=>$template['id'],'itemId'=>'native-bottle',
+        'location'=>['kind'=>'inventory','characterId'=>'character-player']])->status===200,'Native potion inventory');
+    $args=['requestId'=>'passive-once-'.randomToken(18),'itemId'=>'native-bottle','expectedItemRevision'=>1];
+    $result=passiveNativeCommand($db,'item.consume',$args,false);
+    specialCheck($result->status===200,'Real potion consumption: '.json_encode($result->body));
+    specialCheck($db->payload('character:character-player')['resources']['hp']===70,'Forty ignore-armour potion damage becomes thirty');
+    $dots=array_values(array_filter($db->payload('activity')['damageOverTime'],static fn($dot)=>($dot['family']??'')==='poison'));
+    specialCheck(count($dots)===1,'The potion applies exactly one poison effect.');
+    return [$db,$args,$dots[0]];
+}
+
+[$db,$args,$dot]=passiveNativePoisonFixture($presets,'Potion de poison');
 specialCheck($dot['remainingTurns']===4&&$dot['formula']==='1d20'&&$dot['sourceItemKind']==='potion','The new five-turn poison potion loses only one turn on Mania');
+[,,$custom]=passiveNativePoisonFixture($presets,'Préparation fictive');
+specialCheck($custom['remainingTurns']===2&&$custom['formula']==='40'&&$custom['sourceItemKind']==='potion',
+    'A custom poison keeps the MJ formula and loses exactly one turn on Mania');
 specialCheck(!empty(passiveNativeCommand($db,'item.consume',$args,false)->body['deduplicated']),'Native receipt does not consume twice');specialCheck($db->payload('character:character-player')['resources']['hp']===70,'Native receipt leaves HP untouched');
 $records=applicationDomainRecords($db,['activity','token:scene-one:token-player','character:character-player']);$pending=[];
 $target=$db->payload('token:scene-one:token-player');$summary=onlineTypedDamageSummary(40,$target,'poison');
