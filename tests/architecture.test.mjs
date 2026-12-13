@@ -498,6 +498,9 @@ test("le SSE adapte sa cadence, reprend par identifiant et désynchronise les re
   assert.match(stream, /if \(\$currentRevision !== \$knownRevision\)[\s\S]*?writeOnlineEvent\('revision'/);
   assert.match(stream, /\$knownRevision = \$currentRevision;/);
   assert.match(stream, /usleep\(min\(onlineEventPollDelayMicroseconds\(\$idleChecks\), \$remainingMicroseconds\)\)/);
+  assert.match(stream, /writeOnlineEvent\('heartbeat', \['at' => [^\n]+\]\);/);
+  assert.match(stream, /writeOnlineEvent\('revision', \['revision' => \$knownRevision\], \$knownRevision\);/);
+  assert.match(stream, /writeOnlineEvent\('reconnect', \['afterMilliseconds' => onlineEventReconnectDelayMilliseconds\(\$connectionId\)\], flush: false\);\s+exit;/);
   assert.match(online, /XAR_SSE_STREAM_LIFETIME_SECONDS = 0\.75/);
   assert.match(stream, /\$streamLifetime = XAR_SSE_STREAM_LIFETIME_SECONDS/);
   assert.match(stream, /\$idleChecks\+\+/);

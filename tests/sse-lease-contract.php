@@ -64,7 +64,10 @@ foreach (['idle','handoff','quiet','catchup','unauthenticated'] as $case) {
         checkLease(str_contains($output, 'id: ' . ($case === 'catchup' ? '7' : '8')), 'The revision keeps its read cursor.');
     }
     $paddingBlocks = substr_count($output, ':' . str_repeat(' ', XAR_SSE_FLUSH_PADDING_BYTES));
-    checkLease($paddingBlocks === (in_array($case, ['quiet', 'catchup'], true) ? 2 : 3),
+    checkLease($paddingBlocks === (in_array($case, ['quiet', 'catchup'], true) ? 1 : 2),
         'Initial events share one FastCGI flush and subsequent revisions flush independently.');
+    checkLease(preg_match('/^event: reconnect\ndata: {"afterMilliseconds":(\d+)}\n\n\z/m', $output, $reconnect) === 1
+        && (int) $reconnect[1] >= 250 && (int) $reconnect[1] <= 900,
+        'The complete reconnect advice is delivered at the end of the stream without padding.');
 }
 echo 'Baux SSE PHP : '.$checks." contrôles réussis.\n";

@@ -9316,7 +9316,9 @@ function streamOnlineEvents(PDO $connection): never
             writeOnlineEvent('heartbeat', ['at' => (int) floor($now * 1000)]);
         }
     }
-    writeOnlineEvent('reconnect', ['afterMilliseconds' => onlineEventReconnectDelayMilliseconds($connectionId)]);
+    // FastCGI flushes the last frame when the request closes. Padding is only
+    // needed for events that must arrive while the stream remains open.
+    writeOnlineEvent('reconnect', ['afterMilliseconds' => onlineEventReconnectDelayMilliseconds($connectionId)], flush: false);
     exit;
 }
 
