@@ -11,6 +11,11 @@ foreach(['handle-right','handle-left','double'] as $layout)foreach([1.25,2,4] as
     foreach([false,true] as $open){
         $door['terrainBarrier']['open']=$open;
         $result=applicationTerrainBarrierWalls($walls,[...$map,'tokens'=>[$door]]);
+        $anchored=$door;
+        $anchored['terrainBarrier']['referenceGridSize']=$map['gridSize'];
+        $recalibrated=applicationTerrainBarrierWalls($walls,[...$map,'gridSize'=>64,'tokens'=>[$anchored]]);
+        if($result!==$recalibrated)throw new RuntimeException('Changing the grid must preserve both the jamb mask and the closed optical edge.');
+        $checks++;
         $bytes=applicationWallMaskBytes($result);
         $at=static function(array $p)use($result,$bytes):bool{$x=max(0,min($result['width']-1,(int)floor($p[0]/100*$result['width'])));$y=max(0,min($result['height']-1,(int)floor($p[1]/100*$result['height'])));$i=$y*$result['width']+$x;return (ord($bytes[$i>>3])&(1<<($i%8)))!==0;};
         foreach([-1,1] as $side){
@@ -22,6 +27,71 @@ foreach(['handle-right','handle-left','double'] as $layout)foreach([1.25,2,4] as
     $door['hp']=0;
     if(applicationTerrainBarrierWalls($walls,[...$map,'tokens'=>[$door]])!==$walls)throw new RuntimeException('Destroyed jambs must disappear');$checks++;
 }
+$door['hp']=50;
+$door['terrainBarrier']['referenceGridSize']=50;
+$door['terrainBarrier']['widthCells']=2;
+$door['terrainBarrier']['rotation']=0;
+$map=['naturalWidth'=>1000,'naturalHeight'=>600,'gridSize'=>50,'activeLayerId'=>'ground'];
+$point=['x'=>60,'y'=>50,'layerId'=>'ground'];
+if(applicationMapDistanceInCells($door,$point,$map,false,true)!==1.0
+    ||applicationMapDistanceInCells($door,$point,[...$map,'gridSize'=>100],false,true)!==.5)
+    throw new RuntimeException('Reach in cells must use the current grid and the fixed physical door footprint.');
+$checks++;
+$map['walls']=emptyApplicationWallState(1000,600);
+$source=['x'=>50,'y'=>58,'layerId'=>'ground'];
+$old=applicationKeyholeGeometry($source,$door,$map,applicationActiveMapOcclusionState($map,[$door]));
+$changed=[...$map,'gridSize'=>100];
+$new=applicationKeyholeGeometry($source,$door,$changed,applicationActiveMapOcclusionState($changed,[$door]));
+if(!$old||!$new||[$old['hx'],$old['hy'],$old['x'],$old['y']]!==[$new['hx'],$new['hy'],$new['x'],$new['y']])
+    throw new RuntimeException('The keyhole and its observation origin must stay on the same board point.');
+$checks++;
+$legacy=$door;
+unset($legacy['terrainBarrier']['referenceGridSize']);
+$migrated=applicationProtectTerrainBarrier($legacy,$door,false);
+$overwrite=$door;
+$overwrite['terrainBarrier']['referenceGridSize']=200;
+if((applicationPublicTerrainBarrier($migrated)['referenceGridSize']??null)!==50
+    ||applicationProtectTerrainBarrier($migrated,$overwrite)['terrainBarrier']['referenceGridSize']!==50)
+    throw new RuntimeException('A legacy door must receive the initial measurement once and keep it through subsequent writes.');
+$checks++;
+$db = specialFixture();
+$mapKey = 'map:scene-one';
+$originalMap = $db->payload($mapKey);
+$originalMap['gridSize'] = 50;
+$originalMap['layers']['ground']['gridSize'] = 50;
+$originalMap['layers']['upper']['gridSize'] = 80;
+$db->put($mapKey, $originalMap);
+$groundDoor = applicationCreateTerrainBarrierToken(['id'=>'door','name'=>'Porte A','terrainBarrier'=>['version'=>1,'shape'=>'door','hp'=>50,'size'=>40]],
+    ['x'=>45.6,'y'=>50.7,'rotation'=>17], 'anchor-ground');
+$upperDoor = [...$groundDoor,'id'=>'anchor-upper','layerId'=>'upper'];
+$groundKey = 'token:scene-one:anchor-ground';
+$upperKey = 'token:scene-one:anchor-upper';
+$db->put($groundKey, $groundDoor);
+$db->put($upperKey, $upperDoor);
+$index = $db->payload('token-index:scene-one');
+array_push($index['order'], $groundDoor['id'], $upperDoor['id']);
+$db->put('token-index:scene-one', $index);
+$recalibration = static function (array $map) use ($db, $mapKey): array {
+    $records = applicationDomainRecords($db, [$mapKey]);
+    $prepared = ['key'=>$mapKey,'operation'=>'upsert','payload'=>$map,'current'=>$records[$mapKey]];
+    return array_column(prepareOnlineSceneTokenChanges($db, $records, [$prepared]), null, 'key');
+};
+$offsetMap = $originalMap;
+$offsetMap['gridOffsetX'] = 20;
+$offsetMap['layers']['ground']['gridOffsetX'] = 20;
+$offsetChanges = $recalibration($offsetMap);
+if (isset($offsetChanges[$groundKey]) || isset($offsetChanges[$upperKey]))
+    throw new RuntimeException('Editing the grid display should not rewrite existing doors.');
+$checks++;
+$resizedMap = $originalMap;
+$resizedMap['gridSize'] = 100;
+$resizedMap['layers']['ground']['gridSize'] = 100;
+$resizeChanges = $recalibration($resizedMap);
+$anchoredGround = $resizeChanges[$groundKey]['payload'] ?? [];
+if (($anchoredGround['terrainBarrier']['referenceGridSize'] ?? null) !== 50.0 || isset($resizeChanges[$upperKey])
+    || ($anchoredGround['x'] ?? null) !== 45.6 || ($anchoredGround['y'] ?? null) !== 50.7)
+    throw new RuntimeException('A map-only recalibration must anchor the legacy door of its old floor in the same revision.');
+$checks++;
 $map = ['naturalWidth'=>1200,'naturalHeight'=>8000,'gridSize'=>16,'activeLayerId'=>'ground',
     'walls'=>emptyApplicationWallState(1200,8000),'vision'=>['version'=>1,'enabled'=>true,'distance'=>12,'shared'=>false],
     'lightingMode'=>'bright'];

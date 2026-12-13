@@ -1138,6 +1138,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
                 [...$token, 'elementalResistances'=>$baseResistanceForToken($token)], $fullState, $effectSceneId);
     };
     $resistanceTargetForToken = static fn(array $token): array => [
+        'nonCombatant'=>applicationIsBleedingImmuneObject($token),
         'elementalResistances'=>array_replace($baseResistanceForToken($token), $resistanceOverridesForToken($token))
     ];
     $tokens = [];
@@ -1246,6 +1247,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
         if (!$details) unset($visible['visionDistance'], $visible['darkVision']);
         if (is_array($token['resourcePulse'] ?? null)) {
             $visible['resourcePulse'] = array_intersect_key($token['resourcePulse'], array_fill_keys(['id', 'resource', 'delta', 'at', 'impactBleed'], true));
+            if (applicationIsBleedingImmuneObject($token)) unset($visible['resourcePulse']['impactBleed']);
         }
         if ($owned && !$streamPov) {
             if (isset($token['elementalResistances'])) $visible['elementalResistances'] = normalizeApplicationElementalResistances($token['elementalResistances']);
@@ -5724,7 +5726,7 @@ function applyOnlineAttackConditions(PDO $connection, array &$records, array &$p
             ||applicationElementalPeriodicDamageSuppressed($statusTarget,$dot)
             ||($immunePoison&&applicationEffectFamily($dot)==='poison'))continue;
         $weaponBleeding=$field==='weaponDamageOverTime';
-        if($weaponBleeding&&(applicationIsNonCombatant($target)
+        if($weaponBleeding&&(applicationIsBleedingImmuneObject($target)
             ||onlineTokenIsDead($target,onlineTokenControllerIdFromRecords($connection,$records,$target)!=='')
             ||applicationHasEffectImmunity($target,$activity,(string)$attack['sceneId'],'bleeding')))continue;
         $dots = is_array($activity['damageOverTime'] ?? null) ? $activity['damageOverTime'] : [];

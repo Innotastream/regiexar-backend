@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/health-state.php';
 require_once __DIR__ . '/unit-authority.php';
+require_once __DIR__ . '/fixed-structures.php';
 
 const XAR_ELEMENTAL_RESISTANCE_TYPES = ['fire', 'ice', 'poison', 'bleeding'];
 const XAR_ELEMENTAL_RESISTANCE_MINIMUM = -1000000000;
@@ -143,6 +144,7 @@ function applicationRecordElementalConditionSave(array &$state,array $unit,strin
 function applicationElementalStatusImmune(array $entity, ?string $element, array $charactersById = []): bool
 {
     if (!in_array($element, XAR_ELEMENTAL_RESISTANCE_TYPES, true)) return false;
+    if ($element === 'bleeding' && applicationIsBleedingImmuneObject($entity)) return true;
     $override=$entity['elementalResistanceOverrides'][$element]??null;
     if ($charactersById !== [] && unitUsesCharacterSheet($entity)) $entity = $charactersById[$entity['characterId']] ?? $entity;
     $percent = $override ?? $entity['elementalResistances'][$element] ?? 0;
@@ -158,6 +160,8 @@ function applicationIsHarmfulCondition(mixed $label): bool
 function applicationElementalConditionSuppressed(array $entity, mixed $label, array $charactersById = []): bool
 {
     if (!empty($entity['_allHarmImmunity']) && applicationIsHarmfulCondition($label)) return true;
+    if (is_string($label) && applicationIsBleedingImmuneObject($entity)
+        && preg_match('/saign|hemorrag|haemorrhag|bleed/', onlineConditionKey($label))) return true;
     return applicationElementalStatusImmune($entity, applicationElementalStatusType($label), $charactersById);
 }
 

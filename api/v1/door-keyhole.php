@@ -31,10 +31,11 @@ function applicationKeyholeGeometry(array $source,array $door,array $map,array $
     $side=($pawn['x']-$door['x'])*$width/100*(-$ty)+($pawn['y']-$door['y'])*$height/100*$tx;
     if(abs($side)<1e-6)return null;
     $sign=$side>0?1:-1;$ux=$ty*$sign;$uy=-$tx*$sign;
-    $hole=applicationObstacleDoorWidth($door)*$grid*applicationObstacleDoorLockOffset($door);
+    $doorGrid=applicationObstacleDoorReferenceGridSize($door,$grid);
+    $hole=applicationObstacleDoorWidth($door)*$doorGrid*applicationObstacleDoorLockOffset($door);
     $hx=$door['x']*$width/100+$tx*$hole;$hy=$door['y']*$height/100+$ty*$hole;
     $walls=$occlusion['walls'];
-    $offset=max($grid*.16,2*max($width/max(1,$walls['width']-1),$height/max(1,$walls['height']-1)));
+    $offset=max($doorGrid*.16,2*max($width/max(1,$walls['width']-1),$height/max(1,$walls['height']-1)));
     $x=$hx+$ux*$offset;$y=$hy+$uy*$offset;$range=XAR_KEYHOLE_RANGE*$grid;
     if($x<0||$x>$width||$y<0||$y>$height)return null;
     $slope=tan(deg2rad(35));$half=$range*$slope;$padding=$grid*.12;

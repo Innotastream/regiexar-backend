@@ -22,9 +22,10 @@ function applicationMapDistanceInCells(array $a,array $b,array $map,bool $diagon
     $radius=static fn($p)=>max(0,(float)(is_numeric($p['size']??null)?$p['size']:(!empty($p['id'])?40:0)))/(2*$grid);
     if($fromEdges&&(applicationIsRectangularObstacle($a)||applicationIsRectangularObstacle($b))){
         [$wall,$point]=applicationIsRectangularObstacle($b)?[$b,$a]:[$a,$b];$door=applicationIsObstacleDoor($wall);
+        $scale=$door?applicationObstacleDoorReferenceGridSize($wall,$grid)/$grid:1;
         return max(0,applicationObstacleRectOffset(($point['x']-$wall['x'])*$width/(100*$grid),
             ($point['y']-$wall['y'])*$height/(100*$grid),$wall['terrainBarrier']['rotation']??0,
-            $door?applicationObstacleDoorWidth($wall):XAR_THORN_WALL_WIDTH,$door?applicationObstacleDoorHeight($wall):XAR_THORN_WALL_HEIGHT,$diagonalAsOne)-$radius($point));
+            $door?applicationObstacleDoorWidth($wall)*$scale:XAR_THORN_WALL_WIDTH,$door?applicationObstacleDoorHeight($wall)*$scale:XAR_THORN_WALL_HEIGHT,$diagonalAsOne)-$radius($point));
     }
     $edges=$fromEdges?$radius($a)+$radius($b):0;
     return $diagonalAsOne?max(0,$dx-$edges,$dy-$edges):max(0,hypot($dx,$dy)-$edges);

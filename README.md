@@ -1,3 +1,7 @@
+## Candidat backend 0.19.43 pour le client 4.5.8 — 13 décembre 2026
+
+Les poses de matériel vérifient le point et l’étage avant de valider la dépense. Les portes gardent leurs dimensions lors du recalibrage de la grille, et le saignement des objets est écarté. La génération 0.19.43 reprend les sessions du backend 0.19.42.
+
 ## Candidat backend 0.19.42 pour le client 4.5.7 — 13 décembre 2026
 
 Duels de statistiques autonomes, passifs de Hira et de Leihr, dégâts de zone partagés et corrections des ressources, des dispositifs et des recharges. Le schéma reste en version 34. La génération de sessions 0.19.41 est conservée pendant le drainage. La politique de connexion admet le client Store 4.5.7.

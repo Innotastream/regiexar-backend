@@ -19,7 +19,7 @@ function applicationIsImpactBleeding(array $effect): bool
 function applicationQualifiesForImpactBleeding(
     array $token, int|float $previous, int|float $current, int|float $maximum, bool $playerControlled
 ): bool {
-    return !empty($token['id']) && !applicationIsNonCombatant($token)
+    return !empty($token['id']) && !applicationIsBleedingImmuneObject($token)
         && $maximum > 0 && ($previous - $current) * 4 >= $maximum
         && onlineHealthState($current, $maximum, $playerControlled, onlineManualDeath($token))['code'] !== 'dead'
         && !applicationElementalStatusImmune($token, 'bleeding');
@@ -61,7 +61,7 @@ function applicationImpactBleedingOperationChange(array $operation): ?array
 function applicationApplyImpactBleeding(
     array &$activity, array $token, string $sceneId, array $clock, int $manualTurn, string $impactPulseId
 ): ?array {
-    if (applicationHasAllHarmImmunity($token, $activity, $sceneId)
+    if (applicationIsBleedingImmuneObject($token) || applicationHasAllHarmImmunity($token, $activity, $sceneId)
         || applicationHasEffectImmunity($token, $activity, $sceneId, 'bleeding')) return null;
 
     $targetIdentity = applicationImpactBleedingTargetIdentity($token);

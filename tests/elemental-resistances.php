@@ -573,4 +573,66 @@ $stop=saveClockPatch($db,[...$clock,'active'=>false,'turnsStarted'=>false]);
 requireTactical($stop->status===200 && empty($db->payload('devices')['elementalSaveTurns']),
     'Finishing combat frees its deduplication records.');
 
+$db=fixture();
+$object=[...$db->payload($monsterKey),'name'=>'Porte de recette','hp'=>100,'maxHp'=>100,'nonCombatant'=>true,'conditions'=>[]];
+$db->put($monsterKey,$object);
+$damage=runCommand($db,'token.resource.adjust',[
+    'sceneId'=>'scene-one','tokenId'=>'token-monster','resource'=>'hp','impactDamage'=>true,
+    'delta'=>-25,'requestId'=>'impact-inert-obstacle-0001',
+],true,'account-gm');
+$object=$db->payload($monsterKey);
+requireTactical($damage->status===200&&$object['hp']===75&&$object['resourcePulse']['delta']===-25
+    &&empty($object['resourcePulse']['impactBleed'])&&empty($db->payload('activity')['damageOverTime']),
+    'An obstacle loses HP with the regular feedback and no impact bleed.');
+$records=applicationDomainRecords($db);
+$pending=[];
+$bleed=['label'=>'Saignement de recette','family'=>'bleeding','damageType'=>'ignore','formula'=>'5','turns'=>2];
+applyOnlineAttackConditions($db,$records,$pending,[
+    'id'=>'inert-hit','status'=>'applied','sceneId'=>'scene-one','sourceTokenId'=>'token-player','targetTokenId'=>'token-monster',
+    'onHitConditions'=>['Saignement','Étourdi'],'damageOverTime'=>$bleed,'weaponDamageOverTime'=>$bleed,
+]);
+requireTactical(($pending[$monsterKey]['payload']['conditions']??[])===['Étourdi']
+    &&empty($pending['activity']['payload']['damageOverTime']),
+    'An obstacle ignores attack and weapon bleeding, keeping unrelated effects.');
+$deviceState=['map'=>['tokens'=>[$object]],'characters'=>[],'devices'=>dsEmpty(),'initiative'=>['active'=>true]];
+onlineDeviceTimedCondition($deviceState,[
+    'sceneId'=>'scene-one','targetTokenId'=>'token-monster','sourceTokenId'=>'token-player','resisted'=>false,
+    'rider'=>dsRider(['version'=>1,'label'=>'Saignement','turns'=>2]),
+]);
+requireTactical($deviceState['devices']['timedConditions']===[], 'The timed item and device path cannot attach bleeding.');
+$legacyObject=[...$object,'resourcePulse'=>[...$object['resourcePulse'],'impactBleed'=>true]];
+$legacyDot=[...$bleed,'id'=>'legacy-inert-dot','sceneId'=>'scene-one','targetTokenId'=>'token-monster','remainingTurns'=>2,
+    'targetIdentity'=>'token:token-monster'];
+$public=publicPlayerState(['activeSceneId'=>'scene-one','map'=>['tokens'=>[$legacyObject]],'characters'=>[],'initiative'=>[],
+    'damageOverTime'=>[$legacyDot]],['id'=>'account-player'],[]);
+requireTactical(($public['map']['tokens'][0]['resourcePulse']['delta']??null)===-25
+    &&empty($public['map']['tokens'][0]['resourcePulse']['impactBleed'])&&$public['damageOverTime']===[],
+    'The player projection drops only the blood from stale fixture data.');
+$db->put('activity',[...$db->payload('activity'),'pendingDotResolutions'=>[$legacyDot],'damageOverTime'=>[$legacyDot]]);
+$remainder=runCommand($db,'combat.dot.resolve',[
+    'effectId'=>$legacyDot['id'],'decision'=>'roll','requestId'=>'legacy-blood-inert-remainder',
+],true,'account-gm');
+requireTactical($remainder->status===200&&$remainder->body['appliedDamage']===0&&empty($remainder->body['roll'])
+    &&$db->payload($monsterKey)['hp']===75&&$db->payload('activity')['pendingDotResolutions']===[],
+    'Resolving a legacy remainder discards the old bleed without rolling or damaging the object.');
+$records=applicationDomainRecords($db);
+$pending=[];
+applyApplicationDamageOverTimeOnTurn($db,$records,$pending,[
+    'id'=>'account-gm','display_name'=>'MJ de recette','effective_mode'=>'gm','permanent_role'=>'gm',
+],['sceneId'=>'scene-one','turn'=>1]);
+requireTactical(empty($pending[$monsterKey])&&$pending['activity']['payload']['damageOverTime']===[],
+    'A legacy bleed is retired instead of taking HP from a nonliving target.');
+foreach ([['terrainBarrier'=>['shape'=>'door']],['fixedStructure'=>['version'=>1]],['kind'=>'item'],['deviceId'=>'fixture-device']] as $inert) {
+    requireTactical(applicationElementalConditionSuppressed($inert,'Hémorragie profonde')
+        &&applicationElementalPeriodicDamageSuppressed($inert,$bleed)
+        &&!applicationElementalConditionSuppressed($inert,'Étourdi')
+        &&!applicationElementalPeriodicDamageSuppressed($inert,[...$bleed,'manualHp'=>true]),
+        'Each type of inert object excludes bleeding specifically.');
+}
+$peaceful=['id'=>'innkeeper-fixture','bestiaryRole'=>'peaceful','weaponAttacks'=>[]];
+requireTactical(applicationQualifiesForImpactBleeding($peaceful,100,75,100,false)
+    &&!applicationElementalConditionSuppressed($peaceful,'Saignement')
+    &&!applicationElementalPeriodicDamageSuppressed($peaceful,$bleed),
+    'A peaceful, unarmed living pawn still suffers an injury.');
+
 echo "Elemental resistance, weapon catalog, periodic damage and antidote contracts passed.\n";

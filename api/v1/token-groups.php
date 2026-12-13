@@ -361,7 +361,7 @@ function applyOnlineTokenCloneCommand(PDO $connection, array &$records, array &$
 }
 
 // Generic MJ domain writes must preserve the same character authority as commands.
-// Stamp legacy floor identities BEFORE a map changes levels, without a schema reset.
+// Preserve legacy floor identities and door sizes before updating the map.
 function prepareOnlineSceneTokenChanges(PDO $connection, array &$records, array $pending): array
 {
     $byKey = [];
@@ -372,15 +372,23 @@ function prepareOnlineSceneTokenChanges(PDO $connection, array &$records, array 
         $key = $entry['key'];
         if (str_starts_with($key, 'map:')) {
             $sceneId = substr($key, 4);
+            $previousMap = applicationDomainPayload($records, $key);
+            $nextMap = $entry['payload'];
             $tokens = onlineSceneTokenRecords($connection, $sceneId);
             $records = array_replace($records, $tokens);
             foreach ($tokens as $tokenKey => $record) {
-                if (!str_starts_with($tokenKey, 'token:')) continue;
-                $token = applicationDomainPayload($records, $tokenKey);
-                if (!isset($token['layerId']) && !isset($byKey[$tokenKey])) {
-                    $token['layerId'] = onlineTokenLayerId($token, applicationDomainPayload($records, $key));
-                    $prepared = prepareApplicationDomainUpsert($tokenKey, $token, $records[$tokenKey]);
-                    if ($prepared !== null) $byKey[$tokenKey] = $prepared;
+                if (!str_starts_with($tokenKey, 'token:') || ($byKey[$tokenKey]['operation'] ?? '') === 'delete') continue;
+                $stored = applicationDomainPayload($records, $tokenKey);
+                $layer = onlineTokenLayerId($stored, $previousMap);
+                $token = $byKey[$tokenKey]['payload'] ?? $stored;
+                $assignLayer = !isset($stored['layerId']) && !isset($byKey[$tokenKey]);
+                $previousGrid = applicationDoorGridAt($previousMap, $layer);
+                $assignDoorSize = applicationIsObstacleDoor($stored) && applicationIsObstacleDoor($token)
+                    && !isset($stored['terrainBarrier']['referenceGridSize']) && $previousGrid !== applicationDoorGridAt($nextMap, $layer);
+                if ($assignLayer || $assignDoorSize) {
+                    if ($assignLayer) $token['layerId'] = $layer;
+                    if ($assignDoorSize) $token['terrainBarrier']['referenceGridSize'] = $previousGrid;
+                    queueOnlineDomainUpsert($byKey, $records, $tokenKey, $token);
                 }
             }
         }
@@ -401,6 +409,12 @@ function prepareOnlineSceneTokenChanges(PDO $connection, array &$records, array 
         $map = $byKey[$mapKey]['payload'] ?? applicationDomainPayload($records, $mapKey);
         $previous = $records[$key]['payload'] ?? null;
         $token = normalizeOnlineSceneTokenIdentity($token, $map);
+        if (applicationIsObstacleDoor($token) && !isset($token['terrainBarrier']['referenceGridSize'])) {
+            $previousMap = $records[$mapKey]['payload'] ?? $map;
+            $token['terrainBarrier']['referenceGridSize'] = is_array($previous) && applicationIsObstacleDoor($previous)
+                ? applicationDoorGridAt($previousMap, onlineTokenLayerId($previous, $previousMap))
+                : applicationDoorGridAt($map, $token['layerId']);
+        }
         $character = $characterKey !== '' && ($byKey[$characterKey]['operation'] ?? '') !== 'delete'
             ? ($byKey[$characterKey]['payload'] ?? applicationDomainPayload($records, $characterKey)) : [];
         $token = canonicalizeApplicationCloneBinding($connection, $token, $character);

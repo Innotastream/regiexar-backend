@@ -45,6 +45,17 @@ function applicationObstacleDoorWidth(array $token): float {
 function applicationObstacleDoorHeight(array $token): float {
     return applicationObstacleDoorWidth($token)*XAR_OBSTACLE_DOOR_HEIGHT/XAR_OBSTACLE_DOOR_WIDTH;
 }
+function applicationValidDoorReferenceGridSize(mixed $value): bool {
+    return (is_int($value)||is_float($value))&&is_finite((float)$value)&&$value>=12&&$value<=240;
+}
+function applicationObstacleDoorReferenceGridSize(array $token,float $fallback): float {
+    $value=$token['terrainBarrier']['referenceGridSize']??null;
+    return applicationValidDoorReferenceGridSize($value)?(float)$value:max(12,min(240,$fallback?:50));
+}
+function applicationDoorGridAt(array $map,string $layer): float {
+    $grid=(float)($map['layers'][$layer]['gridSize']??$map['gridSize']??50);
+    return max(12,min(240,$grid?:50));
+}
 function applicationIsRectangularObstacle(array $token): bool {
     return applicationIsThornWall($token)||applicationIsObstacleDoor($token);
 }
@@ -77,7 +88,9 @@ function applicationTerrainBarrierPointVisible(array $token,array $map,callable 
         $door=applicationIsObstacleDoor($token);
         $halfWidth=($door?applicationObstacleDoorWidth($token):XAR_THORN_WALL_WIDTH)/2+.06;
         $halfHeight=($door?applicationObstacleDoorHeight($token):XAR_THORN_WALL_HEIGHT)/2+.06;
-        $grid=(float)(($map['gridSize']??0)?:50);$angle=deg2rad($token['terrainBarrier']['rotation']);$cos=cos($angle);$sin=sin($angle);
+        $grid=(float)(($map['gridSize']??0)?:50);
+        if($door)$grid=applicationObstacleDoorReferenceGridSize($token,(float)(($level['gridSize']??0)?:$grid));
+        $angle=deg2rad($token['terrainBarrier']['rotation']);$cos=cos($angle);$sin=sin($angle);
         $width=(float)(($level['naturalWidth']??0)?:($map['naturalWidth']??1600));$height=(float)(($level['naturalHeight']??0)?:($map['naturalHeight']??900));
         for($i=0;$i<=20;$i++){
             $t=$i/10-1;
@@ -101,6 +114,7 @@ function applicationTerrainBarrierWalls(array $walls,array $map): array {
     foreach($map['tokens']??[] as $token){
         if(!applicationTerrainBarrierActive($token)||!applicationTerrainBarrierPositioned($token)||($token['layerId']??'ground')!==$layer)continue;$changed=true;
         $rect=applicationIsRectangularObstacle($token);$door=applicationIsObstacleDoor($token);$grid=(float)(($map['gridSize']??0)?:50);
+        if($door)$grid=applicationObstacleDoorReferenceGridSize($token,(float)(($level['gridSize']??0)?:$grid));
         $across=$door?applicationObstacleDoorWidth($token):XAR_THORN_WALL_WIDTH;
         $depth=$door?max(XAR_OBSTACLE_DOOR_BLOCK_DEPTH,1.5*max($nw/$walls['width'],$nh/$walls['height'])/$grid):XAR_THORN_WALL_HEIGHT;
         $rotation=$token['terrainBarrier']['rotation']??0;
@@ -167,6 +181,8 @@ function applicationProtectTerrainBarrier(array $previous,array $next,bool $allo
     if(!$rectangle)foreach(['x','y','layerId'] as $k)if(($next[$k]??null)!==($previous[$k]??null))throw new RuntimeException('Ce mur reste à son emplacement jusqu’à sa destruction.',409);
     $barrier=$previous['terrainBarrier'];
     $door=applicationIsObstacleDoor($previous);
+    $reference=$next['terrainBarrier']['referenceGridSize']??null;
+    if($door&&!isset($barrier['referenceGridSize'])&&applicationValidDoorReferenceGridSize($reference))$barrier['referenceGridSize']=$reference;
     if($door&&$allowDoorChanges){
         foreach(['open','locked','allowPeek'] as $field)if(is_bool($next['terrainBarrier'][$field]??null))$barrier[$field]=$next['terrainBarrier'][$field];
         foreach(['swungAt','pickDifficulty','pickBrokeAt','pickReceipts','peekPermissionAt','widthCells','rotation','layout','configuredAt'] as $field)
@@ -206,7 +222,9 @@ function onlineApplyTerrainBarrier(PDO $connection,array &$records,array &$pendi
 }
 
 function applicationPublicTerrainBarrier(array $token): array {
-    if(applicationIsObstacleDoor($token))return ['version'=>1,'shape'=>'door','rotation'=>$token['terrainBarrier']['rotation'],'layout'=>applicationObstacleDoorLayout($token),'open'=>($token['terrainBarrier']['open']??false)===true,'locked'=>($token['terrainBarrier']['locked']??false)===true,'allowPeek'=>($token['terrainBarrier']['allowPeek']??false)===true,'widthCells'=>applicationObstacleDoorWidth($token),...(isset($token['terrainBarrier']['swungAt'])?['swungAt'=>$token['terrainBarrier']['swungAt']]:[]),...(isset($token['terrainBarrier']['pickBrokeAt'])?['pickBrokeAt'=>$token['terrainBarrier']['pickBrokeAt']]:[])];
+    if(applicationIsObstacleDoor($token))return ['version'=>1,'shape'=>'door','rotation'=>$token['terrainBarrier']['rotation'],'layout'=>applicationObstacleDoorLayout($token),'open'=>($token['terrainBarrier']['open']??false)===true,'locked'=>($token['terrainBarrier']['locked']??false)===true,'allowPeek'=>($token['terrainBarrier']['allowPeek']??false)===true,'widthCells'=>applicationObstacleDoorWidth($token),
+        ...(isset($token['terrainBarrier']['referenceGridSize'])?['referenceGridSize'=>$token['terrainBarrier']['referenceGridSize']]:[]),
+        ...(isset($token['terrainBarrier']['swungAt'])?['swungAt'=>$token['terrainBarrier']['swungAt']]:[]),...(isset($token['terrainBarrier']['pickBrokeAt'])?['pickBrokeAt'=>$token['terrainBarrier']['pickBrokeAt']]:[])];
     return ['version'=>1,...(applicationIsThornWall($token)?['shape'=>'thorn-wall','rotation'=>$token['terrainBarrier']['rotation'],...isset($token['terrainBarrier']['raisedAt'])?['raisedAt'=>$token['terrainBarrier']['raisedAt']]:[]]:[])];
 }
 

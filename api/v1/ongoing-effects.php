@@ -286,6 +286,7 @@ function onlineCombatEffectCommand(PDO $connection, array &$records, array &$pen
     $result = ['effectId' => $id, 'kind' => $kind, 'decision' => $decision, 'appliedDamage' => 0];
     $operation = null;
     if ($resolve && $decision !== 'skip' && $target !== [] && onlineDotTargetIdentity($target) === ($entry['targetIdentity'] ?? '')
+        && !(applicationIsBleedingImmuneObject($target) && applicationPeriodicDamageElement($entry) === 'bleeding')
         && !onlineTokenIsDead($target, onlineTokenControllerIdFromRecords($connection, $records, $target) !== '')) {
         $formula = $decision === 'custom' ? (string) ($arguments['formula'] ?? '') : onlineRemainingDotFormula((string) $entry['formula'], (int) $entry['remainingTurns']);
         if (!validApplicationAbilityFormula($formula)) rejectOnlineCommand($connection, 400, 'La formule de dégâts restants est hors limites ; choisissez un jet personnalisé.', 'dot_formula_invalid');

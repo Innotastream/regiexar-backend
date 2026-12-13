@@ -26,15 +26,37 @@ function launcherFixture(): MemoryConnection
 
 $db=launcherFixture();
 $base=['characterId'=>'character-player','sourceTokenId'=>'token-player','abilityId'=>TEST_STATIONARY_LAUNCHER];
-$startRequest=[...$base,'requestId'=>'test-stationary-first-pose-01'];
-$deployed=specialMechanics($db,'device.deploy',$startRequest,false);
 $fatigue=static fn(MemoryConnection $db):int=>$db->payload('character:character-player')['fatigue']['current'];
+$source=$db->payload('token:scene-one:token-player');
+$edge=['x'=>$source['x']+10,'y'=>$source['y'],'layerId'=>'ground'];
+foreach ([
+    [[...$edge,'x'=>$edge['x']+.01],409,'à portée'],
+    [[...$edge,'layerId'=>'upper'],409,'niveau'],
+    [[...$edge,'x'=>100.01],400,'position valide'],
+] as [$coordinates,$status,$message]) {
+    $refused=specialMechanics($db,'device.deploy',[...$base,...$coordinates],false);
+    specialCheck($refused->status===$status&&str_contains($refused->body['error']??'',$message)&&$fatigue($db)===0,
+        'An invalid placement is rejected before the first payment: '.json_encode($refused->body));
+}
+$map=$db->payload('map:scene-one');
+$walls=str_repeat("\0",32768);
+for($row=0;$row<512;$row++) applicationSetMaskBit($walls,$row*512+307,true);
+$db->put('map:scene-one',[...$map,'walls'=>['version'=>1,'width'=>512,'height'=>512,
+    'mask'=>rtrim(strtr(base64_encode($walls),'+/','-_'),'=')]]);
+$refused=specialMechanics($db,'device.deploy',[...$base,...$edge],false);
+specialCheck($refused->status===409&&str_contains($refused->body['error']??'','mur')&&$fatigue($db)===0,
+    'A point within the circle still requires a clear line: '.json_encode($refused->body));
+$db->put('map:scene-one',$map);
+$startRequest=[...$base,...$edge,'requestId'=>'test-stationary-first-pose-01'];
+$deployed=specialMechanics($db,'device.deploy',$startRequest,false);
 specialCheck($deployed->status===200&&isset($deployed->body['deviceId'])&&$fatigue($db)===5,
     'Successful native installation ignores obsolete rest and round timers: '.json_encode($deployed->body));
 $deviceId=$deployed->body['deviceId'];
 $launcher=static function(MemoryConnection $db)use($deviceId):array{
     $store=$db->payload('devices');return $store['devices'][dsDevice($store,$deviceId,false)];
 };
+specialCheck($launcher($db)['x']==$edge['x']&&$launcher($db)['y']==$edge['y']&&$launcher($db)['layerId']==='ground',
+    'The deployed device records the selected point at the exact edge of its reach.');
 $repeat=specialMechanics($db,'device.deploy',$startRequest,false);
 specialCheck($repeat->status===200&&!empty($repeat->body['deduplicated'])&&$fatigue($db)===5,
     'The first installation receipt cannot repeat payment.');
@@ -65,8 +87,14 @@ specialCheck($action!==false&&!empty($action['combatActionId']),'Direct item pla
 $undo=runCommand($db,'action.undo',['actionId'=>$action['id'],'requestId'=>'test-launcher-undo-place-01'],true,'account-gm');
 specialCheck($undo->status===200&&$fatigue($db)===5&&$launcher($db)['status']==='inventory',
     'Undo restores fatigue and the same inventory item: '.json_encode($undo->body));
-specialCheck(specialMechanics($db,'device.place',$deviceArgs($db),false)->status===200
-    &&$fatigue($db)===10,'Undo restores the placement allowance for that turn.');
+$near=[...$edge,'x'=>$source['x']+1];
+$revisionBeforePlacement=$deviceArgs($db);
+$refused=specialMechanics($db,'device.place',[...$revisionBeforePlacement,...$near,'layerId'=>'upper'],false);
+specialCheck($refused->status===409&&$fatigue($db)===5&&$launcher($db)['status']==='inventory'
+    &&$deviceArgs($db)===$revisionBeforePlacement,
+    'A redeployment on a stale floor preserves fatigue, revision and inventory status.');
+specialCheck(specialMechanics($db,'device.place',[...$deviceArgs($db),...$near],false)->status===200
+    &&$launcher($db)['x']==$near['x']&&$fatigue($db)===10,'Undo restores the allowance to redeploy at the selected point.');
 specialCheck(runCommand($db,'item.pickup',[...$itemArgs($db),'requestId'=>'test-stationary-item-pick-01'])->status===200
     &&$fatigue($db)===10,'The direct pickup remains free.');
 $blocked=runCommand($db,'item.drop',[...$itemArgs($db),'requestId'=>'test-stationary-item-drop-02']);
@@ -100,7 +128,7 @@ specialCheck($failed['state']['characters'][0]['fatigue']['current']===0
     &&$failed['state']['devices']['devices']===[],'A failed first attempt costs nothing and creates no apparatus.');
 $deferred=[...$context,'cast'=>static fn()=>['success'=>true,'pendingGmApproval'=>true,'fatigueGained'=>0],
     'finishCast'=>static fn()=>['success'=>true]];
-$queued=applicationApplyDeviceCommand($state,$player,'device.deploy',[...$base,'requestId'=>'test-launcher-pending-roll-01'],$deferred);
+$queued=applicationApplyDeviceCommand($state,$player,'device.deploy',[...$base,...$edge,'requestId'=>'test-launcher-pending-roll-01'],$deferred);
 $validationId=$queued['state']['devices']['pendingRolls'][0]['id'];
 specialCheck($queued['state']['characters'][0]['fatigue']['current']===0,'Attempt awaiting a decision is free.');
 $rejected=applicationApplyDeviceCommand($queued['state'],$gm,'roll.resolve',[
@@ -108,6 +136,20 @@ $rejected=applicationApplyDeviceCommand($queued['state'],$gm,'roll.resolve',[
 ],$deferred);
 specialCheck($rejected['state']['characters'][0]['fatigue']['current']===0&&$rejected['state']['devices']['devices']===[],
     'A refused attempt is also free.');
+$moved=$queued['state'];
+$sourceIndex=dsIndex($moved['map']['tokens'],'token-player');
+$moved['map']['tokens'][$sourceIndex]['x']-=1;
+$finishedTooSoon=false;
+try {
+    applicationApplyDeviceCommand($moved,$gm,'roll.resolve',[
+        'requestId'=>'test-launcher-approve-moved-1','validationId'=>$validationId,'approve'=>true,
+    ],[...$deferred,'finishCast'=>static function()use(&$finishedTooSoon):array{$finishedTooSoon=true;return ['success'=>true];}]);
+    $rejectedMoved=false;
+} catch (RuntimeException $error) {
+    $rejectedMoved=$error->getCode()===409&&str_contains($error->getMessage(),'à portée');
+}
+specialCheck($rejectedMoved&&!$finishedTooSoon&&$moved['characters'][0]['fatigue']['current']===0,
+    'An approval after the source moves out of reach fails before finishing the cast.');
 $approved=applicationApplyDeviceCommand($queued['state'],$gm,'roll.resolve',[
     'requestId'=>'test-launcher-approve-roll-1','validationId'=>$validationId,'approve'=>true,
 ],$deferred);
@@ -120,5 +162,25 @@ $legacyApproved=applicationApplyDeviceCommand($legacy,$gm,'roll.resolve',[
 ],$deferred);
 specialCheck($legacyApproved['state']['characters'][0]['fatigue']['current']===5,
     'An already-paid legacy validation never pays twice.');
+
+$cloneDb=launcherFixture();
+$cloneDb->put('initiative:scene-one',['active'=>false,'order'=>[]]);
+$cloned=runCommand($cloneDb,'token.clone',[
+    'requestId'=>'test-launcher-spatial-clone-01','sceneId'=>'scene-one','tokenId'=>'token-player',
+],true,'account-gm');
+specialCheck($cloned->status===200,'The clone fixture creates an independent pawn.');
+$clone=$cloned->body['token'];
+$cloneKey='token:scene-one:'.$clone['id'];
+$cloneDb->put($cloneKey,[...$cloneDb->payload($cloneKey),'x'=>25]);
+$clonePlacement=[...$base,'characterId'=>unitIdForToken($clone),'x'=>30,'y'=>$clone['y'],'layerId'=>'ground'];
+$refused=specialMechanics($cloneDb,'device.deploy',$clonePlacement,false);
+specialCheck($refused->status===409&&$fatigue($cloneDb)===0&&$cloneDb->payload($cloneKey)['fatigue']['current']===0,
+    'An original token id cannot deploy from an independent clone inventory.');
+$clonePlaced=specialMechanics($cloneDb,'device.deploy',[...$clonePlacement,'sourceTokenId'=>$clone['id']],false);
+$cloneDevice=$cloneDb->payload('devices')['devices'][0]??[];
+specialCheck($clonePlaced->status===200&&($cloneDevice['x']??null)==30
+    &&($cloneDevice['sourceTokenId']??null)===$clone['id']&&($cloneDevice['creatorCharacterId']??null)===unitIdForToken($clone)
+    &&$fatigue($cloneDb)===0&&$cloneDb->payload($cloneKey)['fatigue']['current']===5,
+    'The clone places from its own position and pays only its own fatigue.');
 
 echo (int)($GLOBALS['specialChecks']??0)." contrôles PHP de pose du Lanceur réussis.\n";

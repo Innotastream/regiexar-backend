@@ -212,9 +212,11 @@ function dsAssertItemLimits(array $state):void {
 }
 function dsAppend(array &$store,array $device): array { if(count($store['devices'])>=1000 || dsIndex($store['devices'],$device['id'])>=0) dsError('Le registre des dispositifs est plein.'); $store['devices'][]=$device; return $device; }
 function dsPlacement(array $state,array $actor,array $token,array $definition,array $args,array $context): array {
-    if(!array_key_exists('x',$args)&&!array_key_exists('y',$args))return ['x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground'];
+    $layerId=$token['layerId']??'ground';
+    if(($args['layerId']??$layerId)!==$layerId)dsError('Le niveau de la pose a changé. Choisissez à nouveau un point sur ce niveau.');
+    if(!array_key_exists('x',$args)&&!array_key_exists('y',$args))return ['x'=>$token['x'],'y'=>$token['y'],'layerId'=>$layerId];
     if(!dsNumber($args['x']??null)||!dsNumber($args['y']??null)||$args['x']<0||$args['x']>100||$args['y']<0||$args['y']>100)dsError('Choisissez une position valide sur la carte.',400);
-    $point=['x'=>$args['x'],'y'=>$args['y'],'layerId'=>$token['layerId']??'ground'];
+    $point=['x'=>$args['x'],'y'=>$args['y'],'layerId'=>$layerId];
     if($definition['interactionRangeCells']>0&&dsDistance($token,$point,$state['map'])>$definition['interactionRangeCells'])dsError('Posez le dispositif à portée de votre personnage.');
     if(isset($context['direct'])&&!($context['direct'])($token,$point,$state['map']))dsError('Un mur empêche de poser le dispositif ici.');
     if($actor['role']!=='gm'&&isset($context['visible'])&&!($context['visible'])($point))dsError('Choisissez une position visible sur le niveau courant.',403);
@@ -231,13 +233,19 @@ function dsDomeMode(array $args,array $definition): string {
     if($mode==='placed'&&!$definition['canSetDown'])dsError('Ce bouclier doit rester porté.',400);
     return $mode;
 }
+function dsDeploymentPosition(array $state,array $actor,array $token,array $definition,array $args,array $context): array {
+    if ($definition['kind']==='dome'&&dsDomeMode($args,$definition)==='carried') {
+        return ['x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground'];
+    }
+    return dsPlacement($state,$actor,$token,$definition,$args,$context);
+}
 function dsAssertDeploymentLimit(array $store,string $ownerId,array $ability):void {
     if(!in_array($ability['device']['kind']??'',['battery','launcher','dome','beam'],true))return;
     $maximum=dsInt($ability['device']['maximumInstances']??null,1,100,1);$count=0;
     foreach($store['devices']??[] as $device)if($device['creatorCharacterId']===$ownerId&&$device['abilityId']===$ability['id']&&in_array($device['status'],['active','preparing','inventory','packed','broken','detached'],true))$count++;
     if($count>=$maximum)dsError('Cette compétence autorise '.$maximum.' machine'.($maximum>1?'s':'').' simultanée'.($maximum>1?'s':'').' par unité. Réutilisez les appareils existants, y compris ceux rangés ou en attente de réparation.');
 }
-function dsDeployment(array &$state,array &$store,array $actor,array $owner,array $token,array $ability,array $args,array $context,array &$effects,int $launcherFatiguePaid=0): array {
+function dsDeployment(array &$state,array &$store,array $actor,array $owner,array $token,array $ability,array $args,array $position,array $context,array &$effects,int $launcherFatiguePaid=0): array {
     dsAssertDeploymentLimit($store,$owner['id'],$ability);
     $definition=dsDefinition($ability['device']); $extra=match($definition['kind']) {
         'battery'=>['mana'=>$store['pendingStationMana'][$owner['id']] ?? 0], 'dome'=>['mode'=>dsDomeMode($args,$definition),'channelCount'=>0,'activeTurns'=>0,'lastChannelTurn'=>null],
@@ -255,7 +263,7 @@ function dsDeployment(array &$state,array &$store,array $actor,array $owner,arra
     }
     $device=dsAppend($store,['id'=>($context['id'])('device'),'revision'=>1,'status'=>'active','creatorCharacterId'=>$owner['id'],'controllerAccountId'=>$owner['ownerPlayerId']?:$actor['id'],
         'sourceTokenId'=>$token['id'],'abilityId'=>$ability['id'],'ability'=>$ability,'name'=>$ability['name'],'image'=>dsImage($ability['image']??''),'sceneId'=>$state['activeSceneId'],'x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground','definition'=>$definition,
-        'activatedRound'=>(int)($state['initiative']['round']??1),'activatedTurn'=>(int)($state['initiative']['turnSerial']??0),...$extra,...($definition['kind']==='dome'&&$extra['mode']==='carried'?['x'=>$token['x'],'y'=>$token['y'],'layerId'=>$token['layerId']??'ground']:dsPlacement($state,$actor,$token,$definition,$args,$context))]);
+        'activatedRound'=>(int)($state['initiative']['round']??1),'activatedTurn'=>(int)($state['initiative']['turnSerial']??0),...$extra,...$position]);
     if ($definition['kind'] === 'battery' && isset($store['pendingStationMana'][$owner['id']]))
         unset($store['pendingStationMana'][$owner['id']]);
     if($definition['kind']==='structure'&&empty($state['initiative']['active'])){$i=dsIndex($store['devices'],$device['id']);$store['devices'][$i]['preparationRemainingTurns']=0;applicationCompleteFixedStructure($state,$store['devices'][$i],$effects,$context);return $store['devices'][$i];}
@@ -426,7 +434,7 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
             $mark=$args['mark']??[]; if(!dsNumber($mark['x']??null)||!dsNumber($mark['y']??null)||$mark['x']<0||$mark['x']>100||$mark['y']<0||$mark['y']>100||dsDistance($token,$mark,$state['map'])===0.0) dsError('Placez une marque valide pour le rayon.',400);
             $args['participantCharacterIds']=$participants;
         }
-        if($definition['kind']!=='dome'||dsDomeMode($args,$definition)==='placed')dsPlacement($state,$actor,$token,$definition,$args,$context);
+        $position=dsDeploymentPosition($state,$actor,$token,$definition,$args,$context);
         $stationaryLauncher=applicationIsStationaryLauncherAbility($ability);
         $castingAbility=$ability;
         if ($stationaryLauncher) {
@@ -437,7 +445,7 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         $cast=($context['cast'])($state,$store,$owner,$token,$castingAbility,$args); persistUnitResources($state,$owner); $result=['cast'=>$cast];
         if($cast['pendingGmApproval']??false) $store['pendingRolls'][]=['id'=>$id('validation'),'type'=>'deploy','cast'=>$cast,'ownerId'=>$owner['id'],'tokenId'=>$token['id'],'ability'=>$ability,'args'=>$args,'sceneId'=>$sceneId];
         elseif($cast['success']) {
-            $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$ability,$args,$context,$effects)['id'];
+            $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$ability,$args,$position,$context,$effects)['id'];
             if ($stationaryLauncher) $result['cast']['fatigueGained']=XAR_STATIONARY_LAUNCHER_FATIGUE;
         }
     } elseif($command==='device.image') {
@@ -667,11 +675,14 @@ function applicationApplyDeviceCommand(array $state,array $actor,string $command
         $success=($args['approve']??false)===true && $p['cast']['success'];
         if($p['type']==='door-pick'){$result=[...$result,...applicationResolveDoorPick($state,$p,($args['approve']??false)===true)];}
         elseif(in_array($p['type'],['deploy','bomb'],true)) {
+            if($p['type']==='deploy'&&$success){
+                $position=dsDeploymentPosition($state,$actor,$token,dsDefinition($p['ability']['device']),$p['args'],$context);
+            }
             $finished=($context['finishCast'])($state,$owner,$token,$p['ability'],$p['cast'],$p['sceneId']);
             if($p['type']==='deploy'&&$success) {
                 $stationaryLauncher=applicationIsStationaryLauncherAbility($p['ability']);
                 $paid=$stationaryLauncher?max(0,(int)($p['cast']['fatigueGained']??0)):0;
-                $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$p['ability'],$p['args'],$context,$effects,$paid)['id'];
+                $result['deviceId']=dsDeployment($state,$store,$actor,$owner,$token,$p['ability'],$p['args'],$position,$context,$effects,$paid)['id'];
                 if ($stationaryLauncher) $result['cast']=[...$finished,'fatigueGained'=>max($paid,XAR_STATIONARY_LAUNCHER_FATIGUE)];
             }
             if($p['type']==='bomb') dsCompleteBomb($store['devices'][dsDevice($store,$p['deviceId'],false)],$state,$token,$p['args'],$success);

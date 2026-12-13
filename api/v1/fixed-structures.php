@@ -3,6 +3,10 @@ declare(strict_types=1);
 require_once __DIR__.'/fixed-structure-size.php';
 require_once __DIR__.'/silk-web.php';
 function applicationIsNonCombatant(array $t):bool{return ($t['nonCombatant']??false)===true||!empty($t['terrainBarrier'])||!empty($t['fixedStructure']);}
+function applicationIsBleedingImmuneObject(array $token): bool
+{
+    return applicationIsNonCombatant($token) || ($token['kind'] ?? '') === 'item' || !empty($token['deviceId']);
+}
 function applicationFilterNonCombatantInitiative(array $clock,array $tokens):array {
  $order=$clock['order']??[];$current=$order[$clock['currentIndex']??0]??null;$byId=array_column($tokens,null,'id');
  $clock['order']=array_values(array_filter($order,static fn($id)=>!isset($byId[$id])||!applicationIsNonCombatant($byId[$id])));
