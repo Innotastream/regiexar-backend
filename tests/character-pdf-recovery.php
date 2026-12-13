@@ -20,7 +20,20 @@ $sheet['abilities'] = [
         'restRecharge'=>'short', 'usesPerRest'=>2, 'usesPerCombat'=>1, 'cooldownRounds'=>2],
     ['id'=>'ability-two', 'name'=>'Autre', 'effect'=>'healing', 'formula'=>'1d4', 'healingFormula'=>'1d4', 'restRecharge'=>'short', 'usesPerRest'=>1],
 ];
+$launcherIds = ['ability-4a33c46a-af3f-4c90-b504-23f1a493c597', 'leihr-lanceur-stationnaire'];
+foreach ($launcherIds as $launcherId) {
+    $sheet['abilities'][] = ['id'=>$launcherId, 'name'=>'Lanceur stationnaire', 'effect'=>'device', 'device'=>['kind'=>'launcher'],
+        'formula'=>'0', 'restRecharge'=>'short', 'usesPerRest'=>1, 'cooldownRounds'=>2, 'fatigueCost'=>5];
+}
 $db->put($key, $sheet);
+$cloneKey = 'token:scene-one:token-independent';
+$clone = $db->payload($cloneKey);
+$clone['abilities'] = [['id'=>'ability-one', 'name'=>'Aura du clone', 'effect'=>'healing', 'formula'=>'1d4',
+    'healingFormula'=>'1d4', 'restRecharge'=>'long', 'usesPerRest'=>1]];
+$db->put($cloneKey, $clone);
+$tokenIndex = $db->payload('token-index:scene-one');
+$tokenIndex['order'][] = 'token-independent';
+$db->put('token-index:scene-one', $tokenIndex);
 $db->put('initiative:scene-one', [...$db->payload('initiative:scene-one'), 'combatId' => 'test-combat', 'round' => 3]);
 $db->put('activity', [...$db->payload('activity'), 'actionTimers' => [[
     'id'=>'timer-another-ability', 'ownerPlayerId'=>'account-player', 'characterId'=>'character-player', 'tokenId'=>'',
@@ -41,6 +54,15 @@ $call = static function (array $recovery, bool $gm = false, string $owner = 'acc
     return runCommand($db, 'character.recover-pdf', ['characterId'=>'character-player', 'recovery'=>$recovery, ...$extra], $gm, $owner);
 };
 $base = ['patch'=>['resources'=>['hp'=>8]], 'expectedResources'=>['hp'=>10]];
+$originalTimers = $db->payload('activity')['actionTimers'];
+foreach ($launcherIds as $launcherId) {
+    $field = 'ability.' . $launcherId . '.ready';
+    $oldPdf = ['values'=>[$field=>false], 'expected'=>[$field=>true], 'context'=>$context];
+    $rejected = $call($oldPdf, true, 'account-gm', $base);
+    requireTactical($rejected->status === 422 && $rejected->body['code'] === 'character_recovery_ability_unavailable'
+        && $db->payload($key) === $sheet && $db->payload('activity')['actionTimers'] === $originalTimers
+        && $db->payload($cloneKey) === $clone, 'A saved PDF cannot recreate a retired recharge or partially restore resources: ' . $launcherId);
+}
 $notOwner = $call($inputs, false, 'account-other');
 requireTactical($notOwner->status === 403, 'Third party cannot recover this sheet.');
 $tooLow = $call($inputs);
@@ -67,6 +89,8 @@ $timers = array_column($activity['actionTimers'], null, 'abilityId');
 requireTactical($timers['ability-one']['restUseCount'] === 2 && $timers['ability-one']['combatUseCount'] === 1
     && $timers['ability-one']['readyRound'] === 5 && $timers['ability-two']['restUseCount'] === 1
     && $activity['rolls'] === [], 'Existing rest/combat/round fields record used only for the selected ability without rolling.');
+requireTactical($db->payload($cloneKey) === $clone && $db->payload('token:scene-two:token-copy')['hp'] === 8,
+    'PDF restores the same sheet on another scene without updating its independent clone or the clone’s own ability.');
 $reset = ['values'=>['ability.ability-one.ready'=>true, 'stock.specialSuccess'=>4],
     'expected'=>['ability.ability-one.ready'=>false, 'stock.specialSuccess'=>2], 'context'=>$context];
 requireTactical($call($reset)->status === 403, 'Owner cannot mark available before the next rest.');

@@ -125,7 +125,7 @@ function recoverApplicationCharacterFromPdf(array $character, array $arguments, 
             $id = substr($field, 8, -6);
             $ability = null;
             foreach ($character['abilities'] ?? [] as $row) {
-                if (($row['id'] ?? '') === $id) { $ability = $row; break; }
+                if (($row['id'] ?? '') === $id) { $ability = applicationConfiguredAbilityRules($row); break; }
             }
             $current = $ability !== null && $scene !== null ? characterPdfRecoveryAbilityState($character, $ability, $scene['id'], $scene['initiative'], $timers) : null;
             if ($current === null) rejectCharacterPdfRecovery(422, 'character_recovery_ability_unavailable');
