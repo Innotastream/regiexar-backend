@@ -420,7 +420,7 @@ test("la santé reste publique et la politique Store admet uniquement 4.5.8", as
 test("la transition demande la relève des anciennes sessions et les purge après le drainage", async () => {
   const [index, online] = await Promise.all([read("api/v1/index.php"), read("api/v1/online.php")]);
   assert.match(index, /XAR_BACKEND_SESSION_DRAIN_SECONDS = 30/);
-  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0\.19\.41'/);
+  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0\.19\.42'/);
   assert.match(index, /ALTER TABLE auth_sessions ADD COLUMN backend_version/);
   assert.match(index, /CREATE TABLE IF NOT EXISTS backend_release_state/);
   assert.match(index, /backend_release_session_drain/);
