@@ -7,20 +7,24 @@ function applicationItemUseEnhancementDefinition(mixed $v):?array {
  if(!array_filter($m,static fn($n)=>$n>1))return null;
  return ['mode'=>'next-item-use','itemKind'=>$v['itemKind'],'multipliers'=>$m,'turns'=>1,'target'=>'self','expiry'=>($v['expiry']??'')==='combat-or-rest'?'combat-or-rest':'long-rest'];
 }
+function applicationItemEnhancementDurationLabel(array $effect):string {
+    $label = ($effect['itemKind'] ?? '') === 'object' ? 'Prochaine utilisation d’objet' : 'Prochaine potion';
+    return $label.(($effect['expiry'] ?? '') === 'combat-or-rest' ? ' · fin du combat ou repos court/long' : ' · jusqu’au repos long');
+}
 function applicationItemEnhancementHolder(string $unitId):string{return str_starts_with($unitId,'unit_')?'token:'.substr($unitId,5):'character:'.$unitId;}
 function applicationItemUseEnhancement(array $state,array $template,string $unitId):?array {
  foreach($state['attackEnhancements']??[] as $e)if(($e['holder']??'')===applicationItemEnhancementHolder($unitId)&&($e['mode']??'')==='next-item-use'&&($e['itemKind']??'')===($template['kind']??'')&&($e['remainingTurns']??0)>0&&($d=applicationItemUseEnhancementDefinition($e))!==null){
-  foreach($state['items']['pendingUses']??[] as $u)if(($u['itemEnhancement']['id']??'')===$e['id'])throw new RuntimeException('Cette préparation attend déjà la résolution d’une potion. Terminez ou annulez cette utilisation.',409);
+  foreach($state['items']['pendingUses']??[] as $u)if(($u['itemEnhancement']['id']??'')===$e['id'])throw new RuntimeException('Une utilisation de cette préparation est déjà en cours. Terminez-la ou annulez-la.',409);
   return ['id'=>$e['id'],...$d];
  }return null;
 }
 function applicationAssertExpectedItemEnhancement(array $args,?array $snapshot):void {
- if(array_key_exists('expectedItemEnhancementId',$args)&&($args['expectedItemEnhancementId']?:null)!==($snapshot['id']??null))throw new RuntimeException('La préparation de votre prochaine potion a changé. Rouvrez son utilisation.',409);
+ if(array_key_exists('expectedItemEnhancementId',$args)&&($args['expectedItemEnhancementId']?:null)!==($snapshot['id']??null))throw new RuntimeException('Votre préparation a changé. Rouvrez la fenêtre d’utilisation.',409);
 }
 function applicationValidateItemUseEnhancement(array $state,array $template,string $unitId,?array $snapshot):void {
  if($snapshot===null)return;
  foreach($state['attackEnhancements']??[] as $e)if($e['id']===$snapshot['id']&&($e['holder']??'')===applicationItemEnhancementHolder($unitId)&&($e['remainingTurns']??0)>0&&($e['itemKind']??'')===$template['kind']&&applicationItemUseEnhancementDefinition($e)===applicationItemUseEnhancementDefinition($snapshot))return;
- throw new RuntimeException('La préparation de cette potion a changé. Annulez cette utilisation puis recommencez.',409);
+ throw new RuntimeException('Votre préparation a changé. Annulez cette utilisation puis recommencez.',409);
 }
 function applicationConsumeItemUseEnhancement(array &$state,?array $snapshot):void {if($snapshot!==null)$state['attackEnhancements']=array_values(array_filter($state['attackEnhancements']??[],static fn($e)=>$e['id']!==$snapshot['id']));}
 function applicationEnhancedItemTargeting(array $active,?array $snapshot):?array {
@@ -29,7 +33,7 @@ function applicationEnhancedItemTargeting(array $active,?array $snapshot):?array
 }
 function applicationScaleItemFormula(string $formula,int $n):string {
  if($n===1)return $formula;$scaled=$formula.'*'.$n;
- if(!validEffectFormula($scaled))throw new RuntimeException('Le calcul de cette potion est trop complexe pour son renforcement. Simplifiez sa formule.',409);return $scaled;
+ if(!validEffectFormula($scaled))throw new RuntimeException('Le calcul est trop complexe pour appliquer ce renforcement. Simplifiez la formule.',409);return $scaled;
 }
 function applicationEnhancedItemAction(array $a,?array $snapshot):array {
  if($snapshot===null)return $a;$m=$snapshot['multipliers'];

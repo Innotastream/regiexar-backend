@@ -52,4 +52,144 @@ $target['x']=$carrier['x']+0.5;$target['y']=$carrier['y'];$db->put($targetKey,$t
 $given=vesselCommand($db,'item.consume',$args,false);
 specialCheck($given->status===200,'Administer potion to a nearby recipient: '.json_encode($given->body,JSON_UNESCAPED_UNICODE));
 specialCheck($db->payload('character:character-player')['resources']===$holderBefore && (int)$db->payload($targetKey)['hp']>10,'The recipient gets the healing and the holder keeps their HP');
+// A clone copies the actual vessel and its approved contents, never a pending decision.
+foreach (['empty', 'pending', 'filled'] as $phase) {
+    $db = specialFixture();
+    $db->put('items', normalizeItemStore(['version'=>1, 'templates'=>array_slice($templates, 0, 2), 'instances'=>[
+        ['id'=>'vial', 'templateId'=>VESSEL_TEST_ID, 'revision'=>1, 'location'=>['kind'=>'inventory', 'characterId'=>'character-player']]
+    ]]));
+    if ($phase !== 'empty') {
+        specialCheck(vesselCommand($db, 'item.vessel.request', vesselArgs($db, ['potionTemplateId'=>'flat-potion']), false)->status === 200, 'Request before cloning');
+        $decision = vesselArgs($db, ['vesselRequestId'=>vesselInstance($db)['vesselRequest']['id'], 'approve'=>true]);
+        if ($phase === 'filled') specialCheck(vesselCommand($db, 'item.vessel.resolve', $decision)->status === 200, 'Approve before cloning');
+    }
+    $original = vesselInstance($db);
+    $cloneArgs = ['tokenId'=>'token-player', 'requestId'=>'vessel-clone-'.randomToken(16)];
+    $created = vesselCommand($db, 'token.clone', $cloneArgs);
+    specialCheck($created->status === 200, 'Clone vessel holder');
+    $instances = $db->payload('items')['instances'];
+    $clone = $created->body['token'];
+    $copy = $instances[1];
+    specialCheck(count($instances) === 2 && $instances[0] === $original && $copy['id'] !== $original['id']
+        && $copy['revision'] === 1 && $copy['location']['characterId'] === unitIdForToken($clone)
+        && !isset($copy['vesselRequest']) && ($copy['vesselContentTemplateId'] ?? null) === ($phase === 'filled' ? 'flat-potion' : null),
+        'Cloning preserves only actual contents and leaves the original intact: '.$phase);
+    specialCheck(!empty(vesselCommand($db, 'token.clone', $cloneArgs)->body['deduplicated'])
+        && $db->payload('items')['instances'] === $instances, 'Clone replay never issues more stock or decisions');
+    if ($phase === 'pending') {
+        $cloneItem = ['itemId'=>$copy['id'], 'expectedItemRevision'=>1, 'characterId'=>unitIdForToken($clone), 'tokenId'=>$clone['id']];
+        specialCheck(vesselCommand($db, 'item.vessel.resolve', [...$decision, ...$cloneItem])->status === 409,
+            'The original request cannot fill the copy');
+        specialCheck(vesselCommand($db, 'item.vessel.resolve', [...$decision, 'approve'=>false])->status === 200
+            && !array_column($db->payload('items')['instances'], 'vesselRequest'), 'Refusal clears the only outstanding request');
+        specialCheck(vesselCommand($db, 'item.drop', $cloneItem)->status === 200, 'The independent copy is immediately usable');
+    }
+}
+
+function healingPotionFixture(array $model, bool $blocked = true): MemoryConnection {
+    $db = specialFixture();
+    $source = $db->payload('character:character-player');
+    $source['resources']['hp'] = 20;
+    $source['resources']['mana'] = 10;
+    $source['passiveAbilities'] = [['version'=>1, 'kind'=>'traditional-healing-only', 'enabled'=>$blocked]];
+    $db->put('character:character-player', $source);
+    $db->put('token:scene-one:token-player', synchronizeOnlineCharacterToken($db->payload('token:scene-one:token-player'), $source));
+    $db->put('items', normalizeItemStore(['version'=>1, 'templates'=>[$model], 'instances'=>[
+        ['id'=>'dose', 'templateId'=>$model['id'], 'revision'=>1, 'location'=>['kind'=>'inventory', 'characterId'=>'character-player']]
+    ]]));
+    return $db;
+}
+
+$flat = $templates[1];
+foreach ([$flat, $potion] as $model) {
+    $db = healingPotionFixture($model);
+    $dose = vesselArgs($db, ['tokenId'=>'token-player', 'requestId'=>'blocked-potion-'.randomToken(16)]);
+    $before = [$db->revision, $db->payload('items'), $db->payload('activity'), $db->payload('character:character-player')];
+    foreach ([false, false, true] as $gm) {
+        $response = vesselCommand($db, 'item.consume', $dose, $gm);
+        specialCheck($response->status === 409 && str_contains($response->getMessage(), 'Circuit magique détruit'),
+            'Pure healing is refused before a roll or consumption, including on retry and in GM mode');
+        specialCheck([$db->revision, $db->payload('items'), $db->payload('activity'), $db->payload('character:character-player')] === $before,
+            'Refusal changes no inventory, receipt, journal or character');
+    }
+    $db = healingPotionFixture($model, false);
+    $db->put('table', ['activeSceneId'=>'scene-one', 'tacticalSync'=>['paused'=>true]]);
+    $revision = $db->revision;
+    specialCheck(vesselCommand($db, 'item.consume', $dose, false)->status === 423 && $db->revision === $revision,
+        'The player cannot consume a fixed or rolled potion on a locked table');
+    specialCheck(vesselCommand($db, 'item.consume', $dose)->status === 200 && $db->payload('character:character-player')['resources']['hp'] > 20,
+        'An effective GM may still use the item');
+}
+// A GM can work on a second scene while the player is still viewing the first.
+$privatePotion = $potion;
+$privatePotion['active']['effects'][] = ['kind'=>'message', 'text'=>'Sur la scène privée', 'theme'=>'neutral', 'durationMs'=>20000];
+foreach ([$flat, $privatePotion] as $model) {
+    $db = healingPotionFixture($model, false);
+    $db->put('scene-index', ['order'=>['scene-one','scene-two']]);
+    $db->put('scene:scene-two', ['metadata'=>['id'=>'scene-two', 'name'=>'Annexe']]);
+    $db->put('map:scene-two', $db->payload('map:scene-one'));
+    $db->put('initiative:scene-two', ['active'=>false, 'round'=>1]);
+    $db->put('token-index:scene-two', ['order'=>['clone']]);
+    $db->put('token:scene-two:clone', [...$db->payload('token:scene-one:token-player'), 'id'=>'clone',
+        'followCharacter'=>false, 'controllerPlayerId'=>'account-player', 'hp'=>13]);
+    $inventory = $db->payload('items');
+    $inventory['instances'][0]['location']['characterId'] = 'unit_clone';
+    $db->put('items', $inventory);
+    $dose = vesselArgs($db, ['characterId'=>'unit_clone', 'tokenId'=>'clone']);
+    $revision = $db->revision;
+    foreach ([[false,'scene-one'], [true,'scene-one'], [false,'scene-two']] as [$gm, $sceneId]) {
+        $blocked = vesselCommand($db, 'item.consume', [...$dose, 'sceneId'=>$sceneId], $gm);
+        specialCheck($blocked->status === 409 && str_contains($blocked->getMessage(), 'scène') && $db->revision === $revision
+            && $db->payload('items') === $inventory && $db->payload('token:scene-two:clone')['hp'] === 13,
+            'No stock or HP change for an absent clone or a stale player scene');
+    }
+    $working = [...$dose, 'sceneId'=>'scene-two', 'requestId'=>'clone-working-scene-'.randomToken(16)];
+    $used = vesselCommand($db, 'item.consume', $working);
+    $hp = $db->payload('token:scene-two:clone')['hp'];
+    specialCheck($used->status === 200 && $hp > 13 && ($model !== $flat || $hp === 20)
+        && $db->payload('character:character-player')['resources']['hp'] === 20 && $db->payload('table')['activeSceneId'] === 'scene-one'
+        && vesselInstance($db)['location']['kind'] === 'consumed', 'Only the clone on the GM working scene receives its potion');
+    specialCheck(!empty(vesselCommand($db, 'item.consume', $working)->body['deduplicated'])
+        && $db->payload('token:scene-two:clone')['hp'] === $hp, 'Replaying a second-scene potion is harmless');
+    if ($model === $privatePotion) {
+        $activity = $db->payload('activity');
+        $rolls = $activity['rolls'];
+        specialCheck(count($rolls) === 2 && $hp === 13 + array_sum(array_column($rolls, 'total'))
+            && count(array_filter($rolls, static fn($roll) => !empty($roll['privateScene'])
+                && $roll['sourceSceneId'] === 'scene-two' && $roll['visibility'] === 'gm')) === 2,
+            'The private healing roll and bonus stay on their source scene');
+        specialCheck(!empty(array_filter($activity['abilityCueEvents'] ?? [], static fn($cue) =>
+            $cue['sceneId'] === 'scene-two' && $cue['visibility'] === 'gm')), 'The private item message is restricted to the GM');
+        $viewer = ['id'=>'account-player','display_name'=>'Recette','effective_mode'=>'player'];
+        $visible = publicPlayerState(domainsToApplicationState($db->domains,0),$viewer,[]);
+        specialCheck(!array_intersect(array_column($rolls,'id'),array_column($visible['rolls'] ?? [], 'id'))
+            && !in_array('scene-two',array_column($visible['abilityCueEvents'] ?? [], 'sceneId'),true),
+            'No private message or roll is disclosed to the player on the published scene');
+    }
+}
+$db = healingPotionFixture([...$flat, 'potion'=>['hp'=>6, 'mana'=>2, 'fatigue'=>0]]);
+$mixedArgs = vesselArgs($db, ['tokenId'=>'token-player', 'requestId'=>'mixed-potion-'.randomToken(16)]);
+specialCheck(vesselCommand($db, 'item.consume', $mixedArgs, false)->status === 200, 'A mixed potion remains usable');
+$revision = $db->revision;
+specialCheck(!empty(vesselCommand($db, 'item.consume', $mixedArgs, false)->body['deduplicated']) && $db->revision === $revision
+    && $db->payload('character:character-player')['resources']['hp'] === 20 && $db->payload('character:character-player')['resources']['mana'] === 12
+    && $db->payload('token:scene-one:token-player')['mana'] === 12 && vesselInstance($db)['revision'] === 2, 'Apply only mana once');
+
+$area = [...$potion, 'active'=>[...$potion['active'], 'targeting'=>['mode'=>'area', 'origin'=>'source', 'rangeCells'=>0, 'radiusCells'=>2]]];
+$db = healingPotionFixture($area);
+$target = $db->payload($targetKey);
+$target['hp'] = 10;
+$target['passiveAbilities'] = [['version'=>1, 'kind'=>'traditional-healing-only', 'enabled'=>true]];
+$db->put($targetKey, $target);
+$activate = vesselArgs($db, ['tokenId'=>'token-player']);
+foreach ([false, true] as $opposed) {
+    $response = vesselCommand($db, 'item.activate', [...$activate, 'opposed'=>$opposed], false);
+    specialCheck($response->status === 409 && str_contains($response->getMessage(), 'Circuit magique détruit')
+        && empty($db->payload('items')['pendingUses']) && vesselInstance($db)['revision'] === 1, 'No eligible target, no roll or reservation');
+}
+$target['passiveAbilities'] = [];
+$db->put($targetKey, $target);
+$given = vesselCommand($db, 'item.consume', $activate, false);
+specialCheck($given->status === 200 && $db->payload($targetKey)['hp'] > 10 && $db->payload('character:character-player')['resources']['hp'] === 20
+    && vesselInstance($db)['location']['kind'] === 'consumed', 'An eligible neighbour receives the area heal even if the holder cannot');
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");

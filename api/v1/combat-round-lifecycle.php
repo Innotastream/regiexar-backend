@@ -61,14 +61,16 @@ function applicationIsWeaponBleeding(array $dot):bool {
 
 function applicationFinishCombatRounds(array $state,string $sceneId,array $previous,?string $now=null):array {
     $state=applicationFinishRoundTimers($state,$sceneId,$now);
-    foreach (['damageOverTime','pendingDotResolutions','nextAttackGuards','attackEnhancements'] as $key) {
+    if (!empty($state['attackEnhancements'])) {
+        $state['attackEnhancements'] = applicationFinishAttackEnhancements(
+            $state['attackEnhancements'], $sceneId, $state['map']['tokens'] ?? []);
+    }
+    foreach (['damageOverTime','pendingDotResolutions','nextAttackGuards'] as $key) {
         if (!isset($state[$key])) continue;
         $kept = [];
         foreach ($state[$key] as $effect) {
             if (($effect['sceneId'] ?? '') !== $sceneId || ($effect['expiry'] ?? '') === 'rests') $kept[] = $effect;
             elseif ($key === 'damageOverTime' && ($parked = applicationDamageOverTimeAfterCombat($effect)) !== null) $kept[] = $parked;
-            elseif ($key === 'attackEnhancements' && ($parked = applicationPausePoisonEnhancement($effect)
-                ?? applicationPauseMixtureProtection($effect) ?? applicationPauseBloodAssimilation($effect)) !== null) $kept[] = $parked;
         }
         $state[$key] = $kept;
     }

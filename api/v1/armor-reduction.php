@@ -39,7 +39,7 @@ function applicationFixedAreaAffects(array $effect,array $source,array $state,st
     $area=applicationFixedEffectArea($effect['fixedArea']??null);if($area===null)return false;
     $map=($state['activeSceneId']??$state['activeScene']['id']??'')===$sceneId?($state['map']??[]):[];
     if($map===[])foreach($state['scenes']??[] as $scene)if(($scene['id']??'')===$sceneId)$map=$scene['combat']['map']??[];
-    $tokens=$map['tokens']??[];$recipients=isset($source['resources'])?array_values(array_filter($tokens,static fn($token)=>applicationEnhancementHolder($token)===applicationEnhancementHolder($source))):[$source];
+    $tokens=$map['tokens']??[];$recipients=(isset($source['resources']) || empty($source['id']))?array_values(array_filter($tokens,static fn($token)=>applicationEnhancementHolder($token)===applicationEnhancementHolder($source))):[$source];
     // Hidden units still occupy the ground; visibility must not grant immunity.
     $recipients=array_map(static fn($token)=>[...$token,'hidden'=>false],$recipients);
     return onlineDamageAreaTargets($recipients,$area,$map,(float)$area['radiusCells'])!==[];

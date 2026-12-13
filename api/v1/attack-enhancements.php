@@ -136,7 +136,7 @@ function applicationTokenBuffVisuals(array $token, array $state, string $sceneId
         $duration = applicationIsBloodAssimilationEnhancement($effect) && ($effect['combatId'] ?? '') === ''
             ? ['durationLabel'=>'Jusqu’à désactivation'] : [];
         $result[] = ['id' => (string) $effect['id'], 'label' => $fixed?'Zone d’affaiblissement d’armure':(string) ($effect['label'] ?? 'Effet actif'),
-            'remainingTurns'=>max(1, min(999, (int) $effect['remainingTurns'])),...$duration,...applicationEnhancementVisualSkin($effect),...(($effect['mode']??'')==='next-item-use'?['remainingUses'=>1,'durationLabel'=>($effect['expiry']??'')==='combat-or-rest'?'Prochaine potion · fin du combat ou repos court/long':'Prochaine potion · jusqu’au repos long','symbol'=>'⚗']:[]),...(($effect['mode']??'')==='on-attack-dot'&&(applicationAttackEnhancement($effect)['trigger']??'')==='melee-weapon'&&($effect['targetTokenId']??'')===($token['id']??'')?['skin'=>'venom-source']:[]),...(isset($effect['aura'])&&($effect['casterTokenId']??'')===$token['id']&&($map['gridSize']??0)>0?['auraScale'=>min(10000,1+2*$effect['aura']['radiusCells']*$map['gridSize']/max(1,$token['size']??40))]:[]),...(($effect['expiry']??'')==='rests'?['durationLabel'=>'Prochain repos long ou '.(int)$effect['remainingShortRests'].' repos court(s)','remainingShortRests'=>(int)$effect['remainingShortRests']]:[]), 'image' => normalizePersistedImageReference($image)];
+            'remainingTurns'=>max(1, min(999, (int) $effect['remainingTurns'])),...$duration,...applicationEnhancementVisualSkin($effect),...(($effect['mode']??'')==='next-item-use'?['remainingUses'=>1,'durationLabel'=>applicationItemEnhancementDurationLabel($effect),'symbol'=>'⚗']:[]),...(($effect['mode']??'')==='on-attack-dot'&&(applicationAttackEnhancement($effect)['trigger']??'')==='melee-weapon'&&($effect['targetTokenId']??'')===($token['id']??'')?['skin'=>'venom-source']:[]),...(isset($effect['aura'])&&($effect['casterTokenId']??'')===$token['id']&&($map['gridSize']??0)>0?['auraScale'=>min(10000,1+2*$effect['aura']['radiusCells']*$map['gridSize']/max(1,$token['size']??40))]:[]),...(($effect['expiry']??'')==='rests'?['durationLabel'=>'Prochain repos long ou '.(int)$effect['remainingShortRests'].' repos court(s)','remainingShortRests'=>(int)$effect['remainingShortRests']]:[]), 'image' => normalizePersistedImageReference($image)];
     }
     $resistanceTarget=null;
     $turnsByFamily=['poison'=>0,'bleeding'=>0];
@@ -203,10 +203,33 @@ function applicationAttackEnhancement(mixed $value): ?array {
     return [...$definition,...(($value['target']??'')==='self'?['target'=>'self']:[]),...(($value['criticalFailureAsFailure']??false)===true?['criticalFailureAsFailure'=>true]:[])];
 }
 
+// A self-buff can outlive its pawn. Only the owner needs its numeric effect
+// for sheet rolls. Never expose a hidden pawn, caster, label or identifier.
+function applicationUnplacedSheetBonuses(array $effects, array $characters, array $tokensById, string $sceneId): array {
+    if (!$characters || !$effects || $sceneId === '') return [];
+    $owners = array_fill_keys(array_map(static fn($id) => 'character:'.$id, array_column($characters, 'id')), true);
+    $rows = [];
+    foreach ($effects as $effect) {
+        $target = $effect['targetTokenId'] ?? '';
+        if ($target === '' || isset($tokensById[$target]) || ($effect['casterTokenId'] ?? '') !== $target
+            || !isset($owners[$effect['holder'] ?? '']) || ($effect['sceneId'] ?? '') !== $sceneId
+            || ($effect['mode'] ?? '') !== 'stats' || ($effect['remainingTurns'] ?? 0) <= 0
+            || isset($effect['aura']) || isset($effect['fixedArea']) || isset($effect['expiry'])) continue;
+        $bonuses = applicationAttackEnhancement($effect)['bonuses'] ?? [];
+        if (!$bonuses || min($bonuses) < 0) continue;
+        $rows[] = [...array_intersect_key($effect, array_flip(['holder','mode','turns','remainingTurns','sceneId'])), 'bonuses'=>$bonuses];
+    }
+    return $rows;
+}
+
 function applicationActiveAttackEnhancements(array $source,array $state,string $sceneId):array {
-    if(empty($source['id']))return [];
-    return array_values(array_filter($state['attackEnhancements']??[],static fn($effect)=>
-        (($effect['sceneId']??'')===$sceneId||in_array($effect['expiry']??'',['rests','long-rest','combat-or-rest'],true))&&($effect['remainingTurns']??0)>0&&applicationAttackEnhancement($effect)!==null
+    if (empty($source['id']) && !unitUsesCharacterSheet($source)) return [];
+    $effects = $state['attackEnhancements'] ?? [];
+    if ($effects === []) return [];
+    $immune = applicationHasAllHarmImmunity($source, $state, $sceneId);
+    return array_values(array_filter($effects,static fn($effect)=>
+        !($immune && ($effect['mode'] ?? '') === 'stats' && applicationHarmfulEnhancement($effect))
+        && (($effect['sceneId']??'')===$sceneId||in_array($effect['expiry']??'',['rests','long-rest','combat-or-rest'],true))&&($effect['remainingTurns']??0)>0&&applicationAttackEnhancement($effect)!==null
         &&(($effect['trigger']??'')==='enchanted-weapon'?enchantmentOnUnit($effect,$source,$state):isset($effect['aura'])||isset($effect['fixedArea'])||($effect['holder']??'')===applicationEnhancementHolder($source))
         &&(!isset($effect['aura'])||applicationEnhancementAuraAffects($effect,$source,$state,$sceneId))
         &&(!isset($effect['fixedArea'])||applicationFixedAreaAffects($effect,$source,$state,$sceneId))));
@@ -263,7 +286,7 @@ function applicationEnhancementAuraAffects(array $effect,array $source,array $st
     $tokens=$map['tokens']??[];$caster=null;foreach($tokens as $token)if($token['id']===($effect['casterTokenId']??''))$caster=$token;
     if(!$caster)return false;
     $controller=static fn($token)=>applicationUnitControllerId($token,$state);
-    $recipients=isset($source['resources'])?array_values(array_filter($tokens,static fn($token)=>applicationEnhancementHolder($token)===applicationEnhancementHolder($source))):[$source];
+    $recipients=(isset($source['resources']) || empty($source['id']))?array_values(array_filter($tokens,static fn($token)=>applicationEnhancementHolder($token)===applicationEnhancementHolder($source))):[$source];
     $a=[...$effect['aura'],'affectAllies'=>!empty($caster['friendlyFire'])||$effect['aura']['affectAllies']];$near=onlineDamageAreaTargets($recipients,$caster,$map,(float)$a['radiusCells'],true);
     foreach($recipients as $recipient)foreach($near as $token)if(($token['id']??'')===($recipient['id']??null)&&applicationDamageAreaAffects($a,$caster['id'],$controller($caster),$token['id'],$controller($token),unitIdForToken($caster),unitIdForToken($token)))return true;
     return false;
@@ -330,7 +353,7 @@ function applicationEffectiveElementalResistanceOverrides(array $source, array $
             }
         }
         if($relevant===[])return $overrides;
-        $activeEffects=applicationActiveAttackEnhancements($source,[...$state,'attackEnhancements'=>$relevant],$sceneId);
+        $activeEffects=applicationActiveAttackEnhancements($source,$state,$sceneId);
     }
     $totals=[];
     foreach($activeEffects as $effect){
@@ -446,6 +469,36 @@ function applicationAdvanceEnhancementAtTurnEnd(array $effect, array $previous, 
         'lastTargetRound'=>$round, 'lastTurnSerial'=>(int) ($current['turnSerial'] ?? 0)];
 }
 
+function applicationFinishAttackEnhancements(array $effects, string $sceneId, array $tokens = []): array {
+    $remaining = [];
+    foreach ($effects as $effect) {
+        $expiry = $effect['expiry'] ?? '';
+        if (in_array($expiry, ['rests','long-rest'], true)) {
+            $remaining[] = $effect;
+            continue;
+        }
+        if (($effect['sceneId'] ?? '') !== $sceneId) {
+            // A preparation can follow a character from another scene.
+            if ($expiry !== 'combat-or-rest' || !array_filter($tokens,
+                static fn($token) => applicationEnhancementHolder($token) === ($effect['holder'] ?? ''))) $remaining[] = $effect;
+            continue;
+        }
+        $paused = applicationPauseBloodAssimilation($effect) ?? applicationPausePoisonEnhancement($effect)
+            ?? applicationPauseMixtureProtection($effect);
+        if ($paused !== null) $remaining[] = $paused;
+        elseif (($effect['mode'] ?? '') === 'immunity' && in_array($effect['family'] ?? '', ['poison','all-harm'], true)
+            && ($effect['remainingTurns'] ?? 0) > 0)
+            $remaining[] = [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0];
+        elseif (($effect['mode'] ?? '') === 'stats' && in_array($effect['abilityId'] ?? '',
+            ['ability-mania-experimental-mixture','ability-mania-experimental-mixture-lightning'], true)
+            && ($effect['remainingTurns'] ?? 0) > 0)
+            $remaining[] = [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0, 'lastRound'=>0];
+        elseif (($effect['mode'] ?? '') === 'mixture-irradiation' && ($effect['remainingTurns'] ?? 0) > 0) $remaining[] = $effect;
+        elseif (isset($effect['fixedArea'])) $remaining[] = [...$effect, 'combatId'=>'', 'lastRound'=>0];
+    }
+    return $remaining;
+}
+
 function applicationAdvanceAttackEnhancements(array $effects, string $sceneId, array $previous, array $initiative, bool $manual = false, array $tokens = []): array {
     if($manual){$remaining=[];foreach($effects as $effect){
         if (applicationIsBloodAssimilationEnhancement($effect)) { $remaining[] = $effect; continue; }
@@ -455,22 +508,7 @@ function applicationAdvanceAttackEnhancements(array $effects, string $sceneId, a
         $effect['remainingTurns']--;if($effect['remainingTurns']>0)$remaining[]=$effect;
     }return $remaining;}
     if (($previous['active'] ?? false) === true && ($initiative['active'] ?? false) !== true) {
-        $remaining=[];
-        foreach($effects as $effect) {
-            if(in_array($effect['expiry']??'',['rests','long-rest'],true)||$effect['sceneId']!==$sceneId&&!(($effect['expiry']??'')==='combat-or-rest'&&array_filter($tokens,static fn($token)=>applicationEnhancementHolder($token)===($effect['holder']??''))))$remaining[]=$effect;
-            elseif (($assimilation = applicationPauseBloodAssimilation($effect)) !== null) $remaining[] = $assimilation;
-            elseif (($poison = applicationPausePoisonEnhancement($effect)) !== null) $remaining[] = $poison;
-            elseif (($protection = applicationPauseMixtureProtection($effect)) !== null) $remaining[] = $protection;
-            elseif (($effect['mode'] ?? '') === 'immunity' && (in_array($effect['family'] ?? '', ['poison','all-harm'], true)) && $effect['remainingTurns'] > 0)
-                $remaining[] = [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0];
-            elseif (($effect['mode'] ?? '') === 'stats' && in_array($effect['abilityId'] ?? '',
-                ['ability-mania-experimental-mixture','ability-mania-experimental-mixture-lightning'], true)
-                && $effect['remainingTurns'] > 0)
-                $remaining[] = [...$effect, 'combatId'=>'', 'lastTurnSerial'=>0, 'lastTargetRound'=>0, 'lastRound'=>0];
-            elseif (($effect['mode'] ?? '') === 'mixture-irradiation' && $effect['remainingTurns'] > 0) $remaining[] = $effect;
-            elseif(isset($effect['fixedArea']))$remaining[]=[...$effect,'combatId'=>'','lastRound'=>0];
-        }
-        return $remaining;
+        return applicationFinishAttackEnhancements($effects, $sceneId, $tokens);
     }
     if (($initiative['active'] ?? false) === true && (($previous['active'] ?? false) !== true || ($previous['combatId'] ?? '') !== ($initiative['combatId'] ?? ''))) {
         $effects = array_map(static function (array $effect) use ($sceneId, $initiative): array {

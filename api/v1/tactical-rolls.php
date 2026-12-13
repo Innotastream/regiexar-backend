@@ -13,7 +13,7 @@ function applicationRollUppercase(string $value): string {
     ]);
 }
 
-function onlineStatFatigueDetails(array $source, string $statId, ?array $character = null): ?array {
+function onlineStatFatigueDetails(array $source, string $statId, ?array $character = null, mixed $timedBonus = 0): ?array {
     $fatigue = normalizeApplicationFatigue($source['fatigue'] ?? null);
     $current = $fatigue['current'];
     $maximum = $fatigue['max'];
@@ -23,14 +23,15 @@ function onlineStatFatigueDetails(array $source, string $statId, ?array $charact
     if ($index < 0 || !is_numeric($source['stats'][$index]['value'] ?? null)) return null;
     $effective = max(1, min(100, (int) $source['stats'][$index]['value']));
     $before = !unitUsesCharacterSheet($source) ? max(0,min(100,(int)$source['stats'][$index]['value'])) : ($effective > 0 ? min(100, $effective + $penalty) : null);
-    $key = substr($statId, strlen('character-stat-'));
+    $key = preg_replace('/^character-stat-/', '', $statId);
     if (is_array($character) && $character !== []) {
         $original = $key === 'mentalResistance'
             ? ($character['resources']['mentalResistance'] ?? $character['secret']['mentalResistance'] ?? null)
             : applicationCharacterStatTotal($character,$key);
         if (is_numeric($original)) $before = max(-1000000000,min(1000000000,(int)$original));
     }
-    return ['current' => $current, 'max' => $maximum, 'penalty' => $penalty, 'before' => $before];
+    return ['current' => $current, 'max' => $maximum, 'penalty' => $penalty, 'before' => $before,
+        ...(is_int($timedBonus) && $timedBonus !== 0 ? ['timedBonus' => $timedBonus] : [])];
 }
 
 function applicationD100Comparison(array $outcome): string {
@@ -49,10 +50,19 @@ function applicationD100Comparison(array $outcome): string {
         $penalty = (int) $fatigue['penalty'];
         $before = is_numeric($fatigue['before'] ?? null) ? (int) $fatigue['before'] : null;
         $level = (0 + ($fatigue['current'] ?? 0)) . '/' . (0 + ($fatigue['max'] ?? 150));
-        $parts[] = ($before === null ? 'fatigue ' . $level . ' : −' . $penalty . ' · seuil après fatigue ' . (int) ($outcome['baseThreshold'] ?? $threshold)
-            : 'seuil ' . $before . ' −' . $penalty . ' (fatigue ' . $level . ')')
-            . ($modifier !== 0 ? ' ' . $signed($modifier) : '') . ' = ' . $threshold
-            . ($before !== null && $before - $penalty + $modifier < 1 && $threshold === 1 ? ' (minimum 1)' : '');
+        $bonus = (int) ($fatigue['timedBonus'] ?? 0);
+        $base = (int) ($outcome['baseThreshold'] ?? $threshold);
+        $computed = $before === null ? null : $before + $bonus - $penalty;
+        // An older receipt may lack the temporary effects. Never infer them from a capped score.
+        if ($computed === null || max(1, min(100, $computed)) !== $base) {
+            $detail = 'fatigue ' . $level . ' : −' . $penalty . ' · seuil après fatigue ' . $base;
+        } else {
+            $detail = 'seuil ' . $before . ($bonus ? ' ' . $signed($bonus) . ' (effets)' : '') . ' −' . $penalty . ' (fatigue ' . $level . ')';
+            if ($computed !== $base && $modifier) $detail .= $base === 1 ? ' → 1 (minimum 1)' : ' → 100 (maximum 100)';
+        }
+        $uncapped = !$modifier && $computed !== null ? $computed : $base + $modifier;
+        $parts[] = $detail . ($modifier ? ' ' . $signed($modifier) : '') . ' = ' . $threshold
+            . ($uncapped < 1 && $threshold === 1 ? ' (minimum 1)' : ($uncapped > 100 && $threshold === 100 ? ' (maximum 100)' : ''));
     } else {
         $parts[] = $modifier !== 0
             ? 'seuil ' . (int) ($outcome['baseThreshold'] ?? 0) . ' ' . $signed($modifier) . ' = ' . $threshold
@@ -398,7 +408,8 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
         }
         $source['controllerPlayerId'] = onlineTokenControllerIdFromRecords($connection, $records, $source);
     } else {
-        $source = synchronizeOnlineCharacterToken(['characterId' => $characterId], $source);
+        $character = $source;
+        $source = synchronizeOnlineCharacterToken(['characterId' => $characterId], $character);
     }
     if ($frenzy && (!unitUsesCharacterSheet($source) || ($character['id'] ?? '') !== 'character-_YwcFjUB3yk_59Y7'
         || !in_array($tokenId, applicationDomainPayload($records, 'token-index:' . $sceneId)['order'] ?? [], true)
@@ -431,7 +442,8 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     applyOnlineD100ResultToRoll($rolled, $outcome);
     if ($outcome !== null && $spec['threshold'] !== null && $spec['kind'] !== 'luck') $outcome['resultCustomized'] = $spec['modifierMode'] === 'result';
     if ($outcome !== null && $spec['kind'] === 'stat') {
-        $fatigue = onlineStatFatigueDetails($source, (string) ($arguments['statId'] ?? ''), $character ?? null);
+        $row = applicationAbilityCastingStat($stats, (string) ($arguments['statId'] ?? ''));
+        $fatigue = onlineStatFatigueDetails($source, (string) ($row['id'] ?? ''), $character ?? null, $row['timedBonus'] ?? 0);
         if ($fatigue !== null) $outcome['fatigue'] = $fatigue;
     }
     $roll = onlineRollEntry($identity, $rolled, $spec['label'], (string) ($source['name'] ?? 'Personnage'), $outcome);

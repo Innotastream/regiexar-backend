@@ -184,6 +184,10 @@ try {
     questTestRefuses($db, $gm, [...$create, 'quest' => [...$base, 'title' => 'Different request']], 409,
         'The same receipt cannot acknowledge different work');
     $playerView = questBookView($db, $p1);
+    $gmTag = questBookView($db, $gm)['viewTag'];
+    $playerTag = $playerView['viewTag'];
+    questTestCheck(questBookView($db, $p1, $playerTag) === ['ok' => true, 'unchanged' => true, 'viewTag' => $playerTag]
+        && questBookView($db, $p3, $playerTag)['quests'] === [], 'Conditional read is scoped to the current reader');
     questTestCheck(!$playerView['canManage'] && $playerView['characters'] === [['id' => 'alpha', 'name' => 'Alpha']]
         && $playerView['quests'][0]['audience'] === ['alpha'] && !$playerView['quests'][0]['sharedWithAll']
         && !str_contains(json_encode($playerView), 'UNRELATED-PRIVATE-FIELD'),
@@ -203,6 +207,11 @@ try {
     questTestRefuses($db, $p1, [...$writePrivate, 'note' => [...$private, 'quote' => 'invented text']], 409, 'Fabricated selected text cannot anchor a note');
     $privateResult = questBookCommand($db, $p1, $writePrivate);
     $privateId = $privateResult['noteId'];
+    questTestCheck(questBookView($db, $p1, $privateResult['viewTag'])['unchanged'] === true,
+        'The immediate read after a write needs no second copy of the book');
+    questTestCheck(questBookView($db, $gm, $gmTag)['unchanged'] === true
+        && questBookView($db, $p1, $playerTag)['viewTag'] !== $playerTag,
+        'Only the author receives a new view on a private note, even with no change to the quest revision');
     $own = questTestEntry($privateResult, $id);
     questTestCheck($own['revision'] === 1 && $own['notes'][0]['mine'] && $own['notes'][0]['revision'] === 1
         && $own['notes'][0]['authorName'] === 'Alpha' && !array_key_exists('authorId', $own['notes'][0]),
@@ -215,6 +224,7 @@ try {
         'Knowing a private note ID gives a GM no edit access');
     $public = questBookCommand($db, $p2, questTestWrite('save-note', ['characterId' => 'beta', 'privacy' => 'public',
         'block' => 'other', 'quote' => 'près du seuil', 'text' => 'PUBLIC-FIXTURE-TEXT'], $id));
+    questTestCheck(questBookView($db, $gm, $gmTag)['viewTag'] !== $gmTag, 'Public annotations invalidate the visible view');
     questTestCheck(questTestEntry($public, $id)['notes'][0]['mine']
         && !questTestEntry(questBookView($db, $p1), $id)['notes'][0]['mine']
         && questTestEntry(questBookView($db, $gm), $id)['notes'][0]['text'] === 'PUBLIC-FIXTURE-TEXT',

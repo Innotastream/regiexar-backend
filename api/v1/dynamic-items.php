@@ -482,6 +482,10 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
             $token = $tokenFor($source['id']);
             $item['location'] = ['kind' => 'ground', 'sceneId' => $state['activeSceneId'], 'layerId' => $token['layerId'] ?? $state['map']['activeLayerId'] ?? 'ground', 'x' => $token['x'], 'y' => $token['y']];
         } elseif ($command === 'item.consume') {
+            if (!$isGm && !empty($state['tacticalSync']['paused'])) itemFailure('La table est temporairement verrouillée par le MJ.', 423);
+            if (!$isGm && array_key_exists('sceneId', $args) && $args['sceneId'] !== $state['activeSceneId']) itemFailure('La scène a changé.', 409);
+            if (($source['unitKind'] ?? '') === 'token' && $source['unitSceneId'] !== ($args['sceneId'] ?? $state['activeSceneId']))
+                itemFailure('Ce pion n’est plus sur cette scène. Rouvrez son inventaire.', 409);
             $template = applicationDefaultConsumableMarker(effectivePotionVesselTemplate($template, $item, $items), $item, $source);
             $drinksPoison = ($args['drink']??false)===true;
             $recipient = $source; $recipientToken = null;
@@ -503,7 +507,6 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
                 return ['items'=>normalizeItemStore($items),'result'=>$result,'activeState'=>$state];
             } elseif (!empty($args['targetTokenId']) && $args['targetTokenId'] !== ($args['tokenId'] ?? null)) {
                 if (!itemCanBeAdministered($template)) itemFailure('Cet objet ne s’administre pas directement à un autre pion.', 400);
-                if (!empty($state['tacticalSync']['paused']) && !$isGm) itemFailure('La table est temporairement verrouillée par le MJ.', 423);
                 if (($args['sceneId'] ?? '') !== $state['activeSceneId']) itemFailure('La scène a changé.', 409);
                 $carrier = $tokenFor($source['id']);
                 if ($args['targetTokenId'] !== $carrier['id']) {
@@ -515,12 +518,13 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
                     $recipient = $character(unitIdForToken($target));
                 }
             }
+            $potionHealingAllowed = $template['kind'] !== 'potion' || !applicationTraditionalHealingOnly($recipient, $state);
+            if (!$potionHealingAllowed && applicationPotionOnlyHeals($template)) itemFailure(XAR_POTION_HEALING_BLOCKED, 409);
             $markerOnly = array_column($template['active']['effects'] ?? [], 'kind') === ['rest-marker'];
             $markerLabel = ($item['name'] ?? '') ?: $template['name'];
             if ($markerOnly) $template['name'] = $markerLabel;
             $itemEnhancement=$markerOnly?null:applicationItemUseEnhancement($state,$template,$source['id']);applicationAssertExpectedItemEnhancement($args,$itemEnhancement);applicationPreflightItemEnhancement($template['active']??null,$itemEnhancement);
             if(isset($template['active'])){
-                if(!empty($state['tacticalSync']['paused'])&&!$isGm)itemFailure('La table est temporairement verrouillée par le MJ.',423);
                 if(($args['sceneId']??'')!==$state['activeSceneId'])itemFailure('La scène a changé.',409);$token=null;foreach($state['map']['tokens']??[] as $t)if(unitIdForToken($t)===$source['id']&&(!isset($args['tokenId'])||$args['tokenId']===$t['id'])&&($t['layerId']??'ground')===($state['map']['activeLayerId']??'ground')){$token=$t;break;}
                 $result=applicationApplyActiveItem($state,$template,$recipient,$recipientToken??$token,$identity,[...$context,'itemEnhancement'=>$itemEnhancement,'sourceTokenId'=>$args['tokenId']??'','restMarkerLabel'=>$markerLabel]);applicationConsumeItemUseEnhancement($state,$itemEnhancement);if(!emptyPotionVessel($item,$template))$item['location']=['kind'=>'consumed','characterId'=>$source['id']];$item['revision']++;$items['instances'][$index]=$item;
                 return ['items'=>normalizeItemStore($items),'result'=>['item'=>$item,...$result],...($markerOnly?[]:['characterPatch'=>['id'=>$recipient['id'],'resources'=>$recipient['resources'],'fatigue'=>$recipient['fatigue']??['current'=>0,'max'=>150],'conditions'=>$recipient['conditions']??[]]]),'activeState'=>$state];
@@ -530,7 +534,7 @@ function applyDynamicItemCommand(array $state, array $identity, string $command,
             $protectedRecipient = $recipientToken ?? $recipient;
             $negativeImmune = applicationHasAllHarmImmunity($protectedRecipient, $state, $state['activeSceneId']);
             foreach (['hp', 'mana'] as $resource) {
-                if ($resource === 'hp' && $template['potion']['hp'] > 0 && applicationTraditionalHealingOnly($recipient, $state)) continue;
+                if ($resource === 'hp' && $template['potion']['hp'] > 0 && !$potionHealingAllowed) continue;
                 if ($template['potion'][$resource] < 0 && ($resource === 'mana' ? $negativeImmune
                     : applicationHasMixtureDamageImmunity($protectedRecipient, $state, $state['activeSceneId']))) continue;
                 $resources[$resource] = max($resource === 'hp' ? -1000000000 : 0, min($resources[$resource === 'hp' ? 'maxHp' : 'maxMana'] ?? 0, ($resources[$resource] ?? 0) + $template['potion'][$resource]*($itemEnhancement['multipliers']['healing']??1)));
@@ -674,6 +678,12 @@ function onlineItemCommand(PDO $connection, array &$records, array &$pending, ar
     }
     $records = array_replace($records, applicationDomainRecords($connection, ['items', 'devices', 'scene-index']), applicationDomainRecordsByPrefix($connection, 'character:'));
     $sceneId = $isGm && itemId($args['sceneId'] ?? null) ? $args['sceneId'] : onlineActiveSceneId($table);
+    if ($isGm && !isset($args['sceneId']) && isset($args['useId'])
+        && in_array($command, ['item.defenses.select','item.trap.resolve','item.opposition','item.opposition.validate'], true)) {
+        $workingScene = $table['gmContexts'][$identity['id']]['workingSceneId'] ?? null;
+        if (itemId($workingScene)) $sceneId = $workingScene;
+    }
+    $privateScene = $isGm && $sceneId !== onlineActiveSceneId($table);
     $records = array_replace($records, applicationDomainRecords($connection, ['map:' . $sceneId,'initiative:'.$sceneId]));
     $records = onlineSceneTokenRecords($connection, $sceneId, $records);
     $map = applicationDomainPayload($records, 'map:' . $sceneId); $map['tokens'] = onlineSceneTokensForLights($connection, $records, $pending, $sceneId);
@@ -733,12 +743,15 @@ function onlineItemCommand(PDO $connection, array &$records, array &$pending, ar
     }
     if(isset($applied['activeState'])){
         $token=null;foreach($state['map']['tokens']??[] as $t)if(unitIdForToken($t)===($args['characterId']??'')){$token=$t;break;}
-        foreach($applied['result']['messages']??[] as $message){$cue=['version'=>1,'trigger'=>'completed','sound'=>null,'visual'=>[...$message,'version'=>1,'kind'=>'message']];appendApplicationAbilityCueEvent($state,$cue,$sceneId,$token['layerId']??'ground',$token['id']??'');}
+        foreach($applied['result']['messages']??[] as $message){$cue=['version'=>1,'trigger'=>'completed','sound'=>null,'visual'=>[...$message,'version'=>1,'kind'=>'message']];appendApplicationAbilityCueEvent($state,$cue,$sceneId,$token['layerId']??'ground',$token['id']??'',$privateScene?'gm':'public');}
         // Keep resources/conditions already queued above while flushing authoritative effects.
         foreach($state['characters'] as $i=>$c)if(isset($pending['character:'.$c['id']]['payload']))$state['characters'][$i]=$pending['character:'.$c['id']]['payload'];
         foreach($state['map']['tokens'] as $i=>$t)if(isset($pending[onlineTokenDomainKey($sceneId,$t['id'])]['payload']))$state['map']['tokens'][$i]=$pending[onlineTokenDomainKey($sceneId,$t['id'])]['payload'];
         onlineDeviceFlush($state,$records,$pending);
-        foreach ($applied['result']['rolls'] ?? [] as $roll) onlineAppendAbilityEffectRoll($records, $pending, $roll);
+        foreach ($applied['result']['rolls'] ?? [] as $index => $roll) {
+            if ($privateScene) $applied['result']['rolls'][$index] = $roll = onlinePrivateSceneRoll($roll, $sceneId);
+            onlineAppendAbilityEffectRoll($records, $pending, $roll);
+        }
         foreach(legacyStateToDomains($state) as $k=>$p)if(str_starts_with($k,'map:')&&dsCanonical($pending[$k]['payload']??applicationDomainPayload($records,$k))!==dsCanonical($p))queueOnlineDomainUpsert($pending,$records,$k,$p);
     }
     if($command==='item.opposition'){foreach($state['map']['tokens']??[]as$target)if(($target['id']??'')===($args['targetTokenId']??''))foreach($applied['result']['rolls']as&$r)onlineAwardNaturalJoker($connection,$records,$pending,$target,$r,$r['outcome']??null,$sceneId);unset($r);}

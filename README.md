@@ -1,3 +1,7 @@
+## Candidat backend 0.19.45 pour le client 4.6.0 — 14 décembre 2026
+
+La transition accepte les clients 4.5.8, 4.5.9 et 4.6.0. Les sessions du backend 0.19.44 restent actives et le schéma reste en version 34. Le Livre de Quête peut répondre sans renvoyer les contenus inchangés à chaque lecture. Les anciens clients continuent de recevoir le contenu complet autorisé. Cette version corrige aussi les seuils de jets, les durées des effets, les potions sur les scènes privées et le solde apparent après un vol.
+
 ## Candidat backend 0.19.44 pour le client 4.5.9 — 13 décembre 2026
 
 La transition admet les clients 4.5.8 et 4.5.9 et annonce 4.5.9 comme mise à jour. La génération 0.19.44 conserve les sessions du backend 0.19.43. Les commandes de jeu appliquent les nouveaux passifs, l’ingestion du poison et les effets configurés des nouveaux objets. Les jets confirmés sont conservés dans la Régie lorsque Discord ne confirme pas leur transmission.

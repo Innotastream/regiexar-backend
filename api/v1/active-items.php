@@ -12,6 +12,18 @@ require_once __DIR__.'/elemental-resistances.php';
 require_once __DIR__.'/weapon-turn-limits.php';
 require_once __DIR__.'/poison-runtime.php';
 
+const XAR_POTION_HEALING_BLOCKED = 'Circuit magique détruit : cette potion ne peut pas lui rendre de PV.';
+function applicationPotionOnlyHeals(array $template): bool {
+    if ($template['kind'] !== 'potion') return false;
+    // Active effects replace the fixed deltas, including inside a reusable vessel.
+    if (isset($template['active'])) {
+        $effects = $template['active']['effects'];
+        return $effects !== [] && !array_filter($effects, static fn($effect) => $effect['kind'] !== 'heal-max-die');
+    }
+    $potion = $template['potion'];
+    return $potion['hp'] > 0 && $potion['mana'] === 0 && $potion['fatigue'] === 0;
+}
+
 function activeItemTag(mixed $v):bool{return is_string($v)&&preg_match('/^[a-z][a-z0-9-]{0,59}$/D',$v)===1;}
 function activeItemInt(mixed $v,int $min,int $max):bool{return is_int($v)&&$v>=$min&&$v<=$max;}
 function activeItemStats():array{return [...array_keys(applicationStatLabels()),'mentalResistance','initiativeBonus'];}

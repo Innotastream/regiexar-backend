@@ -111,9 +111,17 @@ function walletCanonicalCoins(array $coins): array
     return walletCoinsForValue(walletCoinValue($coins));
 }
 
+// A secret theft can leave the known balance above the physical balance.
+// Cap the estimate independently, without turning a credit into a count.
+function walletKnownBalance(int $value): array
+{
+    return walletCoinsForValue(min($value, walletCoinValue(XAR_WALLET_CAPACITY)));
+}
+
 function walletCanonicalState(array $state): array
 {
-    foreach (['actual', 'coins', 'counterfeit'] as $balance) $state[$balance] = walletCanonicalCoins($state[$balance]);
+    foreach (['actual', 'counterfeit'] as $balance) $state[$balance] = walletCanonicalCoins($state[$balance]);
+    $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']));
     foreach (['pendingDeposit', 'lastDeposit'] as $entry) {
         if (isset($state[$entry]['coins'])) $state[$entry]['coins'] = walletCanonicalCoins($state[$entry]['coins']);
     }
@@ -241,7 +249,7 @@ function walletEmergencyBalances(PDO $connection, array $identity): object
     $wallets = [];
     foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $state = jsonColumn($row['wallet_payload'], walletInitialState());
-        $wallets[substr($row['domain_key'], strlen('character:'))] = ['coins' => walletCanonicalCoins($state['coins'])];
+        $wallets[substr($row['domain_key'], strlen('character:'))] = ['coins' => walletKnownBalance(walletCoinValue($state['coins']))];
     }
     return (object) $wallets;
 }
@@ -254,7 +262,7 @@ function walletCredit(array &$state, array $coins): void
         throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
     }
     $state['actual'] = walletCoinsForValue($actual);
-    $state['coins'] = walletCoinsForValue(walletCoinValue($state['coins']) + $credit);
+    $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']) + $credit);
 }
 
 function walletApplyAction(array &$state, string $action, array $coins, ?string $decisionId,
@@ -268,12 +276,8 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
             $capacity = walletCoinValue(XAR_WALLET_CAPACITY);
             $allowance = walletCoinValue(walletRefillAllowance(normalizeApplicationFortune($character['fortune'] ?? null)));
             $actual = walletCoinValue($state['actual']);
-            $known = walletCoinValue($state['coins']);
             $physicalCredit = min($allowance, max(0, $capacity - $actual));
-            // A secret theft may leave the known balance closer to capacity.
-            $visibleCredit = min($physicalCredit, max(0, $capacity - $known));
-            $state['actual'] = walletCoinsForValue($actual + $physicalCredit);
-            $state['coins'] = walletCoinsForValue($known + $visibleCredit);
+            if ($physicalCredit > 0) walletCredit($state, walletCoinsForValue($physicalCredit));
             break;
         case 'credit':
             walletCredit($state, $coins);
@@ -306,7 +310,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
             }
             $state['pendingCount'] = null;
             if ($action === 'approve-count') {
-                $state['coins'] = $state['actual'];
+                $state['coins'] = walletKnownBalance(walletCoinValue($state['actual']));
                 $state['countedAt'] = $now;
             }
             break;

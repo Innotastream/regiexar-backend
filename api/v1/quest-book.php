@@ -326,13 +326,21 @@ function questBookReadEntries(PDO $connection): array
     return array_map(static fn(string $json): array => json_decode($json, true, 32, JSON_THROW_ON_ERROR), $records);
 }
 
-function questBookView(PDO $connection, array $identity): array
+// Always recheck permissions first. Hash the visible data only, before adding any command receipt.
+function questBookResponse(array $result, array $identity, string $since = ''): array
+{
+    $viewTag = hash('sha256', json_encode([$identity['id'], $identity['effective_mode'] ?? '', $result],
+        JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    return $since === $viewTag ? ['ok' => true, 'unchanged' => true, 'viewTag' => $viewTag] : [...$result, 'viewTag' => $viewTag];
+}
+
+function questBookView(PDO $connection, array $identity, string $since = ''): array
 {
     $connection->beginTransaction();
     try {
         $result = questBookProjection(questBookReadEntries($connection), questBookCharacterRoster($connection), $identity);
         $connection->commit();
-        return $result;
+        return questBookResponse($result, $identity, $since);
     } catch (Throwable $error) {
         if ($connection->inTransaction()) $connection->rollBack();
         throw $error;
@@ -816,7 +824,7 @@ function questBookCommand(PDO $connection, array $identity, array $command): arr
         }
         $result = questBookProjection(questBookReadEntries($connection), $roster, $identity);
         $connection->commit();
-        return [...$result, 'questId' => $questId, ...($noteId !== null ? ['noteId' => $noteId] : []),
+        return [...questBookResponse($result, $identity), 'questId' => $questId, ...($noteId !== null ? ['noteId' => $noteId] : []),
             ...($blockId !== null ? ['blockId' => $blockId] : [])];
     } catch (Throwable $error) {
         if ($connection->inTransaction()) $connection->rollBack();
@@ -898,7 +906,7 @@ function serveQuestBook(PDO $connection, string $method, bool $headOnly): never
     try {
         $result = $method === 'POST'
             ? questBookCommand($connection, $identity, readJsonBody(1024 * 1024))
-            : questBookView($connection, $identity);
+            : questBookView($connection, $identity, is_string($_GET['since'] ?? null) ? $_GET['since'] : '');
         sendJson(200, $result, $headOnly);
     } catch (QuestBookError $error) {
         sendError($error->status, $error->getMessage(), $error->reason);

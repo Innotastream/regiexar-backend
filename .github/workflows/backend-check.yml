@@ -261,6 +261,7 @@ jobs:
           php tests/mist-vision-casting.php
           php tests/perfidious-poison-contact.php
           php tests/potion-vessels.php
+          php tests/wallet-capacity.php
           php tests/potion-catalog.php
           php tests/consumable-ingestion.php
           php tests/super-potion.php

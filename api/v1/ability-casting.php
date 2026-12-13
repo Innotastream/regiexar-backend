@@ -239,6 +239,7 @@ function applicationAbilityCastingPlan(array $ability, array $source, string $sc
         'reducedFailureEnabled' => ($initiative['active']??false)===true && $statId !== '' && ($ability['reducedFailureCooldown'] ?? false) === true,
         'reducedFailureFatigueRefund' => $statId !== '' && ($ability['reducedFailureCooldown'] ?? false) === true,
         'statId' => $statId, 'statLabel' => (string) ($stat['label'] ?? ''),
+        ...(!empty($stat['timedBonus']) ? ['timedBonus' => $stat['timedBonus']] : []),
         ...($bestStat ? ['bestStat'=>true] : []), 'threshold' => $stat === null ? null : max(0, min(100, (int) $stat['value']))];
 }
 
@@ -319,7 +320,7 @@ function onlineAbilityCastingRoll(array $plan, array $source, array $identity, a
     if(!empty($plan['manualD100']))$outcome=applicationManualD100Outcome((int)$rolled['rawD100'],'pending',!empty($plan['criticalFailureAsFailure']));
     applyOnlineD100ResultToRoll($rolled, $outcome);
     if ($outcome !== null) {
-        $fatigue = onlineStatFatigueDetails($source, (string) $plan['statId'], $character);
+        $fatigue = onlineStatFatigueDetails($source, (string) $plan['statId'], $character, $plan['timedBonus'] ?? 0);
         if ($fatigue !== null) $outcome['fatigue'] = $fatigue;
     }
     if ($outcome !== null) {

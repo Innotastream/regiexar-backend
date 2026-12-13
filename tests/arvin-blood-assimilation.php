@@ -82,6 +82,25 @@ assertAssimilation(($badge['durationLabel'] ?? '') === 'Jusqu’à désactivatio
 $rows = array_column($visible['stats'], null, 'id');
 assertAssimilation((int) $rows['character-stat-intelligence']['value'] === 60 && $rows['character-stat-intelligence']['timedBonus'] === 10
     && $db->payload($characterKey)['stats']['intelligence'] === 50, 'Jet et présentation lisent le score bonifié sans modifier la fiche.');
+$withoutPawn = fixture();
+$withoutPawn->domains = $db->domains;
+unset($withoutPawn->domains[$tokenKey]);
+$withoutPawn->put('token-index:scene-one', ['order'=>['token-monster']]);
+foreach ([$db, $withoutPawn] as $context) foreach ([false, true] as $gm) {
+    $sheetRoll = runCommand($context, 'token.roll', ['requestId'=>'assimilation-stat-'.randomToken(20),
+        'sceneId'=>'scene-one', 'layerId'=>'ground', 'characterId'=>$arvinId, 'kind'=>'stat', 'statId'=>'character-stat-intelligence'],
+        $gm, $gm ? 'account-gm' : 'account-player');
+    assertAssimilation($sheetRoll->status === 200 && $sheetRoll->body['roll']['outcome']['threshold'] === 60,
+        'Le jet de la fiche bénéficie du bonus même sans pion.');
+}
+$withoutPawnState = domainsToApplicationState($withoutPawn->domains, $withoutPawn->revision);
+$projection = publicPlayerState($withoutPawnState, ['id'=>'account-player'], [])['attackEnhancements'];
+assertAssimilation(count($projection) === 1 && $projection[0]['bonuses'] === ['intelligence'=>10]
+    && !array_diff(array_keys($projection[0]), ['holder','sceneId','mode','bonuses','turns','remainingTurns']),
+    'Sans pion, seul le bonus nécessaire au calcul est transmis au propriétaire.');
+assertAssimilation(publicPlayerState($withoutPawnState, ['id'=>'other'], [])['attackEnhancements'] === []
+    && publicPlayerState($withoutPawnState, ['id'=>'account-player'], [], true)['attackEnhancements'] === [],
+    'Le bonus personnel sans pion reste privé.');
 $replay = runCommand($db, 'ability.use', $body);
 assertAssimilation($replay->body['deduplicated'] === true && $replay->body['roll']['id'] === $cast->body['roll']['id'], 'Le reçu conserve le même jet.');
 assertAssimilation($replay->body['bloodAssimilation']['effectId'] === $buff['id'] && $effects() === [$buff], 'Le reçu reprend le même bonus.');

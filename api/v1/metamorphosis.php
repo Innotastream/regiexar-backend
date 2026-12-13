@@ -29,6 +29,8 @@ function applicationSetMorphTokens(array &$state, array $ids, array $transformat
                 $token['image'] = $character['portrait'] ?? $character['image'] ?? null;
             }
             $token['characterId'] = $characterId; $token['transformation'] = $transformation;
+            if (array_key_exists('passiveAbilities', $character)) $token['passiveAbilities'] = $character['passiveAbilities'];
+            else unset($token['passiveAbilities']);
             if($condition!==''){$token['conditions']=$character['conditions']??applicationAddArbitratedCondition($token,$condition);$token['condition']=implode(', ',$token['conditions']);}
             foreach (['hp', 'maxHp', 'mana', 'maxMana'] as $field) $token[$field] = $character['resources'][$field] ?? 0;
         } unset($token); return $tokens;

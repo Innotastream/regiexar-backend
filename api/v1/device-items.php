@@ -66,6 +66,8 @@ function copyUnitInventory(array $state,array $source,array $target,callable $id
     $unit=[...$target,'id'=>$targetId,'abilities'=>$target['abilities']??[]];$itemIds=[];$itemMap=[];
     foreach($inventory as $item){
         $copy=[...$item,'id'=>$id('item'),'revision'=>1,'location'=>['kind'=>'inventory','characterId'=>$targetId]];
+        // Only approved contents belong to the stock. A request is tied to one vessel.
+        unset($copy['vesselRequest']);
         $state['items']['instances'][]=$copy;$itemIds[]=$copy['id'];$itemMap[$item['id']]=$copy['id'];rememberLinkedItemStock($state['items'],$unit,$copy['templateId']);
         foreach($state['devices']['devices']??[] as $device)if(($device['itemId']??'')===$item['id']){
             if(count($state['devices']['devices'])>=1000)itemFailure('Le registre des dispositifs est plein.',429);

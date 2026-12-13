@@ -116,6 +116,7 @@ function onlineGenericStatDuelRoll(PDO $connection, array &$records, array &$pen
         && applicationStatDuelNeedsContext($statId, $opponent);
     $plan = ['sceneId'=>$sceneId,'label'=>$duelLabel,'statId'=>$statId,'statLabel'=>$perception ? 'Perception' : $stat['label'],
         'threshold'=>max(0,min(100,(int)$stat['value'])),
+        ...(!empty($stat['timedBonus']) ? ['timedBonus'=>$stat['timedBonus']] : []),
         'criticalFailureAsFailure'=>applicationRollCriticalFailureProtected($source,
             onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId)];
     $rollArguments = array_intersect_key($arguments, array_fill_keys(['rollMode','modifier','modifierMode','useJoker'],true));

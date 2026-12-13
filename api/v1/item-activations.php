@@ -39,6 +39,12 @@ function itemUseTargets(array $state,array $active,array $source,array $args,arr
  $targets=$mode==='area'?array_values(array_filter(onlineDamageAreaTargets($map['tokens'],$point,$map,(float)$active['targeting']['radiusCells'],($active['targeting']['origin']??'')==='source',80),$valid)):[$target];
  if((!$targets&&!applicationHasArmorReductionZone($active))||count($targets)>100)itemFailure('La zone ne touche aucune unité ou contient trop d’unités.',409);return $targets;
 }
+function applicationEligiblePotionTargets(array $state, array $template, array $targets): array {
+    if (!$targets || !applicationPotionOnlyHeals($template)) return $targets;
+    $eligible = array_filter($targets, static fn($token) => !applicationTraditionalHealingOnly(unitById($state, unitIdForToken($token)), $state));
+    if (!$eligible) itemFailure(XAR_POTION_HEALING_BLOCKED, 409);
+    return array_values($eligible);
+}
 function finishItemUse(array &$state,array &$items,array $use,array $actor,array $context):array {
  $ii=-1;$template=null;foreach($items['instances'] as $i=>$item)if($item['id']===$use['itemId']){$ii=$i;break;}if($ii<0)itemFailure('Cet objet n’existe plus.',409);$item=$items['instances'][$ii];
  foreach($items['templates'] as $t)if($t['id']===$item['templateId']){$template=effectivePotionVesselTemplate($t,$item,$items);break;}
@@ -47,6 +53,7 @@ function finishItemUse(array &$state,array &$items,array $use,array $actor,array
  $resolvedTemplate=$template;$resolvedTemplate['active']['targeting']=applicationEnhancedItemTargeting($template['active'],$use['itemEnhancement']??null);
  $result=['used'=>true,'itemName'=>$template['name'],'rolls'=>[],'messages'=>[],'healing'=>0,'damage'=>0,...(isset($use['itemEnhancement'])?['itemEnhancement'=>$use['itemEnhancement']]:[])];$targets=[];
  foreach($use['targets'] as $entry)if($entry['status']==='affected'){$token=null;foreach($state['map']['tokens'] as $t)if($t['id']===$entry['tokenId']&&($t['layerId']??'ground')===$use['layerId']){$token=$t;break;}if(!$token)itemFailure('Une cible a quitté ce niveau. Annulez puis relancez l’objet.',409);$targets[]=$token;}
+ $targets = applicationEligiblePotionTargets($state, $template, $targets);
  $summons=array_values(array_filter($template['active']['effects'],static fn($e)=>$e['kind']==='summon'));foreach($summons as $a){$found=false;foreach($state['tokenLibrary']??[] as $model)if($model['id']===$a['templateId'])$found=true;if(!$found)itemFailure('Le modèle de cette invocation n’existe plus dans le bestiaire.',409);}
  if($summons)validateItemSummonPlacement($state,$summons,$use['summonPoint']??$use['sourcePoint']);
  $zoneEffects=array_filter($template['active']['effects'],static fn($e)=>($e['kind']??'')==='armor-reduction'&&($e['scope']??'target')==='zone');
@@ -88,6 +95,7 @@ function applyItemUseCommand(array &$state,array &$items,array $actor,string $co
   $targets=count($summons)===count($active['effects'])?[]:itemUseTargets($state,$resolvedActive,$source,$args,$context);
   $areaPoint=null;if(applicationHasArmorReductionZone($active)){$layer=$state['map']['activeLayerId']??'ground';$areaPoint=applicationAreaTargetPoint(($active['targeting']['origin']??'')==='source'?applicationTokenSpatialFootprint($source,$state['map']):($args['targetPoint']??null),$layer);if($areaPoint===null)itemFailure('Choisissez un centre de zone sur le niveau courant.',409);if(!array_filter($active['effects'],static fn($e)=>$e['kind']!=='summon'&&$e['kind']!=='arbitration-zone'&&!(($e['kind']??'')==='armor-reduction'&&($e['scope']??'target')==='zone')))$targets=[];}
   if($item['location']['kind']==='ground'&&!is_bool($args['opposed']??null))itemFailure('Choisissez avec ou sans opposition.',400);$selectDefenses=($active['targeting']['mode']??'')==='area'&&count($targets)>0&&(bool)array_filter($active['effects'],static fn($e)=>in_array($e['kind'],['damage','dot','condition','armor-reduction'],true)&&($e['scope']??'')!=='zone'&&($e['timing']??'')!=='on-hit')&&(!$gm||!is_bool($args['opposed']??null));$opposed=$selectDefenses||($args['opposed']??false)===true&&count($targets)>0;
+  if ($opposed) $targets = applicationEligiblePotionTargets($state, $template, $targets);
   if($opposed&&count($items['pendingUses'])>=100)itemFailure('Traitez les activations d’objets en attente.',429);
   $use=['id'=>($context['id'])('item-use'),'itemId'=>$item['id'],'itemRevision'=>$item['revision'],'sceneId'=>$state['activeSceneId'],'layerId'=>$state['map']['activeLayerId']??'ground','name'=>$template['name'],'definition'=>$active,...($itemEnhancement?['itemEnhancement'=>$itemEnhancement]:[]),'sourceTokenId'=>$source['id'],'sourceUnitId'=>$args['characterId']??'','controllerAccountId'=>$gm?'':$actor['id'],'sourcePoint'=>['x'=>$source['x']??null,'y'=>$source['y']??null,'layerId'=>$source['layerId']??'ground'],...($point?['summonPoint'=>$point]:[]),...($areaPoint?['areaPoint'=>$areaPoint]:[]),'phase'=>$selectDefenses?'defense-selection':'opposition','accountId'=>$actor['id'],'role'=>$actor['role'],'targets'=>array_map(static fn($t)=>['tokenId'=>$t['id'],'status'=>$opposed?'pending':'affected'],$targets)];
   foreach($targets as $t)if(str_starts_with($t['id'],'item-owner-'))itemFailure('Placez le pion de cette unité pour cette action.',409);

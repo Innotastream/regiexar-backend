@@ -630,7 +630,7 @@ if (is_array($deduplicatedAttack)) {
     }
     applyOnlineD100ResultToRoll($hitRolled, $hitOutcome);
     if ($hasCastingCheck && $hitOutcome !== null) {
-        $fatigue = onlineStatFatigueDetails($source, (string) ($stat['id'] ?? ''), $sourceCharacter);
+        $fatigue = onlineStatFatigueDetails($source, (string) ($stat['id'] ?? ''), $sourceCharacter, $stat['timedBonus'] ?? 0);
         if ($fatigue !== null) $hitOutcome['fatigue'] = $fatigue;
     }
     if ($castingPlan === null && $chainGate === null) onlineRecordCharacterLuckD100($connection, $records, $pending, $identity, $characterId, $hitRolled);

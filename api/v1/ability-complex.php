@@ -223,7 +223,7 @@ function onlineBloodSphereAttackHit(PDO $connection, array &$records, array &$pe
     $characterId = applicationAbilityCastingOwner($source)['characterId'];
     $sheet = $characterId === '' ? null : ($pending['character:' . $characterId]['payload']
         ?? applicationDomainPayload($records, 'character:' . $characterId));
-    $fatigue = onlineStatFatigueDetails($source, $stat['id'], $sheet);
+    $fatigue = onlineStatFatigueDetails($source, $stat['id'], $sheet, $stat['timedBonus'] ?? 0);
     if ($fatigue !== null) $outcome['fatigue'] = $fatigue;
     $roll = onlineRollEntry($identity, $rolled, $attack['attackName'] . ' · ' . $stat['label'], $attack['sourceName'], $outcome);
     $roll = onlineAbilityRollVisibility($roll, $source, $identity, $attack['visibility'] === 'public', $sceneId, $source['id']);

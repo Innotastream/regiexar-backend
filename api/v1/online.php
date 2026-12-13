@@ -1684,10 +1684,12 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
         'armorReductionZones' => $paused ? [] : applicationPublicArmorReductionZones($fullState['attackEnhancements'] ?? [],$visibleSceneId,$visibleLayerId,static fn($x,$y)=>!$strictPointIsHidden($x,$y)),
         ...($enchantedWeapons!==[]?['enchantedWeaponVisuals'=>$enchantedWeapons]:[]),
         ...($movementEffectZones!==[]?['movementEffectZones'=>$movementEffectZones]:[]),
-        'attackEnhancements' => array_values(array_map(static fn(array $effect):array=>applicationPublicOverdriveEffect($effect,!$streamPov&&(in_array(str_replace('character:','',$effect['holder']??''),array_column($myCharacters,'id'),true)||isset($ownedVisibleIds[$effect['targetTokenId']??'']))),array_filter($fullState['attackEnhancements'] ?? [], static fn(array $effect): bool =>
+        'attackEnhancements' => [
+            ...($streamPov || $paused ? [] : applicationUnplacedSheetBonuses($fullState['attackEnhancements'] ?? [], $myCharacters, $sourceTokensById, $visibleSceneId)),
+            ...array_values(array_map(static fn(array $effect):array=>applicationPublicOverdriveEffect($effect,!$streamPov&&(in_array(str_replace('character:','',$effect['holder']??''),array_column($myCharacters,'id'),true)||isset($ownedVisibleIds[$effect['targetTokenId']??'']))),array_filter($fullState['attackEnhancements'] ?? [], static fn(array $effect): bool =>
             in_array($effect['expiry']??'',['rests','long-rest','combat-or-rest'],true)
                 ? (in_array($effect['expiry']??'',['long-rest','combat-or-rest'],true)&&in_array(str_replace('character:','',$effect['holder']??''),array_column($myCharacters,'id'),true))|| (bool)array_filter($map['tokens']??[],static fn($t)=>applicationEnhancementHolder($t)===($effect['holder']??'')&&(($visibleTokenDetails[$t['id']]??false)||isset($ownedVisibleIds[$t['id']])))
-                : ($effect['sceneId'] ?? '') === $visibleSceneId && (($visibleTokenDetails[$effect['targetTokenId'] ?? ''] ?? false) || isset($ownedVisibleIds[$effect['targetTokenId'] ?? '']))))),
+                : ($effect['sceneId'] ?? '') === $visibleSceneId && (($visibleTokenDetails[$effect['targetTokenId'] ?? ''] ?? false) || isset($ownedVisibleIds[$effect['targetTokenId'] ?? ''])))))],
         'nextAttackGuards' => array_values(array_map(static fn(array $guard): array => publicOnlineAttackProjectionFields($guard,
             ['id', 'sceneId', 'targetTokenId', 'label', 'percent', 'trigger', 'persistent','effectId','budget','lifecycle','damageTypes','stackGroup','armorStacking']),
             array_filter($fullState['nextAttackGuards'] ?? [], static fn(array $guard): bool => ($guard['sceneId'] ?? '') === $visibleSceneId
@@ -6536,7 +6538,8 @@ function synchronizeOnlineCharacterToken(array $token, array $character, ?array 
     if (unitUsesCharacterSheet($token)) $token['specialSuccessStock'] = normalizeSpecialSuccessStock($character['specialSuccessStock'] ?? 0);
     if(array_key_exists('honorificTitles',$character)||array_key_exists('honorificTitle',$token))$token['honorificTitle']=applicationDisplayedHonorificTitle($character);
     if(array_key_exists('fortune',$character)||array_key_exists('fortune',$token))$token['fortune']=normalizeApplicationFortune($character['fortune']);
-    if(array_key_exists('passiveAbilities',$character))$token['passiveAbilities']=applicationPassiveAbilities($character['passiveAbilities']);
+    if (array_key_exists('passiveAbilities', $character)) $token['passiveAbilities'] = applicationPassiveAbilities($character['passiveAbilities']);
+    else unset($token['passiveAbilities']);
     $token['healthOverride'] = onlineManualDeath($character) ? 'dead' : null;
     $token['conditions'] = normalizeOnlineConditions($character['conditions'] ?? []);
     $token['condition'] = implode(', ', $token['conditions']);
@@ -7008,7 +7011,7 @@ function onlinePerformAttackOpposition(
                 $outcome = $joker?applicationSpecialSuccessOutcome($threshold):classifyOnlineD100Outcome($rolled['rawD100'] ?? null, $threshold, $thresholdModifier, $resultModifier, true, true,applicationRollCriticalFailureProtected($target,$pending['activity']['payload']??applicationDomainPayload($records,'activity'),$attackSceneId));
                 applyOnlineD100ResultToRoll($rolled, $outcome);
                 if ($outcome !== null) {
-                    $fatigue = onlineStatFatigueDetails($target, (string) ($stats[$statIndex]['id'] ?? ''), $targetCharacter ?? null);
+                    $fatigue = onlineStatFatigueDetails($target, (string) ($stats[$statIndex]['id'] ?? ''), $targetCharacter ?? null, $stats[$statIndex]['timedBonus'] ?? 0);
                     if ($fatigue !== null) $outcome['fatigue'] = $fatigue;
                 }
                 $statLabel = substr(trim((string) ($stats[$statIndex]['label'] ?? 'Statistique')), 0, 120);
@@ -8381,8 +8384,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                 if ($character === [] || ($character['ownerPlayerId'] ?? null) !== $accountId) {
                     rejectOnlineCommand($connection, 403, 'Ce personnage ne vous appartient pas.', 'character_forbidden');
                 }
-                $token = synchronizeOnlineCharacterToken([], $character);
-                $token['characterId'] = $characterId;
+                $token = synchronizeOnlineCharacterToken(['characterId' => $characterId], $character);
                 $token['controllerPlayerId'] = $accountId;
                 $token['name'] = trim((string) ($character['name'] ?? '')) !== ''
                     ? (string) $character['name'] : 'Personnage';
@@ -8503,7 +8505,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
                     $outcome['resultCustomized'] = $modifierMode === 'result';
                 }
                 if ($outcome !== null && $kind === 'stat') {
-                    $fatigue = onlineStatFatigueDetails($token, (string) ($arguments['statId'] ?? ''), $character ?? null);
+                    $fatigue = onlineStatFatigueDetails($token, (string) ($arguments['statId'] ?? ''), $character ?? null, $stats[$statIndex]['timedBonus'] ?? 0);
                     if ($fatigue !== null) $outcome['fatigue'] = $fatigue;
                 }
                 applyOnlineD100ResultToRoll($rolled, $outcome);

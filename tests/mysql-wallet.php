@@ -270,11 +270,12 @@ try {
     $approval = walletTestCommand('approve-deposit', ['depositRequestId'=>$deposit['id']]);
     $deposited = walletCommand($db, $gm, $approval)['wallet'];
     assertWallet($deposited['actual'] === ['copper'=>29,'silver'=>3,'gold'=>32]
-        && $deposited['coins'] === ['copper'=>4,'silver'=>3,'gold'=>102]
+        && $deposited['coins'] === ['copper'=>0,'silver'=>0,'gold'=>100]
+        && $view($ada)['coins'] === $deposited['coins'] && !isset($view($ada)['actual'])
         && $deposited['lastDeposit']['coins'] === $coins && $deposited['lastDeposit']['status'] === 'approved'
         && $deposited['countedAt'] === $beforeDeposit['countedAt'] && $deposited['pendingDeposit'] === null
         && walletCommand($db, $gm, $approval)['wallet'] === $deposited,
-        'Approval adds exactly the requested coins to both balances once and preserves the count.');
+        'Approval credits the actual wallet once, caps the visible estimate and preserves the last count.');
 
     $deposit = $write($ada, 'request-deposit', ['coins'=>['copper'=>1]])['pendingDeposit'];
     $approval = walletTestCommand('approve-deposit', ['depositRequestId'=>$deposit['id']]);

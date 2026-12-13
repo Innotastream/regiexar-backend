@@ -55,4 +55,23 @@ $check(applicationCharacterPassiveNotes([...$keyrie, 'passives'=>$notes]) === "�
     'Les anciennes lignes dupliquées disparaissent sans effacer les autres notes.');
 $check(array_column(applicationConfiguredPassiveAbilities($keyrie), 'kind') === ['stat-roll-option','manual','manual'],
     'Le terrain difficile et la communication sont renseignés pour arbitrage.');
+$base = [...$keyrie, 'passiveAbilities'=>applicationConfiguredPassiveAbilities($keyrie), 'abilities'=>[[
+    'id'=>XAR_KEYRIE_METAMORPHOSIS, 'name'=>'Hibours de recette', 'effect'=>'metamorphosis',
+    'formCharacterId'=>$hiboursId, 'formula'=>'0', 'castingStatId'=>'', 'manaCost'=>0, 'fatigueCost'=>0]]];
+$form = [...$keyrie, 'id'=>$hiboursId, 'abilities'=>[], 'stats'=>['spirit'=>40]];
+unset($form['passiveAbilities']);
+$db->put($characterKey, $base);
+$db->put('character:'.$hiboursId, $form);
+$db->put('roster', ['characterOrder'=>[$characterId,$hiboursId], 'players'=>[]]);
+$db->put($pawnKey, synchronizeOnlineCharacterToken($pawn, $base));
+$change = ['requestId'=>'keyrie-change-form-test', 'sceneId'=>'scene-one', 'layerId'=>'ground',
+    'sourceTokenId'=>'token-player', 'targetTokenId'=>'token-player', 'abilityId'=>XAR_KEYRIE_METAMORPHOSIS];
+$check(runCommand($db, 'ability.use', $change)->status === 200 && $db->payload($pawnKey)['characterId'] === $hiboursId,
+    'La métamorphose passe à la fiche qui omet la liste des passifs.');
+$check($roll()->status === 403 && $roll([],true,'account-gm')->status === 403
+    && $roll(['rollOptionId'=>''])->body['roll']['outcome']['threshold'] === 40,
+    'Aucun passif résiduel, même en rejouant le choix depuis un ancien menu.');
+$check(runCommand($db, 'ability.use', [...$change, 'requestId'=>'keyrie-return-form-test', 'abilityId'=>'',
+    'returnForm'=>true, 'expectedFormRequestId'=>$change['requestId']])->status === 200
+    && $roll()->body['roll']['outcome']['threshold'] === 70, 'Le retour retrouve les passifs de la fiche de départ.');
 echo json_encode(['ok'=>true, 'keyriePassiveChecks'=>$checks]), "\n";

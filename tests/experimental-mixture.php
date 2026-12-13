@@ -392,6 +392,22 @@ $approved = runCommand($blindArea, 'token.attack.area.resolve', $decision, true)
 requireTactical($approved->status === 200, 'Removing blindness between the attack roll and the GM decision does not invalidate the attack: '
     .json_encode($approved->body));
 
+$serumDb = mixtureFixture();
+$serumId = mixtureSeedPending($serumDb, 'regenerative-serum');
+requireTactical(mixtureCommand($serumDb, ['action'=>'resolve','mixtureId'=>$serumId,'targetTokenId'=>'token-gohachu'])->status === 200,
+    'La dose de sérum est administrée avant le test de zone.');
+foreach ([0,0,80,80,80,110] as $turn=>$expected) {
+    if ($turn > 0) requireTactical(runCommand($serumDb,'mechanics.command',['sceneId'=>'scene-one','command'=>'scene.advance',
+        'arguments'=>['requestId'=>'serum-zone-turn-'.$turn]],true)->status === 200, 'Le compteur du sérum avance.');
+    $victim = [...$serumDb->payload('token:scene-one:token-gohachu'), 'armor'=>20, 'armorCategory'=>'percent'];
+    $context = ['activeSceneId'=>'scene-one','map'=>[...$serumDb->payload('map:scene-one'),'tokens'=>[$victim]],
+        'attackEnhancements'=>$serumDb->payload('activity')['attackEnhancements']];
+    $zone = applicationArmorReductionDefinition(['kind'=>'armor-reduction','physical'=>30,'turns'=>5,'scope'=>'zone']);
+    applicationAppendArmorReductionZone($context, ['id'=>'vial','name'=>'Fiole','active'=>['targeting'=>['radiusCells'=>2]]],
+        $zone, 0, ['x'=>$victim['x'],'y'=>$victim['y'],'layerId'=>'ground'], 'token-player', ['id'=>static fn()=> 'test-zone']);
+    $damage = onlineRollAttackDamage(['sceneId'=>'scene-one','damageFormula'=>'100','damageType'=>'physical'],$victim,null,$context);
+    requireTactical($damage['damage']['finalDamage'] === $expected, 'La zone pénalise uniquement après l’expiration du sérum, tour '.$turn);
+}
 $oddMax = mixtureFixture();
 $maniaKey = 'character:'.MIXTURE_TEST_MANIA;
 $oddSheet = $oddMax->payload($maniaKey);
@@ -1070,9 +1086,12 @@ $heal = runCommand($db,'ability.use',['requestId'=>'mixture-immune-spell-test','
     'sourceTokenId'=>'token-player','targetTokenId'=>'token-gohachu','abilityId'=>'mixture-test-healing']);
 requireTactical($heal->status===409&&$heal->body['code']==='traditional_healing_only'
     && $db->payload('character:'.MIXTURE_TEST_MANIA)['resources']['mana']===5, 'Ordinary magical healing rejects the immune target without paying');
+$stockBefore = $db->payload('items');
 $legacyPotion = runCommand($db,'item.consume',['sceneId'=>'scene-one','tokenId'=>'token-player','targetTokenId'=>'token-gohachu',
     'characterId'=>MIXTURE_TEST_MANIA,'itemId'=>'potion-spare','requestId'=>'mixture-immune-potion-test','expectedItemRevision'=>1],true);
-requireTactical($legacyPotion->status===200&&$db->payload('character:character-gohachu')['resources']['hp']===10, 'Legacy healing potion cannot restore Gohachu’s HP: '.json_encode($legacyPotion->body));
+requireTactical($legacyPotion->status===409 && str_contains($legacyPotion->getMessage(), 'Circuit magique détruit')
+    && $db->payload('character:character-gohachu')['resources']['hp']===10 && $db->payload('items')===$stockBefore,
+    'Pure healing cannot restore Gohachu’s HP or consume Mania’s potion: '.json_encode($legacyPotion->body));
 $manual = runCommand($db,'token.resource.adjust',['requestId'=>'mixture-immune-manual-test','sceneId'=>'scene-one','tokenId'=>'token-gohachu',
     'resource'=>'hp','delta'=>8],true);
 requireTactical($manual->status===200&&$db->payload('character:character-gohachu')['resources']['hp']===18, 'Traditional/manual healing remains available to Gohachu: '.json_encode($manual->body));
@@ -1564,6 +1583,21 @@ applicationAdvanceMixtureIrradiation($missingAnchor,[],[],['manual'=>true],$noPu
 requireTactical($noPulse===[] && $missingAnchor['attackEnhancements']===[],
     'Removing the exact aura anchor retires it without transferring it to another depiction');
 $combatDb = new MemoryConnection(array_column($db->domains,'payload','domain_key'));
+$endingDb = new MemoryConnection(array_column($db->domains,'payload','domain_key'));
+$endingDb->put('initiative:scene-one',$own);
+$endingState = domainsToApplicationState(applicationDomainRecords($endingDb), $endingDb->revision);
+$zone = applicationArmorReductionDefinition(['kind'=>'armor-reduction','physical'=>30,'turns'=>5,'scope'=>'zone']);
+applicationAppendArmorReductionZone($endingState, ['id'=>'vial','name'=>'Fiole','active'=>['targeting'=>['radiusCells'=>2]]],
+    $zone, 0, ['x'=>$ally['x'],'y'=>$ally['y'],'layerId'=>'ground'], 'token-player', ['id'=>static fn()=> 'test-zone']);
+$endingDb->put('activity',[...$endingDb->payload('activity'),'attackEnhancements'=>$endingState['attackEnhancements']]);
+$durations = static fn()=>array_column($endingDb->payload('activity')['attackEnhancements'],'remainingTurns','abilityId');
+$ended = mixtureNativePatch($endingDb, ['initiative:scene-one'=>['active'=>false,'order'=>[],'currentIndex'=>0,'combatId'=>'','turnSerial'=>2]]);
+requireTactical($ended->status===200 && $durations()===[XAR_MIXTURE_IRRADIATION_ID=>5,'item-vial'=>5],
+    'La clôture du combat conserve les cinq tours de l’irradiation et de la zone fixe.');
+$free = runCommand($endingDb,'mechanics.command',['sceneId'=>'scene-one','command'=>'scene.advance',
+    'arguments'=>['requestId'=>'irradiation-first-free-turn']],true);
+requireTactical($free->status===200 && $durations()===[XAR_MIXTURE_IRRADIATION_ID=>4,'item-vial'=>4],
+    'Le premier tour libre consomme un seul tour de chaque effet.');
 $combatDb->put('initiative:scene-one',$own);
 $pulseIndex = $combatDb->payload('token-index:scene-one');
 $pulseTarget = $combatDb->payload('token:scene-one:token-monster');

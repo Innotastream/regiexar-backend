@@ -78,5 +78,38 @@ $db->put($pawnKey, [...$pawn, 'followCharacter'=>false, 'controllerPlayerId'=>'a
 $check($roll('spirit')->body['roll']['outcome']['threshold'] === 50, 'Un clone sous contrôle Joueur ne reçoit pas l’aura.');
 $db->put($pawnKey, $pawn);
 $check($db->payload('character:character-player')['stats'] === $ally['stats'], 'Les scores enregistrés restent à leur valeur de base.');
+$db->put('character:character-player', [...$ally, 'fatigue'=>['current'=>60, 'max'=>150], 'initiativeBonus'=>12]);
+$db->put($giverSheet, [...$gohachu, 'fatigue'=>['current'=>60, 'max'=>150]]);
+foreach ([true, false] as $combat) {
+    $db->put('initiative:scene-one', [...$db->payload('initiative:scene-one'), 'active'=>$combat]);
+    foreach (['spirit'=>50, 'spiritSocial'=>48] as $stat=>$base) {
+        $self = $roll($stat, true, ['tokenId'=>'gohachu-pawn'])->body['roll']['outcome'];
+        $check($self['threshold'] === $base - 10 && !isset($self['fatigue']['timedBonus']), 'Gohachu ne bénéficie jamais de sa propre aura.');
+        foreach ([false,true] as $gm) {
+            $result = $roll($stat, $gm, ['modifier'=>5])->body['roll'];
+            $check($result['outcome']['threshold'] === $base + 5 && $result['outcome']['fatigue']['timedBonus'] === 10
+                && str_contains(applicationRollActivityFields($result)['detail'], "seuil $base +10 (effets) −10 (fatigue 60/150) +5 = ".($base+5)),
+                'Le journal du bénéficiaire sépare aura, fatigue et ajustement.');
+        }
+    }
+}
+$db->put('character:character-player', [...$ally, 'stats'=>['spirit'=>10], 'fatigue'=>['current'=>70,'max'=>150]]);
+foreach ([true,false] as $gm) {
+    $outcome = $roll('spirit', $gm, ['tokenId'=>'', 'characterId'=>$ally['id'], 'modifier'=>5])->body['roll']['outcome'];
+    $check($outcome['fatigue']['before'] === 10 && $outcome['threshold'] === 6
+        && str_contains(applicationD100Comparison($outcome), '10 +10 (effets) −20 (fatigue 70/150) → 1 (minimum 1) +5 = 6'),
+        'Au seuil minimum, la fiche conserve son score original avant les effets et l’ajustement.');
+}
+$db->put('character:character-player', [...$ally, 'fatigue'=>['current'=>60, 'max'=>150], 'initiativeBonus'=>12]);
+unset($db->domains[$pawnKey]);
+$db->put('token-index:scene-one', ['order'=>['gohachu-pawn']]);
+foreach ([false,true] as $gm) {
+    $sheetOnly = ['tokenId'=>'', 'characterId'=>$ally['id']];
+    $initiative = $roll('force', $gm, [...$sheetOnly, 'kind'=>'initiative'])->body['roll'];
+    $check($initiative['formula'] === '1d100-12', 'La fiche sans pion conserve le bonus d’initiative.');
+    $spirit = $roll('spirit', $gm, $sheetOnly)->body['roll']['outcome'];
+    $check($spirit['threshold'] === 40 && $spirit['fatigue']['before'] === 50 && !isset($spirit['fatigue']['timedBonus']),
+        'La fatigue reste détaillée sans inventer de présence dans l’aura.');
+}
 echo json_encode(['ok'=>true, 'galvanizingAuraChecks'=>$checks,
     'domainReads'=>['force'=>$forceReads['queries'], 'spirit'=>$spiritReads['queries'], 'sansJet'=>$noRollReads['queries']]]), "\n";

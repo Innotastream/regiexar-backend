@@ -1,10 +1,20 @@
 <?php
 declare(strict_types=1);
 define('XAR_SPECIAL_FIXTURE_ONLY',true);require __DIR__.'/tactical-special-effects.php';$specialChecks=0;
-function superFixture():MemoryConnection {
+function requireGmIdentity(PDO $connection):array { return $GLOBALS['testIdentity']; }
+function superTransition(MemoryConnection $db, array $update):void {
+    $key = 'initiative:scene-one';
+    $GLOBALS['testIdentity'] = ['id'=>'account-gm','display_name'=>'MJ fictif','effective_mode'=>'gm','permanent_role'=>'gm'];
+    $GLOBALS['testBody'] = ['stateSchemaVersion'=>XAR_SESSION_SCHEMA_VERSION,'domainSchemaVersion'=>XAR_DOMAIN_SCHEMA_VERSION,
+        'changes'=>[['key'=>$key,'operation'=>'upsert','expectedRevision'=>$db->domains[$key]['revision'],
+            'payload'=>[...$db->payload($key),...$update]]]];
+    try { patchApplicationDomains($db); }
+    catch (TestResponse $response) { specialCheck($response->status === 200, 'Initiative patch accepted'); }
+}
+function superFixture(string $expiry='combat-or-rest', string $itemKind='potion'):MemoryConnection {
  $db=specialFixture();$c=$db->payload('character:character-player');$c['resources']=['hp'=>20,'maxHp'=>300,'mana'=>100,'maxMana'=>100];
  $c['passiveAbilities']=[['version'=>1,'id'=>'mania-ability-fatigue','kind'=>'ability-fatigue-surcharge','amount'=>1]];
- $c['abilities']=[['id'=>'super-test','name'=>'Préparation libre','effect'=>'enhancement','formula'=>'0','castingStatId'=>'','manaCost'=>30,'fatigueCost'=>10,'fatigueCostIncludesPassive'=>false,'restRecharge'=>'long','usesPerRest'=>1,'attackEnhancement'=>['mode'=>'next-item-use','itemKind'=>'potion','multipliers'=>['healing'=>2,'damage'=>2,'area'=>2,'duration'=>2],'turns'=>1,'target'=>'self','expiry'=>'combat-or-rest']]];
+ $c['abilities']=[['id'=>'super-test','name'=>'Préparation libre','effect'=>'enhancement','formula'=>'0','castingStatId'=>'','manaCost'=>30,'fatigueCost'=>10,'fatigueCostIncludesPassive'=>false,'restRecharge'=>'long','usesPerRest'=>1,'attackEnhancement'=>['mode'=>'next-item-use','itemKind'=>$itemKind,'multipliers'=>['healing'=>2,'damage'=>2,'area'=>2,'duration'=>2],'turns'=>1,'target'=>'self','expiry'=>$expiry]]];
  $db->put('character:character-player',$c);$source=synchronizeOnlineCharacterToken($db->payload('token:scene-one:token-player'),$c);$db->put('token:scene-one:token-player',$source);return $db;
 }
 function superCommand(MemoryConnection $db,string $command,array $args=[],bool $gm=true):TestResponse {return runCommand($db,$command,['requestId'=>'super-'.randomToken(18),'sceneId'=>'scene-one','characterId'=>'character-player','tokenId'=>'token-player',...$args],$gm,$gm?'account-gm':'account-player');}
@@ -30,4 +40,32 @@ $args=['itemId'=>'area-bottle','expectedItemRevision'=>1,'targetPoint'=>['x'=>50
 specialCheck(superCommand($db,'item.defenses.select',['useId'=>$use['id'],'targetTokenIds'=>[]],false)->status===403,'Defense choice belongs to GM');specialCheck(superCommand($db,'item.defenses.select',['useId'=>$use['id'],'targetTokenIds'=>['outside']])->status===409,'Cannot select unrelated token');
 specialCheck(superCommand($db,'item.use.cancel',['useId'=>$use['id']])->status===200,'Cancel area');specialCheck(count($db->payload('activity')['attackEnhancements'])===1&&$db->payload('items')['instances'][0]['location']['kind']==='inventory','Cancellation preserves preparation and potion');
 $r=superCommand($db,'item.activate',$args,false);$use=$db->payload('items')['pendingUses'][0];$r=superCommand($db,'item.defenses.select',['useId'=>$use['id'],'targetTokenIds'=>[]]);specialCheck($r->status===200,'GM confirms no defenses: '.json_encode($r->body));specialCheck($db->payload('token:scene-one:token-monster')['hp']===490,'Area damage doubled');specialCheck($db->payload('token:scene-one:second-guard')['hp']===490,'All affected recipients share same preparation');specialCheck($db->payload('token:scene-one:outside')['hp']===500,'Unrelated unit unchanged');specialCheck($db->payload('activity')['attackEnhancements']===[],'Area consumes preparation once');
+foreach (['combat-or-rest'=>'fin du combat ou repos court/long','long-rest'=>'jusqu’au repos long'] as $expiry=>$until) {
+    foreach (['object'=>'Prochaine utilisation d’objet','potion'=>'Prochaine potion'] as $kind=>$label) {
+        $db = superFixture($expiry, $kind);
+        specialCheck(superCast($db)->status === 200, 'Prepare '.$kind);
+        $state = domainsToApplicationState(applicationDomainRecords($db), $db->revision);
+        $visuals = applicationTokenBuffVisuals($db->payload('token:scene-one:token-player'), $state, 'scene-one');
+        specialCheck($visuals[0]['durationLabel'] === $label.' · '.$until, 'Duration label for '.$kind.' at '.$expiry);
+        specialCheck(applicationItemUseEnhancement($state, ['kind'=>$kind], 'character-player') !== null
+            && applicationItemUseEnhancement($state, ['kind'=>$kind==='potion'?'object':'potion'], 'character-player') === null,
+            'Only the advertised item type benefits');
+    }
+    $db = superFixture($expiry);
+    specialCheck(superCast($db)->status === 200, 'Prepare potion with chosen expiry');
+    $initial = $db->payload('activity')['attackEnhancements'];
+    specialCheck(count($initial) === 1 && $initial[0]['expiry'] === $expiry, 'Custom expiry saved');
+    superTransition($db, ['turnSerial'=>11,'currentIndex'=>1]);
+    specialCheck($db->payload('activity')['attackEnhancements'] === $initial, 'Changing turns does not use a preparation');
+    superTransition($db, ['turnSerial'=>12,'active'=>false,'combatId'=>'','currentIndex'=>0,'order'=>[]]);
+    $expected = $expiry === 'long-rest' ? $initial : [];
+    specialCheck($db->payload('activity')['attackEnhancements'] === $expected, 'Combat ends with expiry '.$expiry);
+    if (!$expected) continue;
+    foreach ([['long','unit_token-monster'],['short','character-player'],['long','character-player']] as [$kind,$owner]) {
+        $rest = superCommand($db,'item.effects.rest',['unitIds'=>[$owner],'kind'=>$kind]);
+        specialCheck($rest->status === 200, 'Rest accepted');
+        if ($kind === 'long' && $owner === 'character-player') $expected = [];
+        specialCheck($db->payload('activity')['attackEnhancements'] === $expected, 'Rest '.$kind.' for '.$owner);
+    }
+}
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");
