@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
-  "backendVersion": "0.19.45",
-  "announcedApplicationVersion": "4.6.0",
+  "backendVersion": "0.19.46",
+  "announcedApplicationVersion": "4.6.1",
   "allowedApplicationVersions": [
     "4.5.8",
     "4.5.9",
-    "4.6.0"
+    "4.6.0",
+    "4.6.1"
   ],
   "apiVersion": "v1",
   "publicOrigin": "https://regie-xar-tsaroth.fr",
   "documentRoot": "regie",
   "privateConfigDirectory": "regie-private",
   "applicationIntegration": "revisioned-domains",
-  "databaseSchemaVersion": 34,
+  "databaseSchemaVersion": 35,
   "minimumApplicationVersion": "4.5.8",
   "imageStudioMinimumApplicationVersion": "2.1.0",
   "abilityAssistantMinimumApplicationVersion": "3.3.5"

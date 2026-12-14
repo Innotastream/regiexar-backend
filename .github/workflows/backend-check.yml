@@ -262,6 +262,7 @@ jobs:
           php tests/perfidious-poison-contact.php
           php tests/potion-vessels.php
           php tests/wallet-capacity.php
+          php tests/wallet-theft.php
           php tests/potion-catalog.php
           php tests/consumable-ingestion.php
           php tests/super-potion.php
@@ -294,6 +295,8 @@ jobs:
           grep -Fq 'Local MySQL quest book integration passed.' mysql-quest-book.log
           php tests/mysql-wallet.php | tee mysql-wallet.log
           grep -Fq 'Local MySQL wallet integration passed.' mysql-wallet.log
+          php tests/mysql-wallet-theft.php | tee mysql-wallet-theft.log
+          grep -Fq 'Local MySQL wallet theft integration passed.' mysql-wallet-theft.log
           php tests/mysql-rest-presets.php | tee mysql-rest-presets.log
           grep -Fq 'Local MySQL rest presets integration passed.' mysql-rest-presets.log
           php tests/mysql-domain-read-consistency.php | tee mysql-domain-read-consistency.log

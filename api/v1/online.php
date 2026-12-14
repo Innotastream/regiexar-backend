@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+require_once __DIR__ . '/private-table.php';
 require_once __DIR__.'/friendly-fire.php';
 require_once __DIR__.'/attack-knockback.php';
 require_once __DIR__.'/attack-approach.php';
@@ -332,9 +333,9 @@ function onlineMapRollVisible(array $roll, string $sceneId, string $activeLayerI
     return true;
 }
 
-function requireIdentity(PDO $connection): array
+function requireIdentity(PDO $connection, bool $withInbox = false): array
 {
-    $identity = resolveSession($connection, requestSessionToken());
+    $identity = resolveSession($connection, requestSessionToken(), true, $withInbox);
     if (!is_array($identity)) {
         sendError(401, 'Connexion requise.', 'authentication_required');
     }
@@ -1734,8 +1735,9 @@ function onlineStateRevisionIsCurrent(int $requestedRevision, int $globalRevisio
 
 function readOnlineState(PDO $connection, bool $headOnly = false): never
 {
-    $identity = requireIdentity($connection);
     $streamPov = ($_GET['view'] ?? '') === 'stream';
+    $identity = requireIdentity($connection, !$streamPov && !$headOnly);
+    $inbox = $streamPov ? [] : privateTableProjection($identity);
     if ($streamPov && ($identity['permanent_role'] ?? '') !== 'gm') sendError(403, 'La diffusion commune est réservée au lien Stream du MJ.', 'stream_forbidden');
     // Certains comptes ont été ajoutés une seconde fois au roster avant que
     // l'ancien propriétaire player-... ne soit rapproché du compte authentifié.
@@ -1756,6 +1758,7 @@ function readOnlineState(PDO $connection, bool $headOnly = false): never
             sendJson(200, [
                 'ok' => true,
                 'unchanged' => true,
+                ...$inbox,
                 'state' => null,
                 'revision' => (int) $clock['globalRevision'],
             ], $headOnly);
@@ -1768,14 +1771,14 @@ function readOnlineState(PDO $connection, bool $headOnly = false): never
         : playerApplicationStateRecord($connection);
     $presence = $streamPov ? [] : liveOnlinePresence($connection);
     if (!is_array($record) || $record['state'] === []) {
-        sendJson(200, ['ok' => true, 'state' => null, 'revision' => 0, 'presence' => $presence], $headOnly);
+        sendJson(200, ['ok' => true, ...$inbox, 'state' => null, 'revision' => 0, 'presence' => $presence], $headOnly);
     }
     $state = sanitizeStateImageReferences($record['state']);
     $state['revision'] = $record['revision'];
     $state['chrono'] = applicationChronoProjection($state['chrono'] ?? null);
     $visible = $streamPov ? publicPlayerState($state, $identity, [], true) : ((string) $identity['effective_mode'] === 'gm' ? $state : publicPlayerState($state, $identity, $presence, false, true));
     unset($visible['discordDiceFailures']);
-    sendJson(200, ['ok' => true, 'state' => $visible, 'revision' => $record['revision'], 'presence' => $presence], $headOnly);
+    sendJson(200, ['ok' => true, ...$inbox, 'state' => $visible, 'revision' => $record['revision'], 'presence' => $presence], $headOnly);
 }
 
 function rejectLegacyOnlineState(PDO $connection): never

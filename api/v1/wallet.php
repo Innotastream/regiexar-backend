@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+require_once __DIR__ . '/wallet-theft.php';
 
 const XAR_WALLET_COIN_VALUES = ['copper' => 1, 'silver' => 100, 'gold' => 10000];
 const XAR_WALLET_CAPACITY = ['copper' => 0, 'silver' => 0, 'gold' => 100];
@@ -69,7 +70,8 @@ function walletZeroCoins(): array
 
 function walletInitialState(): array
 {
-    return ['actual' => walletZeroCoins(), 'coins' => walletZeroCoins(), 'counterfeit' => walletZeroCoins(),
+    return ['actual' => walletZeroCoins(), 'coins' => walletZeroCoins(), 'counterfeit' => walletZeroCoins(), 'observedMintValue' => 0,
+        'pouch' => walletZeroCoins(), 'pouchMint' => walletZeroCoins(), 'knownPouch' => walletZeroCoins(),
         'pendingCount' => null, 'countedAt' => null, 'pendingDeposit' => null, 'lastDeposit' => null];
 }
 
@@ -84,9 +86,39 @@ function walletRequestCoins(mixed $value, bool $allowEmpty = false): array
     return $coins;
 }
 
+function walletRequestBalance(mixed $value): array
+{
+    // Resetting to zero must be explicit, not the result of an empty form.
+    if ($value === []) walletInvalid();
+    $coins = walletRequestCoins($value, true);
+    if (walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) walletInvalid();
+    return $coins;
+}
+
+function walletCoinSnapshot(mixed $value): array
+{
+    if (!is_array($value) || count($value) !== count(XAR_WALLET_COIN_VALUES)) walletInvalid();
+    return walletRequestBalance($value);
+}
+
+function walletSelection(array $body): array
+{
+    $metal = $body['metal'] ?? null;
+    $ordinal = $body['ordinal'] ?? null;
+    $faces = $body['expectedFaces'] ?? null;
+    if (!is_string($metal) || !isset(XAR_WALLET_COIN_VALUES[$metal]) || !is_int($ordinal) || $ordinal < 0 || $ordinal >= 100
+        || !is_string($faces) || strlen($faces) > 52) walletInvalid();
+    return [$metal, $ordinal, walletCoinSnapshot($body['expectedCoins'] ?? null), $faces];
+}
+
 function walletRefillAllowance(int $fortune): array
 {
     return array_replace(walletZeroCoins(), XAR_WALLET_REFILLS[$fortune]);
+}
+
+function walletRefillValue(array $character): int
+{
+    return walletCoinValue(walletRefillAllowance(normalizeApplicationFortune($character['fortune'] ?? null)));
 }
 
 function walletCoinValue(array $coins): int
@@ -111,17 +143,86 @@ function walletCanonicalCoins(array $coins): array
     return walletCoinsForValue(walletCoinValue($coins));
 }
 
+function walletMainCapacity(array $state): int
+{
+    return walletCoinValue(XAR_WALLET_CAPACITY) - walletCoinValue($state['pouch'] ?? walletZeroCoins());
+}
+
+function walletVisibleCapacity(array $state): int
+{
+    $knownPouch = $state['knownPouch'] ?? $state['pouch'] ?? walletZeroCoins();
+    return walletCoinValue(XAR_WALLET_CAPACITY) - walletCoinValue($knownPouch);
+}
+
+function walletCheckCapacity(array $state, int $value, bool $visible = false): void
+{
+    if ($value > ($visible ? walletVisibleCapacity($state) : walletMainCapacity($state))) {
+        throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
+    }
+}
+
 // A secret theft can leave the known balance above the physical balance.
 // Cap the estimate independently, without turning a credit into a count.
-function walletKnownBalance(int $value): array
+function walletKnownBalance(int $value, array $state): array
 {
-    return walletCoinsForValue(min($value, walletCoinValue(XAR_WALLET_CAPACITY)));
+    return walletCoinsForValue(min($value, walletVisibleCapacity($state)));
+}
+
+function walletObservedMintValue(array $state): int
+{
+    $value = $state['observedMintValue'] ?? null;
+    return min(walletCoinValue($state['coins']), is_int($value) ? max(0, $value) : walletCoinValue($state['counterfeit']));
+}
+
+// Allocate counterfeit value in copper units without rounding a fraction up to a full coin.
+function walletMintByMetal(array $coins, int $value): array
+{
+    $copper = min($coins['copper'], $value % 100);
+    $remaining = $value - $copper;
+    $silver = min($remaining, 100 * min($coins['silver'], intdiv($remaining + 99, 100) % 100));
+    return ['gold' => $remaining - $silver, 'silver' => $silver, 'copper' => $copper];
+}
+
+function walletCoinFaces(array $coins, int $observed): string
+{
+    if (!$observed) return '';
+    $bytes = array_fill(0, intdiv(array_sum($coins) + 7, 8), 0);
+    $offset = 0;
+    foreach (walletMintByMetal($coins, $observed) as $metal => $part) {
+        $unit = XAR_WALLET_COIN_VALUES[$metal];
+        $count = intdiv($part + $unit - 1, $unit);
+        for ($i = $offset; $i < $offset + $count; ++$i) $bytes[intdiv($i, 8)] |= 1 << ($i % 8);
+        $offset += $coins[$metal];
+    }
+    return base64_encode(pack('C*', ...$bytes));
 }
 
 function walletCanonicalState(array $state): array
 {
+    // Keep physical denominations separate from the owner's last observed contents.
+    $pouch = $state['pouch'] ?? walletZeroCoins();
+    $knownPouch = $state['knownPouch'] ?? $pouch;
+    $mintByMetal = $state['pouchMint'] ?? walletZeroCoins();
+    $state['pouch'] = $state['pouchMint'] = $state['knownPouch'] = [];
+    foreach (XAR_WALLET_COIN_VALUES as $metal => $unit) {
+        $count = $pouch[$metal] ?? null;
+        $knownCount = $knownPouch[$metal] ?? null;
+        $mint = $mintByMetal[$metal] ?? null;
+        if (!is_int($count) || $count < 0 || !is_int($knownCount) || $knownCount < $count
+            || !is_int($mint) || $mint < 0 || $mint > $count * $unit) {
+            throw new WalletError(500, 'wallet_unavailable', 'Le porte-monnaie est indisponible.');
+        }
+        $state['pouch'][$metal] = $count;
+        $state['knownPouch'][$metal] = $knownCount;
+        $state['pouchMint'][$metal] = $mint;
+    }
     foreach (['actual', 'counterfeit'] as $balance) $state[$balance] = walletCanonicalCoins($state[$balance]);
-    $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']));
+    if (walletCoinValue($state['actual']) > walletMainCapacity($state)
+        || walletCoinValue($state['knownPouch']) > walletCoinValue(XAR_WALLET_CAPACITY)) {
+        throw new WalletError(500, 'wallet_unavailable', 'Le porte-monnaie est indisponible.');
+    }
+    $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']), $state);
+    $state['observedMintValue'] = walletObservedMintValue($state);
     foreach (['pendingDeposit', 'lastDeposit'] as $entry) {
         if (isset($state[$entry]['coins'])) $state[$entry]['coins'] = walletCanonicalCoins($state[$entry]['coins']);
     }
@@ -186,8 +287,14 @@ function walletProjection(string $characterId, array $character, array $state, b
 {
     $fortune = normalizeApplicationFortune($character['fortune'] ?? null);
     $state = walletCanonicalState($state);
+    $pouch = $state[$canManage ? 'pouch' : 'knownPouch'];
+    $hasPouch = array_sum($pouch) > 0;
     return ['characterId' => $characterId, 'fortune' => $fortune,
         'capacity' => XAR_WALLET_CAPACITY, 'refill' => walletRefillAllowance($fortune), 'coins' => $state['coins'],
+        ...($state['observedMintValue'] > 0 ? ['coinFaces' => walletCoinFaces($state['coins'], $state['observedMintValue'])] : []),
+        ...($hasPouch ? ['pouch' => $pouch] : []),
+        ...($canManage && $state['knownPouch'] !== $pouch ? ['knownPouch' => $state['knownPouch']] : []),
+        ...($canManage && $hasPouch ? ['pouchCounterfeit' => walletCoinsForValue(array_sum($state['pouchMint']))] : []),
         'pendingCount' => walletOwnedEvent($character, $state, 'pendingCount'),
         'pendingDeposit' => walletOwnedEvent($character, $state, 'pendingDeposit'),
         'lastDeposit' => walletOwnedEvent($character, $state, 'lastDeposit'),
@@ -249,7 +356,7 @@ function walletEmergencyBalances(PDO $connection, array $identity): object
     $wallets = [];
     foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $state = jsonColumn($row['wallet_payload'], walletInitialState());
-        $wallets[substr($row['domain_key'], strlen('character:'))] = ['coins' => walletKnownBalance(walletCoinValue($state['coins']))];
+        $wallets[substr($row['domain_key'], strlen('character:'))] = ['coins' => walletKnownBalance(walletCoinValue($state['coins']), $state)];
     }
     return (object) $wallets;
 }
@@ -258,29 +365,88 @@ function walletCredit(array &$state, array $coins): void
 {
     $credit = walletCoinValue($coins);
     $actual = walletCoinValue($state['actual']) + $credit;
-    if ($actual > walletCoinValue(XAR_WALLET_CAPACITY)) {
-        throw new WalletError(409, 'wallet_capacity_exceeded', 'Cet ajout dépasse la capacité du porte-monnaie.');
-    }
+    walletCheckCapacity($state, $actual);
     $state['actual'] = walletCoinsForValue($actual);
-    $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']) + $credit);
+    $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']) + $credit, $state);
+}
+
+function walletCoinUnavailable(): never
+{
+    throw new WalletError(409, 'wallet_balance_changed', 'Cette pièce est indisponible. Vérifiez la bourse.');
+}
+
+function walletTakeCoin(array &$state, string $action, array $selection): void
+{
+    [$metal, $ordinal, $expected, $faces] = $selection;
+    $observed = $state['observedMintValue'];
+    if ($state['coins'] !== $expected || $ordinal >= $expected[$metal]
+        || $faces !== walletCoinFaces($expected, $observed)) walletCoinUnavailable();
+
+    $unit = XAR_WALLET_COIN_VALUES[$metal];
+    $visibleMint = walletMintByMetal($expected, $observed)[$metal];
+    $part = max(0, min($unit, $visibleMint - $ordinal * $unit));
+    $actual = $state['actual'];
+    $counterfeit = walletCoinValue($state['counterfeit']);
+    $physicalMint = walletMintByMetal($actual, $counterfeit)[$metal];
+    // A hidden debit can leave different counts. Only remove an equivalent physical coin.
+    $exists = match ($part) {
+        0 => $physicalMint <= ($actual[$metal] - 1) * $unit,
+        $unit => $physicalMint >= $unit,
+        default => $physicalMint % $unit === $part,
+    };
+    if (!$exists) walletCoinUnavailable();
+    --$state['coins'][$metal];
+    --$state['actual'][$metal];
+    $state['observedMintValue'] -= $part;
+    $state['counterfeit'] = walletCoinsForValue($counterfeit - $part);
+    if ($action === 'isolate-coin') {
+        ++$state['pouch'][$metal];
+        ++$state['knownPouch'][$metal];
+        $state['pouchMint'][$metal] += $part;
+    }
+}
+
+function walletDebitPouch(array &$state, array $coins): void
+{
+    foreach ($coins as $metal => $count) {
+        if ($count > $state['pouch'][$metal]) {
+            throw new WalletError(409, 'wallet_insufficient', 'La pochette ne contient pas ces pièces.');
+        }
+    }
+    foreach (XAR_WALLET_COIN_VALUES as $metal => $unit) {
+        $state['pouch'][$metal] -= $coins[$metal];
+        $state['knownPouch'][$metal] -= $coins[$metal];
+        $state['pouchMint'][$metal] = min($state['pouchMint'][$metal], $state['pouch'][$metal] * $unit);
+    }
 }
 
 function walletApplyAction(array &$state, string $action, array $coins, ?string $decisionId,
     array $character, int $now): void
 {
+    // Capture the previous appearance before a hidden theft can reduce actual counterfeits.
+    $observed = walletObservedMintValue($state);
     foreach (['pendingCount', 'pendingDeposit', 'lastDeposit'] as $key) {
         if (walletOwnedEvent($character, $state, $key) === null) $state[$key] = null;
     }
     switch ($action) {
         case 'refill':
-            $capacity = walletCoinValue(XAR_WALLET_CAPACITY);
-            $allowance = walletCoinValue(walletRefillAllowance(normalizeApplicationFortune($character['fortune'] ?? null)));
+            $capacity = walletMainCapacity($state);
+            $allowance = walletRefillValue($character);
             $actual = walletCoinValue($state['actual']);
             $physicalCredit = min($allowance, max(0, $capacity - $actual));
             if ($physicalCredit > 0) walletCredit($state, walletCoinsForValue($physicalCredit));
             break;
         case 'credit':
             walletCredit($state, $coins);
+            break;
+        case 'set-balance':
+            // Only a count reveals the true total. Apply the visible change to the player's estimate.
+            $target = walletCoinValue($coins);
+            walletCheckCapacity($state, $target);
+            $delta = $target - walletCoinValue($state['actual']);
+            $state['actual'] = walletCoinsForValue($target);
+            $state['coins'] = walletKnownBalance(max(0, walletCoinValue($state['coins']) + $delta), $state);
+            $state['counterfeit'] = walletCoinsForValue(min(walletCoinValue($state['counterfeit']), $target));
             break;
         case 'withdraw':
         case 'steal':
@@ -298,6 +464,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
         case 'set-counterfeit':
             if (walletCoinValue($coins) > walletCoinValue($state['actual'])) walletInvalid();
             $state['counterfeit'] = walletCanonicalCoins($coins);
+            $observed = walletCoinValue($state['counterfeit']);
             break;
         case 'request-count':
             $state['pendingCount'] ??= ['id' => bin2hex(random_bytes(16)), 'requestedAt' => $now,
@@ -310,11 +477,14 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
             }
             $state['pendingCount'] = null;
             if ($action === 'approve-count') {
-                $state['coins'] = walletKnownBalance(walletCoinValue($state['actual']));
+                $state['knownPouch'] = $state['pouch'];
+                $state['coins'] = walletKnownBalance(walletCoinValue($state['actual']), $state);
                 $state['countedAt'] = $now;
+                $observed = walletCoinValue($state['counterfeit']);
             }
             break;
         case 'request-deposit':
+            walletCheckCapacity($state, walletCoinValue($coins), visible: true);
             if ($state['pendingDeposit'] !== null) {
                 throw new WalletError(409, 'wallet_deposit_pending', 'Un ajout est déjà en attente de validation.');
             }
@@ -334,6 +504,7 @@ function walletApplyAction(array &$state, string $action, array $coins, ?string 
             $state['pendingDeposit'] = null;
             break;
     }
+    $state['observedMintValue'] = min($observed, walletCoinValue($state['coins']));
 }
 
 function walletCommand(PDO $connection, array $identity, array $body): array
@@ -341,16 +512,29 @@ function walletCommand(PDO $connection, array $identity, array $body): array
     $characterId = walletReference($body['characterId'] ?? null, 180);
     $requestId = walletReference($body['requestId'] ?? null, 80);
     $action = $body['action'] ?? null;
+    if ($action === 'pickpocket') return walletPickpocket($connection, $identity, $characterId, $requestId, $body);
     $recovering = $action === 'import-balance';
-    $playerOnly = in_array($action, ['withdraw', 'request-count', 'request-deposit'], true);
-    if (!$recovering && !$playerOnly && !in_array($action, ['credit', 'refill', 'steal', 'set-counterfeit', 'approve-count', 'reject-count',
-        'approve-deposit', 'reject-deposit'], true)) {
+    $setting = $action === 'set-balance';
+    $boundPouch = $action === 'debit-pouch' || ($action === 'refill' && array_key_exists('expectedPouch', $body));
+    $guardedRefill = $action === 'refill' && ($boundPouch || array_key_exists('expectedActual', $body) || array_key_exists('expectedRefill', $body));
+    $taking = in_array($action, ['isolate-coin', 'discard-coin'], true);
+    $playerOnly = $taking || in_array($action, ['withdraw', 'request-count', 'request-deposit'], true);
+    if (!$recovering && !$playerOnly && !in_array($action, ['credit', 'set-balance', 'refill', 'steal', 'set-counterfeit', 'debit-pouch',
+        'approve-count', 'reject-count', 'approve-deposit', 'reject-deposit'], true)) {
         walletInvalid();
     }
     $canManage = onlineIdentityIsGm($identity);
     if (!$recovering && !$playerOnly && !$canManage) walletGmOnly();
-    $coins = $recovering || in_array($action, ['withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit'], true)
-        ? walletRequestCoins($body['coins'] ?? null, $recovering || $action === 'set-counterfeit') : [];
+    $coins = match ($action) {
+        'set-balance' => walletRequestBalance($body['coins'] ?? null),
+        'withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit', 'import-balance', 'debit-pouch' =>
+            walletRequestCoins($body['coins'] ?? null, $recovering || $action === 'set-counterfeit'),
+        default => [],
+    };
+    $selection = $taking ? walletSelection($body) : null;
+    $expectedPouch = $boundPouch ? walletCoinSnapshot($body['expectedPouch'] ?? null) : null;
+    $expectedActual = $setting || $guardedRefill ? walletCoinValue(walletRequestBalance($body['expectedActual'] ?? null)) : null;
+    $expectedRefill = $guardedRefill ? walletCoinValue(walletRequestBalance($body['expectedRefill'] ?? null)) : null;
     $expected = $recovering ? walletCoinValue(walletRequestCoins($body['expectedCoins'] ?? null, true)) : null;
     if (($recovering || $action === 'request-deposit') && walletCoinValue($coins) > walletCoinValue(XAR_WALLET_CAPACITY)) walletInvalid();
     $decisionId = match ($action) {
@@ -358,7 +542,15 @@ function walletCommand(PDO $connection, array $identity, array $body): array
         'approve-deposit', 'reject-deposit' => walletReference($body['depositRequestId'] ?? null, 80),
         default => null,
     };
-    $signature = hash('sha256', json_encode($recovering ? [$action, $coins, $expected] : [$action, $coins, $decisionId], JSON_THROW_ON_ERROR));
+    $signatureData = match (true) {
+        $taking => [$action, ...$selection],
+        $action === 'debit-pouch' => [$action, $coins, $expectedPouch],
+        $boundPouch => [$action, $coins, $expectedActual, $expectedRefill, $expectedPouch],
+        $setting, $guardedRefill => [$action, $coins, $expectedActual, $expectedRefill],
+        $recovering => [$action, $coins, $expected],
+        default => [$action, $coins, $decisionId],
+    };
+    $signature = hash('sha256', json_encode($signatureData, JSON_THROW_ON_ERROR));
     $characterKey = 'character:' . $characterId;
     $connection->beginTransaction();
     try {
@@ -378,7 +570,20 @@ function walletCommand(PDO $connection, array $identity, array $body): array
             }
         } else {
             $now = (int) floor(microtime(true) * 1000);
-            if ($recovering) {
+            if (($boundPouch && $expectedPouch !== $state['pouch'])
+                || ($action === 'refill' && !$boundPouch && array_sum($state['pouch']) > 0)) {
+                throw new WalletError(409, 'wallet_balance_changed', 'La pochette a changé. Vérifiez le nouveau montant.');
+            }
+            if (($expectedActual !== null && walletCoinValue($state['actual']) !== $expectedActual)
+                || ($guardedRefill && walletRefillValue($character) !== $expectedRefill)) {
+                throw new WalletError(409, 'wallet_balance_changed', 'La bourse ou la recharge a changé. Vérifiez le nouveau montant.');
+            }
+            if ($taking) {
+                walletTakeCoin($state, $action, $selection);
+            } elseif ($action === 'debit-pouch') {
+                walletDebitPouch($state, $coins);
+            } elseif ($recovering) {
+                walletCheckCapacity($state, walletCoinValue($coins), visible: true);
                 $known = walletCoinValue($state['coins']);
                 if ($known !== $expected) {
                     throw new WalletError(409, 'wallet_balance_changed', 'La bourse a changé. Vérifiez le solde actuel.');

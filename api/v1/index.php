@@ -3,13 +3,13 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.45';
-const XAR_BACKEND_BUILD = 'client-4-6-0-synchro-20261214-1';
-const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.6.0';
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.8', '4.5.9', '4.6.0'];
-const XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0.19.44';
+const XAR_BACKEND_VERSION = '0.19.46';
+const XAR_BACKEND_BUILD = 'client-4-6-1-bourse-messages-20261214-1';
+const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.6.1';
+const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.8', '4.5.9', '4.6.0', '4.6.1'];
+const XAR_SESSION_BACKEND_VERSIONS = [XAR_BACKEND_VERSION, '0.19.45', '0.19.44'];
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
-const XAR_DATABASE_SCHEMA_VERSION = 34;
+const XAR_DATABASE_SCHEMA_VERSION = 35;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
 const XAR_SESSION_SECONDS = 43200;
 const XAR_SESSION_TOUCH_INTERVAL_SECONDS = 30;
@@ -1153,6 +1153,9 @@ function ensureCurrentSchema(PDO $connection): void
         if ($version < 34) {
             migrateApplicationCloneTokenBindings($connection);
         }
+        if ($version < 35) {
+            migratePrivateTable($connection);
+        }
     } finally {
         try {
             $connection->query("SELECT RELEASE_LOCK('xar-regie-schema-v11')");
@@ -1226,12 +1229,10 @@ function synchronizeBackendRelease(PDO $connection): void
         $state = backendReleaseState($connection);
         $releaseStatus = requireBackendReleaseAuthority($state);
         $currentGeneration = $releaseStatus === 'current';
-        // An open stream on the preceding build compares the generation stored
-        // on its session to its own build. Keep that value until session expiry.
-        $sessionVersions = [
-            ':backend_version' => XAR_BACKEND_VERSION,
-            ':retained_backend_version' => XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION ?? XAR_BACKEND_VERSION,
-        ];
+        // Keep existing streams on their original generation until session expiry.
+        // SQL cleanup, account handoff and per-session checks use the same allowlist.
+        $sessionVersions = XAR_SESSION_BACKEND_VERSIONS;
+        $placeholders = implode(', ', array_fill(0, count($sessionVersions), '?'));
         if ($releaseStatus === 'initialize' || $releaseStatus === 'upgrade') {
             $connection->beginTransaction();
             try {
@@ -1246,17 +1247,13 @@ function synchronizeBackendRelease(PDO $connection): void
                 $takeover = $connection->prepare(
                     'UPDATE accounts a SET a.takeover_requested_at = UTC_TIMESTAMP(3), a.takeover_request_id = NULL '
                     . 'WHERE EXISTS (SELECT 1 FROM auth_sessions s WHERE s.account_id = a.id '
-                    . 'AND s.backend_version NOT IN (:backend_version, :retained_backend_version)) '
+                    . "AND s.backend_version NOT IN ($placeholders)) "
                     . 'AND NOT EXISTS (SELECT 1 FROM auth_sessions s WHERE s.account_id = a.id '
-                    . 'AND s.backend_version IN (:current_account_version, :retained_account_version) '
+                    . "AND s.backend_version IN ($placeholders) "
                     . 'AND s.expires_at > UTC_TIMESTAMP(3) '
                     . 'AND s.auth_revision = a.auth_revision AND a.revoked_at IS NULL)'
                 );
-                $takeover->execute([
-                    ...$sessionVersions,
-                    ':current_account_version' => XAR_BACKEND_VERSION,
-                    ':retained_account_version' => $sessionVersions[':retained_backend_version'],
-                ]);
+                $takeover->execute([...$sessionVersions, ...$sessionVersions]);
                 $connection->commit();
             } catch (Throwable $error) {
                 if ($connection->inTransaction()) {
@@ -1275,11 +1272,11 @@ function synchronizeBackendRelease(PDO $connection): void
         try {
             $deleteConnections = $connection->prepare(
                 'DELETE c FROM live_connections c JOIN auth_sessions s ON s.token_hash = c.session_token_hash '
-                . 'WHERE s.backend_version NOT IN (:backend_version, :retained_backend_version)'
+                . "WHERE s.backend_version NOT IN ($placeholders)"
             );
             $deleteConnections->execute($sessionVersions);
             $deleteSessions = $connection->prepare(
-                'DELETE FROM auth_sessions WHERE backend_version NOT IN (:backend_version, :retained_backend_version)'
+                "DELETE FROM auth_sessions WHERE backend_version NOT IN ($placeholders)"
             );
             $deleteSessions->execute($sessionVersions);
             $completed = $connection->prepare(
@@ -1560,18 +1557,24 @@ function deleteSession(PDO $connection, string $token): void
     $statement->execute();
 }
 
-function resolveSession(PDO $connection, string $token, bool $touch = true): ?array
+function resolveSession(PDO $connection, string $token, bool $touch = true, bool $withInbox = false): ?array
 {
     if ($token === '') {
         return null;
+    }
+    // Older clients cannot consume messages. Keep their frequent state reads free of the inbox join.
+    if ($withInbox && isset($_SERVER['HTTP_X_XAR_CLIENT_VERSION'])) {
+        $withInbox = version_compare(trim((string) $_SERVER['HTTP_X_XAR_CLIENT_VERSION']), '4.6.1', '>=');
     }
     $renewalDue = 'last_seen_at <= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ' . XAR_SESSION_TOUCH_INTERVAL_SECONDS . ' SECOND)';
     $statement = $connection->prepare(
         'SELECT a.id, a.username, a.display_name, a.permanent_role, a.can_administrate, a.auth_revision, a.revoked_at, '
         . 'a.takeover_requested_at, a.takeover_request_id, '
         . 's.effective_mode, s.auth_revision AS session_auth_revision, s.backend_version AS session_backend_version'
+        . ($withInbox ? ', h.last_id AS private_cursor ' : '')
         . ($touch ? ', s.' . $renewalDue . ' AS renewal_due ' : ' ')
         . 'FROM auth_sessions s JOIN accounts a ON a.id = s.account_id '
+        . ($withInbox ? "LEFT JOIN private_table_heads h ON h.account_id = s.account_id AND h.role_key = IF(s.effective_mode='gm','g','p') " : '')
         . 'WHERE s.token_hash = :token_hash AND s.expires_at > UTC_TIMESTAMP(3) LIMIT 1'
     );
     $statement->bindValue(':token_hash', tokenHash($token), PDO::PARAM_LOB);
@@ -1605,8 +1608,7 @@ function resolveSession(PDO $connection, string $token, bool $touch = true): ?ar
 
 function backendSessionNeedsHandoff(array $identity): bool
 {
-    return !in_array((string) ($identity['session_backend_version'] ?? ''),
-        [XAR_BACKEND_VERSION, XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION], true);
+    return !in_array((string) ($identity['session_backend_version'] ?? ''), XAR_SESSION_BACKEND_VERSIONS, true);
 }
 
 function rateBucket(string $usernameKey): string
@@ -1725,9 +1727,9 @@ function managedAccount(array $account): array
     ];
 }
 
-function requireGmIdentity(PDO $connection): array
+function requireGmIdentity(PDO $connection, bool $withInbox = false): array
 {
-    $identity = resolveSession($connection, requestSessionToken());
+    $identity = resolveSession($connection, requestSessionToken(), true, $withInbox);
     if (!is_array($identity)) {
         sendError(401, 'Connexion requise.', 'authentication_required');
     }
@@ -2439,6 +2441,9 @@ try {
     }
 
     if (handleDiagnosticRoute($connection, $route, $method, $headOnly)) exit;
+    if ($route === '/api/v1/secrets') {
+        servePrivateTable($connection, $method, $headOnly);
+    }
     if ($route === '/api/v1/wallet') {
         serveWallet($connection, $method, $headOnly);
     }

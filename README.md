@@ -1,3 +1,9 @@
+## Candidat backend 0.19.46 pour le client 4.6.1 — 14 décembre 2026
+
+La transition accepte les clients 4.5.8, 4.5.9, 4.6.0 et 4.6.1. Les sessions des générations 0.19.44 et 0.19.45 restent valides jusqu’à leur expiration. Le schéma 35 ajoute les messages privés, les alertes et leurs reçus. Chaque destinataire conserve sa copie et son historique par rôle. Les lectures de jeu des anciens clients et la vue Stream n’interrogent pas cet historique.
+
+La bourse et la pochette partagent la capacité de 100 pièces d’or. La mise de côté conserve la pièce et sa part contrefaite. Le vol réussi et les deux écritures de solde forment une seule transaction. Un échec laisse les soldes intacts et prévient uniquement la victime. Le comptage approuvé par le MJ réconcilie les deux compartiments. Les anciens clients peuvent continuer à jouer, mais la consultation des alertes et de la pochette nécessite la 4.6.1. Une recharge sans aperçu de la pochette est refusée si elle contient des pièces.
+
 ## Candidat backend 0.19.45 pour le client 4.6.0 — 14 décembre 2026
 
 La transition accepte les clients 4.5.8, 4.5.9 et 4.6.0. Les sessions du backend 0.19.44 restent actives et le schéma reste en version 34. Le Livre de Quête peut répondre sans renvoyer les contenus inchangés à chaque lecture. Les anciens clients continuent de recevoir le contenu complet autorisé. Cette version corrige aussi les seuils de jets, les durées des effets, les potions sur les scènes privées et le solde apparent après un vol.

@@ -107,8 +107,8 @@ test("aucune source PHP ne redéclare une fonction de premier niveau", async () 
 
 test("le backend partage la file Codex, porte les nouveaux schémas et conserve le domaine chance", async () => {
   const [index, domains, manifest] = await Promise.all([read("api/v1/index.php"), read("api/v1/domains.php"), read("manifest.json")]);
-  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.45'/);
-  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-6-0-synchro-20261214-1'/);
+  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.46'/);
+  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-6-1-bourse-messages-20261214-1'/);
   assert.match(index, /'build' => XAR_BACKEND_BUILD/);
   assert.match(index, /revisioned_domains_and_media_retention/);
   assert.match(index, /private_codex_image_studio/);
@@ -146,9 +146,10 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /\['table', 'roster', 'luck', 'items', 'devices', 'activity', 'audio'\]/);
   assert.match(domains, /\} else \{\s*\$detailKeys\[\] = 'detached-combat';\s*\}/);
   assert.match(domains, /if \(\$hasSceneKey && !\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
-  assert.equal(JSON.parse(manifest).backendVersion, "0.19.45");
-  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.6.0");
-  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 34);
+  assert.equal(JSON.parse(manifest).backendVersion, "0.19.46");
+  assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.6.1");
+  assert.equal(JSON.parse(manifest).databaseSchemaVersion, 35);
+  assert.match(index, /migratePrivateTable\(\$connection\)/);
   assert.equal(JSON.parse(manifest).imageStudioMinimumApplicationVersion, "2.1.0");
   assert.equal(JSON.parse(manifest).abilityAssistantMinimumApplicationVersion, "3.3.5");
 });
@@ -391,13 +392,13 @@ test("la commande ciblée déplace les tokens MJ et Joueur sans élargir les dro
   assert.match(domains, /\$allowed !== true/);
 });
 
-test("la santé reste publique et la politique Store admet 4.5.8, 4.5.9 et 4.6.0 pendant la transition", async () => {
+test("la santé reste publique et la politique Store admet 4.5.8, 4.5.9, 4.6.0 et 4.6.1 pendant la transition", async () => {
   const [index, readme, manifestSource, workflow] = await Promise.all([
     read("api/v1/index.php"), read("README.md"), read("manifest.json"), read(".github/workflows/backend-check.yml")
   ]);
   const manifest = JSON.parse(manifestSource);
-  assert.equal(manifest.announcedApplicationVersion, "4.6.0");
-  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.8", "4.5.9", "4.6.0"]);
+  assert.equal(manifest.announcedApplicationVersion, "4.6.1");
+  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.8", "4.5.9", "4.6.0", "4.6.1"]);
   assert.equal(manifest.minimumApplicationVersion, "4.5.8");
   const policy = index.slice(index.indexOf("function clientPolicy"), index.indexOf("function requireSupportedClient"));
   const enforcement = index.slice(index.indexOf("function requireSupportedClient"), index.indexOf("function databaseConnection"));
@@ -421,15 +422,15 @@ test("la santé reste publique et la politique Store admet 4.5.8, 4.5.9 et 4.6.0
 test("la transition demande la relève des anciennes sessions et les purge après le drainage", async () => {
   const [index, online] = await Promise.all([read("api/v1/index.php"), read("api/v1/online.php")]);
   assert.match(index, /XAR_BACKEND_SESSION_DRAIN_SECONDS = 30/);
-  assert.match(index, /XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION = '0\.19\.44'/);
+  assert.match(index, /XAR_SESSION_BACKEND_VERSIONS = \[XAR_BACKEND_VERSION, '0\.19\.45', '0\.19\.44'\]/);
   assert.match(index, /ALTER TABLE auth_sessions ADD COLUMN backend_version/);
   assert.match(index, /CREATE TABLE IF NOT EXISTS backend_release_state/);
   assert.match(index, /backend_release_session_drain/);
   assert.match(index, /drain_completed_at/);
   assert.match(index, /INSERT INTO auth_sessions[\s\S]*?backend_version[\s\S]*?:backend_version/);
   assert.match(index, /function synchronizeBackendRelease[\s\S]*?takeover_requested_at = UTC_TIMESTAMP\(3\)/);
-  assert.match(index, /function synchronizeBackendRelease[\s\S]*?DELETE FROM auth_sessions WHERE backend_version NOT IN \(:backend_version, :retained_backend_version\)/);
-  assert.match(index, /function backendSessionNeedsHandoff[\s\S]*?\[XAR_BACKEND_VERSION, XAR_RELEASE_RETAINED_SESSION_BACKEND_VERSION\]/);
+  assert.match(index, /function synchronizeBackendRelease[\s\S]*?\$sessionVersions = XAR_SESSION_BACKEND_VERSIONS[\s\S]*?DELETE FROM auth_sessions WHERE backend_version NOT IN \(\$placeholders\)/);
+  assert.match(index, /function backendSessionNeedsHandoff[\s\S]*?XAR_SESSION_BACKEND_VERSIONS, true/);
   assert.match(index, /ensureCurrentSchema\(\$connection\);\s+applicationResourceReceiptLedgerEnabled\(\$connection, true\);\s+applicationDirectAttackLedgerEnabled\(\$connection, true\);\s+applicationGroupedAttackLedgerEnabled\(\$connection, true\);\s+synchronizeBackendRelease\(\$connection\);/);
   assert.match(online, /backendSessionNeedsHandoff\(\$identity\)[\s\S]*?'session-takeover'[\s\S]*?'backend-update'/);
 });

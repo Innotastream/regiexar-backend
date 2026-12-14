@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+require_once __DIR__ . '/private-table.php';
 require_once __DIR__ . '/resource-receipt-ledger.php';
 require_once __DIR__ . '/direct-attack-receipt-ledger.php';
 require_once __DIR__.'/effect-formula.php';
@@ -3474,7 +3475,7 @@ function persistDomainChangesInTransaction(PDO $connection, array $identity, arr
 
 function readApplicationDomains(PDO $connection, bool $headOnly = false): never
 {
-    $identity = requireGmIdentity($connection);
+    $identity = requireGmIdentity($connection, !$headOnly);
     ensureDomainStoreInitialized($connection);
     $since = max(0, (int) ($_GET['since'] ?? 0));
     $prefix = trim((string) ($_GET['prefix'] ?? ''));
@@ -3494,6 +3495,7 @@ function readApplicationDomains(PDO $connection, bool $headOnly = false): never
     $response = applicationConsistentDomainRead($connection,
         static fn(): array => applicationDomainReadResponse($connection, $since, $prefix, (string) $identity['id']));
     if ($includePresence) $response['presence'] = liveOnlinePresence($connection);
+    $response += privateTableProjection($identity);
     sendJson(200, $response, $headOnly);
 }
 
