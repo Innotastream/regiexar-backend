@@ -107,8 +107,8 @@ test("aucune source PHP ne redéclare une fonction de premier niveau", async () 
 
 test("le backend partage la file Codex, porte les nouveaux schémas et conserve le domaine chance", async () => {
   const [index, domains, manifest] = await Promise.all([read("api/v1/index.php"), read("api/v1/domains.php"), read("manifest.json")]);
-  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.47'/);
-  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-6-2-inspection-bourse-20261215-1'/);
+  assert.match(index, /XAR_BACKEND_VERSION = '0\.19\.48'/);
+  assert.match(index, /XAR_BACKEND_BUILD = 'client-4-6-2-verrou-exact-20261215-1'/);
   assert.match(index, /'build' => XAR_BACKEND_BUILD/);
   assert.match(index, /revisioned_domains_and_media_retention/);
   assert.match(index, /private_codex_image_studio/);
@@ -146,7 +146,7 @@ test("le backend partage la file Codex, porte les nouveaux schémas et conserve 
   assert.match(domains, /\['table', 'roster', 'luck', 'items', 'devices', 'activity', 'audio'\]/);
   assert.match(domains, /\} else \{\s*\$detailKeys\[\] = 'detached-combat';\s*\}/);
   assert.match(domains, /if \(\$hasSceneKey && !\$hasActiveScene\) \$records \+= applicationDomainRecords\(\$connection, \['detached-combat'\]\)/);
-  assert.equal(JSON.parse(manifest).backendVersion, "0.19.47");
+  assert.equal(JSON.parse(manifest).backendVersion, "0.19.48");
   assert.equal(JSON.parse(manifest).announcedApplicationVersion, "4.6.2");
   assert.equal(JSON.parse(manifest).databaseSchemaVersion, 35);
   assert.match(index, /migratePrivateTable\(\$connection\)/);
@@ -392,23 +392,23 @@ test("la commande ciblée déplace les tokens MJ et Joueur sans élargir les dro
   assert.match(domains, /\$allowed !== true/);
 });
 
-test("la santé reste publique et la politique Store admet 4.5.8, 4.5.9, 4.6.0, 4.6.1 et 4.6.2 pendant la transition", async () => {
+test("la santé reste publique et seule la dernière version de la Régie est admise", async () => {
   const [index, readme, manifestSource, workflow] = await Promise.all([
     read("api/v1/index.php"), read("README.md"), read("manifest.json"), read(".github/workflows/backend-check.yml")
   ]);
   const manifest = JSON.parse(manifestSource);
   assert.equal(manifest.announcedApplicationVersion, "4.6.2");
-  assert.deepEqual(manifest.allowedApplicationVersions, ["4.5.8", "4.5.9", "4.6.0", "4.6.1", "4.6.2"]);
-  assert.equal(manifest.minimumApplicationVersion, "4.5.8");
+  assert.deepEqual(manifest.allowedApplicationVersions, [manifest.announcedApplicationVersion]);
+  assert.equal(manifest.minimumApplicationVersion, manifest.announcedApplicationVersion);
   const policy = index.slice(index.indexOf("function clientPolicy"), index.indexOf("function requireSupportedClient"));
   const enforcement = index.slice(index.indexOf("function requireSupportedClient"), index.indexOf("function databaseConnection"));
   assert.match(policy, /'enforce' => true/);
-  assert.match(policy, /XAR_RELEASE_ALLOWED_CLIENT_VERSIONS/);
-  assert.match(policy, /'allowedVersions' =>/);
-  assert.match(policy, /'exactVersion' => count\(\$allowedVersions\) === 1/);
+  assert.doesNotMatch(index, /XAR_RELEASE_ALLOWED_CLIENT_VERSIONS/);
+  assert.match(policy, /'allowedVersions' => \[\$announcedVersion\]/);
+  assert.match(policy, /'exactVersion' => true/);
   assert.doesNotMatch(policy, /\$configuration\['client'\]/);
-  assert.match(enforcement, /in_array\(\$provided, \$policy\['allowedVersions'\], true\)/);
-  assert.doesNotMatch(enforcement, /drainingBackendSession|requestSessionToken|\$connection/);
+  assert.match(enforcement, /\$provided === \$policy\['latestVersion'\]/);
+  assert.doesNotMatch(enforcement.split('function routeRequiresSupportedClient')[0], /drainingBackendSession|requestSessionToken|\$connection/);
   assert.match(enforcement, /sendJson\(426/);
   assert.doesNotMatch(enforcement, /version_compare/);
   assert.match(workflow, /php tests\/client-policy\.php/);
@@ -422,7 +422,7 @@ test("la santé reste publique et la politique Store admet 4.5.8, 4.5.9, 4.6.0, 
 test("la transition demande la relève des anciennes sessions et les purge après le drainage", async () => {
   const [index, online] = await Promise.all([read("api/v1/index.php"), read("api/v1/online.php")]);
   assert.match(index, /XAR_BACKEND_SESSION_DRAIN_SECONDS = 30/);
-  assert.match(index, /XAR_SESSION_BACKEND_VERSIONS = \[XAR_BACKEND_VERSION, '0\.19\.46', '0\.19\.45', '0\.19\.44'\]/);
+  assert.match(index, /XAR_SESSION_BACKEND_VERSIONS = \[XAR_BACKEND_VERSION\]/);
   assert.match(index, /ALTER TABLE auth_sessions ADD COLUMN backend_version/);
   assert.match(index, /CREATE TABLE IF NOT EXISTS backend_release_state/);
   assert.match(index, /backend_release_session_drain/);
@@ -695,7 +695,7 @@ test("le studio sépare les secrets Codex, les propriétaires et l’audit admin
   assert.match(online, /imageStudioMediaOwner/);
   assert.match(online, /assertImageStudioMediaAccess/);
   assert.match(index, /routeRequiresSupportedClient\(\$route\)/);
-  assert.match(index, /function routeRequiresSupportedClient[\s\S]*?str_starts_with\(\$route, '\/api\/v1\/image-studio'\)[\s\S]*?return false/);
+  assert.match(index, /function routeRequiresSupportedClient[\s\S]*?str_starts_with\(\$route, '\/api\/v1\/image-studio\/regie\/'\)/);
 });
 
 test("effacer une génération reste réversible et protège son média masqué", async () => {

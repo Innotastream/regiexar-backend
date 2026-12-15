@@ -1,4 +1,10 @@
-## Candidat backend 0.19.47 pour le client 4.6.2 — 15 décembre 2026
+## Backend 0.19.48 — Version exacte de la Régie
+
+Seule la version 4.6.2 peut se connecter. À chaque livraison, la version annoncée détermine à elle seule la version admise, même pendant la diffusion du Store. Les requêtes des autres clients reçoivent HTTP 426, y compris avec une session existante. Les anciennes sessions et les flux associés sont retirés après le délai de 30 secondes. Le schéma reste en version 35.
+
+La santé publique permet au lanceur de trouver la mise à jour. La déconnexion reste possible. Les pages web d’administration et le Studio web autonome conservent leurs mécanismes propres. Le Studio intégré à la Régie suit le même verrou que la partie.
+
+## Historique du backend 0.19.47 pour le client 4.6.2 — 15 décembre 2026
 
 Les clients 4.5.8, 4.5.9, 4.6.0, 4.6.1 et 4.6.2 sont admis. Les sessions ouvertes sous 0.19.44, 0.19.45 et 0.19.46 restent valides jusqu’à leur expiration. Le schéma reste en version 35.
 

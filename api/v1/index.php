@@ -3,11 +3,10 @@
 declare(strict_types=1);
 
 const XAR_API_HOST = 'regie-xar-tsaroth.fr';
-const XAR_BACKEND_VERSION = '0.19.47';
-const XAR_BACKEND_BUILD = 'client-4-6-2-inspection-bourse-20261215-1';
+const XAR_BACKEND_VERSION = '0.19.48';
+const XAR_BACKEND_BUILD = 'client-4-6-2-verrou-exact-20261215-1';
 const XAR_RELEASE_ANNOUNCEMENT_VERSION = '4.6.2';
-const XAR_RELEASE_ALLOWED_CLIENT_VERSIONS = ['4.5.8', '4.5.9', '4.6.0', '4.6.1', '4.6.2'];
-const XAR_SESSION_BACKEND_VERSIONS = [XAR_BACKEND_VERSION, '0.19.46', '0.19.45', '0.19.44'];
+const XAR_SESSION_BACKEND_VERSIONS = [XAR_BACKEND_VERSION];
 const XAR_BACKEND_SESSION_DRAIN_SECONDS = 30;
 const XAR_DATABASE_SCHEMA_VERSION = 35;
 const XAR_MAINTENANCE_BATCH_SIZE = 200;
@@ -148,25 +147,14 @@ function privateConfig(): ?array
 function clientPolicy(array $configuration): array
 {
     $announcedVersion = XAR_RELEASE_ANNOUNCEMENT_VERSION;
-    $allowedVersions = XAR_RELEASE_ALLOWED_CLIENT_VERSIONS;
-    if (preg_match('/^\d+\.\d+\.\d+$/D', $announcedVersion) !== 1
-        || !is_array($allowedVersions) || $allowedVersions === [] || count($allowedVersions) > 5
-        || count(array_unique($allowedVersions, SORT_STRING)) !== count($allowedVersions)
-        || !in_array($announcedVersion, $allowedVersions, true)) {
+    if (preg_match('/^\d+\.\d+\.\d+$/D', $announcedVersion) !== 1) {
         sendError(503, 'La politique de version cliente est invalide.', 'client_policy_invalid');
     }
-    foreach ($allowedVersions as $version) {
-        if (!is_string($version) || preg_match('/^\d+\.\d+\.\d+$/D', $version) !== 1
-            || version_compare($version, $announcedVersion, '>')) {
-            sendError(503, 'La politique de version cliente est invalide.', 'client_policy_invalid');
-        }
-    }
-    usort($allowedVersions, 'version_compare');
     return [
         'enforce' => true,
-        'exactVersion' => count($allowedVersions) === 1,
-        'allowedVersions' => $allowedVersions,
-        'minimumVersion' => $allowedVersions[0],
+        'exactVersion' => true,
+        'allowedVersions' => [$announcedVersion],
+        'minimumVersion' => $announcedVersion,
         'latestVersion' => $announcedVersion,
         'storeId' => '9N5N5M67N704',
     ];
@@ -176,7 +164,7 @@ function requireSupportedClient(array $configuration): void
 {
     $policy = clientPolicy($configuration);
     $provided = trim((string) ($_SERVER['HTTP_X_XAR_CLIENT_VERSION'] ?? ''));
-    if (in_array($provided, $policy['allowedVersions'], true)) {
+    if ($provided === $policy['latestVersion']) {
         return;
     }
     sendJson(426, [
@@ -193,9 +181,16 @@ function requireSupportedClient(array $configuration): void
 
 function routeRequiresSupportedClient(string $route): bool
 {
-    if (in_array($route, ['/api/v1/auth/logout', '/api/v1/auth/bootstrap', '/api/v1/auth/recover'], true)
-        || str_starts_with($route, '/api/v1/image-studio')) {
-        return false;
+    if ($route === '/api/v1/auth/logout') return false;
+    // The standalone web pages have no desktop version. Never exempt a
+    // request from the desktop app or a Studio worker from the version gate.
+    if (in_array($route, ['/api/v1/auth/bootstrap', '/api/v1/auth/recover'], true)) {
+        return isset($_SERVER['HTTP_X_XAR_CLIENT_VERSION']);
+    }
+    if (str_starts_with($route, '/api/v1/image-studio/')) {
+        return str_starts_with($route, '/api/v1/image-studio/regie/')
+            || isset($_SERVER['HTTP_X_XAR_CLIENT_VERSION'])
+            || requestSessionToken() !== '';
     }
     // A deliberately published image is opened by ordinary browsers and link
     // previews, which have no application version header. Keep this exception
@@ -1229,7 +1224,7 @@ function synchronizeBackendRelease(PDO $connection): void
         $state = backendReleaseState($connection);
         $releaseStatus = requireBackendReleaseAuthority($state);
         $currentGeneration = $releaseStatus === 'current';
-        // Keep existing streams on their original generation until session expiry.
+        // Notify the previous generation once, then drain its streams and sessions.
         // SQL cleanup, account handoff and per-session checks use the same allowlist.
         $sessionVersions = XAR_SESSION_BACKEND_VERSIONS;
         $placeholders = implode(', ', array_fill(0, count($sessionVersions), '?'));

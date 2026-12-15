@@ -21,7 +21,7 @@ final class PolicyResponse extends RuntimeException
 }
 function sendJson(int $status, array $body): never { throw new PolicyResponse($status, $body); }
 function sendError(int $status, string $message, string $code = ''): never { sendJson($status, ['error' => $message, 'code' => $code]); }
-function requestSessionToken(): string { return str_repeat('a', 43); }
+function requestSessionToken(): string { return $_SERVER['HTTP_X_XAR_SESSION'] ?? ''; }
 function checkPolicy(bool $condition, string $message): void
 {
     if (!$condition) throw new RuntimeException($message);
@@ -29,12 +29,12 @@ function checkPolicy(bool $condition, string $message): void
 }
 
 $currentVersion = '4.6.2';
-$minimumVersion = '4.5.8';
-$allowedVersions = [$minimumVersion, '4.5.9', '4.6.0', '4.6.1', $currentVersion];
+$minimumVersion = $currentVersion;
+$allowedVersions = [$currentVersion];
 $policy = clientPolicy(['client' => ['enforce' => false, 'minimumVersion' => '1.0.0', 'latestVersion' => '99.0.0']]);
-checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === false, 'La connexion contrôle la liste transitoire du Store.');
-checkPolicy($policy['allowedVersions'] === $allowedVersions, 'Les versions 4.5.8, 4.5.9, 4.6.0, 4.6.1 et 4.6.2 sont seules admises.');
-checkPolicy($policy['minimumVersion'] === $minimumVersion && $policy['latestVersion'] === $currentVersion, 'La politique annonce la 4.5.8 comme minimum et la 4.6.2 comme dernière version.');
+checkPolicy($policy['enforce'] === true && $policy['exactVersion'] === true, 'Le verrou de version doit être actif et exact.');
+checkPolicy($policy['allowedVersions'] === [$policy['latestVersion']], 'Aucune version de transition ne doit être autorisée.');
+checkPolicy($policy['minimumVersion'] === $currentVersion && $policy['latestVersion'] === $currentVersion, 'Le minimum doit être identique à la version annoncée.');
 checkPolicy($policy['storeId'] === '9N5N5M67N704', 'Le Store reste inchangé.');
 $manifest = json_decode(file_get_contents(__DIR__ . '/../manifest.json'), true, 512, JSON_THROW_ON_ERROR);
 checkPolicy($manifest['allowedApplicationVersions'] === $policy['allowedVersions'], 'Le manifeste et la politique concordent.');
@@ -48,6 +48,19 @@ foreach (['/api/v1/media/' . str_repeat('a', 24), '/api/v1/shared-media', '/api/
     '/share/' . str_repeat('a', 21), '/share/' . str_repeat('a', 22) . '/private', '/share/' . str_repeat('a', 22) . '/image/more'] as $privateRoute) {
     checkPolicy(routeRequiresSupportedClient($privateRoute), 'Aucune route privée ou suffixe inconnu ne bénéficie de l’exception de publication.');
 }
+foreach (['/api/v1/image-studio/auth/me', '/api/v1/image-studio/conversations', '/api/v1/auth/bootstrap', '/api/v1/auth/recover'] as $webRoute) {
+    checkPolicy(!routeRequiresSupportedClient($webRoute), "La page web autonome reste disponible sur $webRoute.");
+    $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.6.1';
+    checkPolicy(routeRequiresSupportedClient($webRoute), "Le client intégré est contrôlé sur $webRoute.");
+    unset($_SERVER['HTTP_X_XAR_CLIENT_VERSION']);
+}
+foreach (['/api/v1/image-studio/regie/access', '/api/v1/image-studio/regie/jobs/claim', '/api/v1/image-studio/regie/status',
+    '/api/v1/image-studio/regie/worker/heartbeat', '/api/v1/auth/me', '/api/v1/wallet', '/api/v1/session/events'] as $route) {
+    checkPolicy(routeRequiresSupportedClient($route), "Version requise pour $route même sans session.");
+}
+$_SERVER['HTTP_X_XAR_SESSION'] = str_repeat('a', 43);
+checkPolicy(routeRequiresSupportedClient('/api/v1/image-studio/conversations'), 'Le Studio intégré exige une version même avec une session.');
+checkPolicy(!routeRequiresSupportedClient('/api/v1/auth/logout'), 'Une ancienne version peut encore se déconnecter.');
 foreach (['gm', 'player'] as $mode) {
     $_SERVER['REQUEST_URI'] = '/api/v1/auth/login';
     $_SERVER['REQUEST_METHOD'] = 'POST';
@@ -56,7 +69,8 @@ foreach (['gm', 'player'] as $mode) {
         requireSupportedClient([]);
         checkPolicy(true, "$mode $version atteint la vérification des identifiants.");
     }
-    foreach (['4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0', '4.5.1', '4.5.2',
+    foreach (['4.5.8', '4.5.9', '4.6.0', '4.6.1', '4.6.2.0', '4.6.02', '4.6.1,4.6.2',
+        '4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0', '4.5.1', '4.5.2',
         '4.5.0-beta', '4.5.1-beta', '4.5.2-beta', '4.5.3', '4.5.3-beta', '4.5.4', '4.5.4-beta', '4.5.5', '4.5.5-beta', '4.5.6', '4.5.6-beta', '4.5.7', '4.5.7-beta', '4.5.8-beta', '4.5.9-beta', '4.5.10', '4.6.0-beta', '4.6.1-beta', '4.6.2-beta', '4.6.3'] as $version) {
         $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
         try { requireSupportedClient([]); throw new RuntimeException("Version admise à tort : $version"); }
@@ -70,7 +84,7 @@ foreach (['gm', 'player'] as $mode) {
             checkPolicy($response->body['allowedVersions'] === $allowedVersions
                 && $response->body['latestVersion'] === $currentVersion
                 && $response->body['minimumVersion'] === $minimumVersion
-                && $response->body['exactVersion'] === false
+                && $response->body['exactVersion'] === true
                 && $response->body['code'] === 'client_update_required', 'Le refus décrit la mise à jour requise sans bloquer la santé publique.');
         }
     }
