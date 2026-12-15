@@ -482,16 +482,31 @@ try {
         return ['metal'=>$metal, 'ordinal'=>$ordinal, 'expectedCoins'=>$snapshot['coins'], 'expectedFaces'=>$snapshot['coinFaces'] ?? ''];
     };
     $gold = $selection('gold', 0);
+    $inspect = walletTestCommand('inspect-coin', $gold);
+    $db->exec('START TRANSACTION READ ONLY');
+    try {
+        assertWallet(walletCommand($db, $ada, $inspect) === ['available'=>true]
+            && walletCommand($db, $ada, [...$inspect, 'ordinal'=>1]) === ['available'=>true]
+            && $db->inTransaction(), 'Inspection reads both strikes without writing a receipt or starting a transaction.');
+    } finally {
+        $db->rollBack();
+    }
     foreach ([$gm, $boris, $gmAsPlayer] as $actor) {
+        refusesWallet(fn() => walletCommand($db, $actor, $inspect), 404, 'wallet_not_found',
+            'Only the current player owner can check a selected coin.');
         refusesWallet(fn() => $write($actor, 'isolate-coin', $gold), 404, 'wallet_not_found',
             'Only the current player owner can select a coin.');
     }
     foreach ([['metal'=>'platinum'], ['ordinal'=>-1], ['ordinal'=>'0'], ['ordinal'=>100],
         ['expectedFaces'=>null], ['expectedFaces'=>str_repeat('A', 53)], ['expectedCoins'=>['gold'=>4]]] as $invalid) {
+        refusesWallet(fn() => walletCommand($db, $ada, [...$inspect, ...$invalid]), 422, 'invalid_wallet_request',
+            'Inspection requires a complete coin selection.');
         refusesWallet(fn() => $write($ada, 'discard-coin', [...$gold, ...$invalid]), 422, 'invalid_wallet_request',
             'Incomplete and malformed selection data cannot discard a coin.');
     }
     foreach ([['ordinal'=>4], ['expectedFaces'=>''], ['expectedCoins'=>walletZeroCoins()]] as $stale) {
+        assertWallet(walletCommand($db, $ada, [...$inspect, ...$stale]) === ['available'=>false],
+            'No reason, balance or replacement engraving is sent for a stale selection.');
         refusesWallet(fn() => $write($ada, 'discard-coin', [...$gold, ...$stale]), 409, 'wallet_balance_changed',
             'The selected coin must match the visible denomination and current strike.');
     }
@@ -512,6 +527,8 @@ try {
             'A receipt binds the entire coin selection.');
     }
     $setOwner($boris);
+    refusesWallet(fn() => walletCommand($db, $ada, $inspect), 404, 'wallet_not_found',
+        'Each inspection rechecks ownership even on a retry.');
     refusesWallet(fn() => walletCommand($db, $ada, $isolate), 404, 'wallet_not_found',
         'A former owner cannot replay a valid pocket receipt.');
     $setOwner($ada, 5);
@@ -593,6 +610,53 @@ try {
         && $view($ada)['coins'] === $full['coins'], 'Two MJ actions on the final pocket coin cannot debit the purse.');
     assertWallet(walletCommand($db, $ada, $isolate)['wallet'] === $view($ada) && !isset($view($ada)['pouch']),
         'A late retry cannot restore a pocket coin already removed by the MJ.');
+
+    $setOwner(['id'=>'']);
+    $beforeAssignment = $view($gm);
+    $write($gm, 'set-balance', ['coins'=>['copper'=>10], 'expectedActual'=>$beforeAssignment['actual']]);
+    assertWallet($view($gm)['actual'] === walletCoinsForValue(10) && !isset(walletEmergencyBalances($db, $gm)->ada),
+        'An unassigned character can still be managed without a player-facing recovery balance.');
+    $setOwner($gm);
+    $asPlayer = $view($gmAsPlayer);
+    $owned = walletTestCommand('inspect-coin', [
+        'metal'=>'copper', 'ordinal'=>0, 'expectedCoins'=>$asPlayer['coins'], 'expectedFaces'=>$asPlayer['coinFaces'] ?? ''
+    ]);
+    refusesWallet(fn() => walletCommand($db, $gm, $owned), 404, 'wallet_not_found',
+        'An effective MJ cannot use player inspection even on a personally owned character.');
+    assertWallet(walletCommand($db, $gmAsPlayer, $owned) === ['available'=>true],
+        'The same owner in player mode can inspect normally.');
+
+    $setOwner($ada);
+    $write($ada, 'request-count');
+    $write($ada, 'request-deposit', ['coins'=>['copper'=>1]]);
+    $queue = walletView($db, $gm, null);
+    assertWallet(count($queue['pendingCounts']) === 1 && count($queue['pendingDeposits']) === 1,
+        'The original wallet has both pending requests.');
+    $storedBefore = walletReadState($db, 'character:ada');
+    foreach ([['sheetKind'=>'notes'], ['independentClone'=>true], ['cloneSourceCharacterId'=>'origin'],
+        ['cloneSourceTokenId'=>'old-token'], ['cloneSourceTokenId'=>'0']] as $marker) {
+        $insert->execute(['character:ada', json_encode(['id'=>'ada', 'name'=>'Ada', 'ownerPlayerId'=>$ada['id'],
+            ...$marker], JSON_THROW_ON_ERROR)]);
+        foreach ([$gm, $ada] as $actor) {
+            refusesWallet(fn() => $view($actor), 404, 'wallet_not_found', 'A clone or note cannot open a wallet.');
+            assertWallet(!isset(walletEmergencyBalances($db, $actor)->ada), 'No clone or note in recovery balances.');
+        }
+        refusesWallet(fn() => walletCommand($db, $ada, $owned), 404, 'wallet_not_found',
+            'A previous selection cannot inspect a clone or note.');
+        refusesWallet(fn() => $write($ada, 'withdraw', ['coins'=>['copper'=>1]]), 404, 'wallet_not_found',
+            'A clone or note cannot spend from an old wallet.');
+        refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['silver'=>1]]), 404, 'wallet_not_found',
+            'The MJ cannot credit a clone or note.');
+        assertWallet(walletView($db, $gm, null) === ['pendingCounts'=>[], 'pendingDeposits'=>[]],
+            'Requests from a clone or note are hidden from the MJ queue.');
+    }
+    foreach ([null, false, 0, ''] as $inactive) {
+        $insert->execute(['character:ada', json_encode(['id'=>'ada', 'name'=>'Ada', 'ownerPlayerId'=>$ada['id'],
+            'independentClone'=>$inactive, 'cloneSourceTokenId'=>$inactive, 'cloneSourceCharacterId'=>$inactive], JSON_THROW_ON_ERROR)]);
+        assertWallet(walletReadState($db, 'character:ada') === $storedBefore && walletView($db, $gm, null) === $queue
+            && $view($ada)['coins'] === walletEmergencyBalances($db, $ada)->ada['coins'],
+            'Inactive clone markers preserve wallet contents and pending requests.');
+    }
 
     $db->exec("DELETE FROM application_domains WHERE domain_key = 'character:ada'");
     $setOwner($boris);

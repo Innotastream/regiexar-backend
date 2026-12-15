@@ -8,13 +8,6 @@ const XAR_THEFT_SIZES = [
     'large' => [20, 12, 25],
 ];
 
-function walletTheftCharacter(array $sheet): bool
-{
-    return ($sheet['sheetKind'] ?? 'character') === 'character'
-        && validApplicationDomainIdentifier($sheet['ownerPlayerId'] ?? null, 128)
-        && empty($sheet['independentClone']) && empty($sheet['cloneSourceCharacterId']) && empty($sheet['cloneSourceTokenId']);
-}
-
 function walletTheftThreshold(array $sheet, string $key): int
 {
     $stat = applicationResolveCharacterStat(applicationEffectiveCharacterStats($sheet), 'character-stat-' . $key);
@@ -139,7 +132,9 @@ function walletPickpocket(PDO $connection, array $identity, string $characterId,
         foreach ($keys as $key) $sheets[$key] = walletLockCharacter($connection, $key);
         $actor = $sheets[$actorKey];
         $target = $sheets[$targetKey];
-        if (!walletOwnsCharacter($identity, $actor) || !walletTheftCharacter($actor) || !walletTheftCharacter($target)
+        if (!walletOwnsCharacter($identity, $actor)
+            || !validApplicationDomainIdentifier($actor['ownerPlayerId'] ?? null, 128)
+            || !validApplicationDomainIdentifier($target['ownerPlayerId'] ?? null, 128)
             || $actor['ownerPlayerId'] === $target['ownerPlayerId']) walletMissing();
         $active = $connection->prepare("SELECT a.id, JSON_EXTRACT(t.payload,'$.strategyBreak') AS pause
             FROM accounts a LEFT JOIN application_domains t ON t.domain_key='table'

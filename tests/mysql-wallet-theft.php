@@ -203,6 +203,10 @@ try {
     unset($victim['knownPouch']);
     walletWriteState($db, 'character:b', $victim);
     $before = $view($bob, 'b');
+    $inspect = privateRequest('inspect-coin', ['characterId'=>'b', 'metal'=>'copper', 'ordinal'=>0,
+        'expectedCoins'=>$before['coins'], 'expectedFaces'=>$before['coinFaces']]);
+    assertPrivate(walletCommand($db, $bob, $inspect) === ['available'=>true],
+        'The owner can inspect a coin before the theft.');
     assertPrivate(!array_key_exists('knownPouch', $view($gm,'b')) && !array_key_exists('knownPouch', $before),
         'An accurate pocket does not require an extra balance in a recovery preview.');
     $messages = $read($bob);
@@ -214,6 +218,12 @@ try {
     $db->prepare("UPDATE application_domains SET payload=? WHERE domain_key='table'")
         ->execute([json_encode(['strategyBreak'=>[...$pause, 'stoppedAt'=>$now]],JSON_THROW_ON_ERROR)]);
     $success = $steal($command, 15, 20, 2, 75, 0, 76, 0);
+    assertPrivate(walletCommand($db, $bob, $inspect) === ['available'=>false]
+        && walletCommand($db, $bob, [...$inspect, 'metal'=>'gold']) === ['available'=>true],
+        'Inspecting again rechecks the physical coin while leaving the victim’s visible balance untouched.');
+    foreach (['isolate-coin', 'discard-coin'] as $action) {
+        refusesPrivate(fn()=>walletCommand($db, $bob, [...$inspect, 'action'=>$action]), 409, 'wallet_balance_changed');
+    }
     $loot = walletCoinsForValue(101);
     assertPrivate($success['theft'] === ['success'=>true,'coins'=>$loot] && $success['wallet']['coins'] === $loot
         && $view($gm,'a')['counterfeit'] === $loot && $view($gm,'b')['actual'] === walletCoinsForValue(10000)

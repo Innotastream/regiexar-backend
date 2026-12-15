@@ -144,6 +144,9 @@ foreach ([
     $state = walletInitialState();
     $act('credit', $held);
     $act('set-counterfeit', $fakes);
+    $selection = [$metal, $ordinal, $held, walletCoinFaces($held, $state['observedMintValue'])];
+    checkWalletCapacity(walletSelectedCoinShare($state, $selection) === $share,
+        'Inspection matches the exact counterfeit share in '.$metal.' #'.$ordinal);
     $take($metal, $ordinal);
     --$held[$metal];
     $one = walletZeroCoins();
@@ -198,6 +201,10 @@ $act('credit', $coins(3));
 $act('set-counterfeit', $coins(2));
 $act('steal', $coins(2));
 $snapshot = $state;
+$visibleFaces = walletCoinFaces($state['coins'], $state['observedMintValue']);
+checkWalletCapacity(walletSelectedCoinShare($state, ['gold', 1, $state['coins'], $visibleFaces]) === 10000
+    && walletSelectedCoinShare($state, ['gold', 2, $state['coins'], $visibleFaces]) === null,
+    'Only an equivalent coin can be inspected after an unseen theft');
 try {
     $take('gold', 2);
     throw new RuntimeException('Cannot move a stolen genuine coin');
@@ -209,4 +216,31 @@ $take('gold', 1);
 checkWalletCapacity($state['pouch'] === $coins(1) && $state['actual'] === walletZeroCoins()
     && $state['coins'] === $coins(2) && $state['observedMintValue'] === 10000 && $state['pouchMint']['gold'] === 10000,
     'An equivalent physical coin is sufficient, without disclosing the theft');
+
+$state = walletInitialState();
+$act('credit', $coins(0, 0, 10));
+$act('set-counterfeit', $coins(0, 0, 1));
+$act('steal', $coins(0, 0, 10));
+$act('credit', $coins(0, 0, 2));
+$snapshot = $state;
+$known = walletProjection('hero', $character, $state, false);
+$missing = ['copper', 0, $known['coins'], $known['coinFaces']];
+checkWalletCapacity($known['coins']['copper'] === 12 && $state['actual']['copper'] === 2
+    && walletSelectedCoinShare($state, $missing) === null
+    && walletSelectedCoinShare($state, ['copper', 1, $known['coins'], $known['coinFaces']]) === 0,
+    'Two new genuine coins cannot stand in for the vanished counterfeit');
+foreach (['discard-coin', 'isolate-coin'] as $action) {
+    try {
+        walletTakeCoin($state, $action, $missing);
+        throw new RuntimeException('Cannot move the disappeared counterfeit');
+    } catch (WalletError $error) {
+        checkWalletCapacity($error->status === 409 && $state === $snapshot,
+            'The known balance and both genuine coins survive '.$action);
+    }
+}
+$act('request-count');
+$act('approve-count', [], $state['pendingCount']['id']);
+checkWalletCapacity($state['coins'] === $coins(0, 0, 2) && $state['observedMintValue'] === 0
+    && walletSelectedCoinShare($state, $missing) === null,
+    'A confirmed count clears the stale engraving without reviving an old selection');
 echo json_encode(['ok'=>true, 'checks'=>$checks], JSON_THROW_ON_ERROR)."\n";

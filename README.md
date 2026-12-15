@@ -1,3 +1,9 @@
+## Candidat backend 0.19.47 pour le client 4.6.2 — 15 décembre 2026
+
+Les clients 4.5.8, 4.5.9, 4.6.0, 4.6.1 et 4.6.2 sont admis. Les sessions ouvertes sous 0.19.44, 0.19.45 et 0.19.46 restent valides jusqu’à leur expiration. Le schéma reste en version 35.
+
+À partir de la 4.6.2, le joueur vérifie la disponibilité d’une pièce au moment de l’examiner. Une seule lecture suffit, sans écriture ni divulgation du solde réel. Le serveur vérifie de nouveau le métal et la part contrefaite avant tout retrait de cette pièce ou déplacement vers la pochette. Les clones indépendants et les fiches de notes sont exclus des opérations de bourse.
+
 ## Candidat backend 0.19.46 pour le client 4.6.1 — 14 décembre 2026
 
 La transition accepte les clients 4.5.8, 4.5.9, 4.6.0 et 4.6.1. Les sessions des générations 0.19.44 et 0.19.45 restent valides jusqu’à leur expiration. Le schéma 35 ajoute les messages privés, les alertes et leurs reçus. Chaque destinataire conserve sa copie et son historique par rôle. Les lectures de jeu des anciens clients et la vue Stream n’interrogent pas cet historique.

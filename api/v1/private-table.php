@@ -44,6 +44,14 @@ function privateTheftAlert(PDO $connection, string $ownerId, string $actorName, 
         $actorName . ' a tenté de voler ' . $targetName . '. Aucune pièce n’a été prise.', (int)floor(microtime(true)*1000));
 }
 
+// Same sheet exclusions as walletCharacterEligible(), for lists that do not load full character sheets.
+const XAR_PRIVATE_CHARACTER_FILTER = <<<'SQL'
+    COALESCE(JSON_EXTRACT(c.payload,'$.sheetKind'),'null') IN ('null','"character"')
+    AND COALESCE(JSON_EXTRACT(c.payload,'$.independentClone'),'null') IN ('null','false','0','""')
+    AND COALESCE(JSON_EXTRACT(c.payload,'$.cloneSourceCharacterId'),'null') IN ('null','false','0','""')
+    AND COALESCE(JSON_EXTRACT(c.payload,'$.cloneSourceTokenId'),'null') IN ('null','false','0','""')
+    SQL;
+
 function privateTableContacts(PDO $db, array $identity, bool $includeTargets = true): array
 {
     $gm = onlineIdentityIsGm($identity);
@@ -58,14 +66,10 @@ function privateTableContacts(PDO $db, array $identity, bool $includeTargets = t
     }
     if ($includeTargets) {
         foreach ($db->query("SELECT domain_key, JSON_UNQUOTE(JSON_EXTRACT(payload,'$.name')) AS name,
-            JSON_UNQUOTE(JSON_EXTRACT(payload,'$.ownerPlayerId')) AS owner,
-            JSON_UNQUOTE(JSON_EXTRACT(payload,'$.sheetKind')) AS sheet_kind
-            FROM application_domains WHERE domain_key LIKE 'character:%'
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.independentClone')),'') IN ('','0','false','null')
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.cloneSourceCharacterId')),'') IN ('','null')
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.cloneSourceTokenId')),'') IN ('','null')
-            ORDER BY name,domain_key") as $row) {
-            if (isset($active[$row['owner']]) && in_array($row['sheet_kind'], [null,'null','character'], true)) {
+            JSON_UNQUOTE(JSON_EXTRACT(payload,'$.ownerPlayerId')) AS owner
+            FROM application_domains c WHERE domain_key LIKE 'character:%' AND "
+            . XAR_PRIVATE_CHARACTER_FILTER . ' ORDER BY name,domain_key') as $row) {
+            if (isset($active[$row['owner']])) {
                 $targets[] = ['id'=>substr($row['domain_key'], 10), 'name'=>(string)$row['name']];
             }
         }

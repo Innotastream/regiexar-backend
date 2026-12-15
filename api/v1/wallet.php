@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+require_once __DIR__ . '/private-table.php';
 require_once __DIR__ . '/wallet-theft.php';
 
 const XAR_WALLET_COIN_VALUES = ['copper' => 1, 'silver' => 100, 'gold' => 10000];
@@ -229,12 +230,22 @@ function walletCanonicalState(array $state): array
     return $state;
 }
 
+// A real sheet can be managed before assignment. Notes and independent clones have no wallet.
+function walletCharacterEligible(array $sheet): bool
+{
+    if ($sheet === [] || ($sheet['sheetKind'] ?? 'character') !== 'character') return false;
+    foreach (['independentClone', 'cloneSourceCharacterId', 'cloneSourceTokenId'] as $key) {
+        if (!in_array($sheet[$key] ?? false, [false, 0, ''], true)) return false;
+    }
+    return true;
+}
+
 function walletLockCharacter(PDO $connection, string $characterKey): array
 {
     $statement = $connection->prepare('SELECT payload FROM application_domains WHERE domain_key = ? FOR UPDATE');
     $statement->execute([$characterKey]);
     $character = jsonColumn($statement->fetchColumn());
-    if ($character === []) walletMissing();
+    if (!walletCharacterEligible($character)) walletMissing();
     return $character;
 }
 
@@ -315,6 +326,7 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
         $pendingCounts = $pendingDeposits = [];
         foreach ($rows as $row) {
             $character = jsonColumn($row['character_payload']);
+            if (!walletCharacterEligible($character)) continue;
             $state = jsonColumn($row['payload']);
             $entry = ['characterId' => substr($row['character_key'], strlen('character:')),
                 'characterName' => $character['name'] ?? ''];
@@ -330,6 +342,13 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
         return ['pendingCounts' => $pendingCounts, 'pendingDeposits' => $pendingDeposits];
     }
     $characterId = walletReference($rawId, 180);
+    [$character, $state] = walletSnapshot($connection, $identity, $characterId, $canManage);
+    return ['wallet' => walletProjection($characterId, $character, $state, $canManage)];
+}
+
+// Check ownership and contents in the same consistent read, without locking the character.
+function walletSnapshot(PDO $connection, array $identity, string $characterId, bool $canManage): array
+{
     $statement = $connection->prepare(
         'SELECT c.payload AS character_payload, w.payload AS wallet_payload FROM application_domains c '
         . 'LEFT JOIN character_wallets w ON w.character_key = c.domain_key WHERE c.domain_key = ?'
@@ -338,9 +357,8 @@ function walletView(PDO $connection, array $identity, mixed $rawId): array
     $row = $statement->fetch(PDO::FETCH_ASSOC);
     if ($row === false) walletMissing();
     $character = jsonColumn($row['character_payload']);
-    if (!$canManage && !walletOwnsCharacter($identity, $character)) walletMissing();
-    return ['wallet' => walletProjection($characterId, $character, jsonColumn($row['wallet_payload'], walletInitialState()),
-        $canManage)];
+    if (!walletCharacterEligible($character) || (!$canManage && !walletOwnsCharacter($identity, $character))) walletMissing();
+    return [$character, jsonColumn($row['wallet_payload'], walletInitialState())];
 }
 
 function walletEmergencyBalances(PDO $connection, array $identity): object
@@ -349,7 +367,7 @@ function walletEmergencyBalances(PDO $connection, array $identity): object
         . "LEFT JOIN character_wallets w ON w.character_key = c.domain_key "
         . "WHERE c.domain_key LIKE 'character:%' "
         . "AND NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.ownerPlayerId')), '') NOT IN ('null', '') "
-        . "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.sheetKind')), '') != 'notes'";
+        . 'AND ' . XAR_PRIVATE_CHARACTER_FILTER;
     $all = onlineIdentityIsGm($identity);
     $statement = $connection->prepare($query . ($all ? '' : " AND BINARY JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.ownerPlayerId')) = ?"));
     $statement->execute($all ? [] : [$identity['id']]);
@@ -370,17 +388,13 @@ function walletCredit(array &$state, array $coins): void
     $state['coins'] = walletKnownBalance(walletCoinValue($state['coins']) + $credit, $state);
 }
 
-function walletCoinUnavailable(): never
-{
-    throw new WalletError(409, 'wallet_balance_changed', 'Cette pièce est indisponible. Vérifiez la bourse.');
-}
-
-function walletTakeCoin(array &$state, string $action, array $selection): void
+// Zero means a genuine coin. Null means the selection is stale or no physical match remains.
+function walletSelectedCoinShare(array $state, array $selection): ?int
 {
     [$metal, $ordinal, $expected, $faces] = $selection;
     $observed = $state['observedMintValue'];
     if ($state['coins'] !== $expected || $ordinal >= $expected[$metal]
-        || $faces !== walletCoinFaces($expected, $observed)) walletCoinUnavailable();
+        || $faces !== walletCoinFaces($expected, $observed)) return null;
 
     $unit = XAR_WALLET_COIN_VALUES[$metal];
     $visibleMint = walletMintByMetal($expected, $observed)[$metal];
@@ -394,11 +408,20 @@ function walletTakeCoin(array &$state, string $action, array $selection): void
         $unit => $physicalMint >= $unit,
         default => $physicalMint % $unit === $part,
     };
-    if (!$exists) walletCoinUnavailable();
+    return $exists ? $part : null;
+}
+
+function walletTakeCoin(array &$state, string $action, array $selection): void
+{
+    $part = walletSelectedCoinShare($state, $selection);
+    if ($part === null) {
+        throw new WalletError(409, 'wallet_balance_changed', 'Cette pièce est indisponible. Vérifiez la bourse.');
+    }
+    [$metal] = $selection;
     --$state['coins'][$metal];
     --$state['actual'][$metal];
     $state['observedMintValue'] -= $part;
-    $state['counterfeit'] = walletCoinsForValue($counterfeit - $part);
+    $state['counterfeit'] = walletCoinsForValue(walletCoinValue($state['counterfeit']) - $part);
     if ($action === 'isolate-coin') {
         ++$state['pouch'][$metal];
         ++$state['knownPouch'][$metal];
@@ -513,6 +536,11 @@ function walletCommand(PDO $connection, array $identity, array $body): array
     $requestId = walletReference($body['requestId'] ?? null, 80);
     $action = $body['action'] ?? null;
     if ($action === 'pickpocket') return walletPickpocket($connection, $identity, $characterId, $requestId, $body);
+    if ($action === 'inspect-coin') {
+        $selection = walletSelection($body);
+        [, $state] = walletSnapshot($connection, $identity, $characterId, canManage: false);
+        return ['available' => walletSelectedCoinShare(walletCanonicalState($state), $selection) !== null];
+    }
     $recovering = $action === 'import-balance';
     $setting = $action === 'set-balance';
     $boundPouch = $action === 'debit-pouch' || ($action === 'refill' && array_key_exists('expectedPouch', $body));
