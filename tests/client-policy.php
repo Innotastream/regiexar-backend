@@ -28,7 +28,7 @@ function checkPolicy(bool $condition, string $message): void
     $GLOBALS['checks'] = ($GLOBALS['checks'] ?? 0) + 1;
 }
 
-$currentVersion = '4.6.2';
+$currentVersion = '4.6.3';
 $minimumVersion = $currentVersion;
 $allowedVersions = [$currentVersion];
 $policy = clientPolicy(['client' => ['enforce' => false, 'minimumVersion' => '1.0.0', 'latestVersion' => '99.0.0']]);
@@ -50,7 +50,7 @@ foreach (['/api/v1/media/' . str_repeat('a', 24), '/api/v1/shared-media', '/api/
 }
 foreach (['/api/v1/image-studio/auth/me', '/api/v1/image-studio/conversations', '/api/v1/auth/bootstrap', '/api/v1/auth/recover'] as $webRoute) {
     checkPolicy(!routeRequiresSupportedClient($webRoute), "La page web autonome reste disponible sur $webRoute.");
-    $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.6.1';
+    $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = '4.6.2';
     checkPolicy(routeRequiresSupportedClient($webRoute), "Le client intégré est contrôlé sur $webRoute.");
     unset($_SERVER['HTTP_X_XAR_CLIENT_VERSION']);
 }
@@ -69,9 +69,9 @@ foreach (['gm', 'player'] as $mode) {
         requireSupportedClient([]);
         checkPolicy(true, "$mode $version atteint la vérification des identifiants.");
     }
-    foreach (['4.5.8', '4.5.9', '4.6.0', '4.6.1', '4.6.2.0', '4.6.02', '4.6.1,4.6.2',
+    foreach (['4.5.8', '4.5.9', '4.6.0', '4.6.1', '4.6.2', '4.6.3.0', '4.6.03', '4.6.2,4.6.3',
         '4.3.4', '4.4.0', '4.4.1', '4.4.2', '4.4.3', '4.4.4', '4.4.5', '4.4.6', '4.4.7', '4.4.8', '4.4.9', '4.4.10', '4.5.0', '4.5.1', '4.5.2',
-        '4.5.0-beta', '4.5.1-beta', '4.5.2-beta', '4.5.3', '4.5.3-beta', '4.5.4', '4.5.4-beta', '4.5.5', '4.5.5-beta', '4.5.6', '4.5.6-beta', '4.5.7', '4.5.7-beta', '4.5.8-beta', '4.5.9-beta', '4.5.10', '4.6.0-beta', '4.6.1-beta', '4.6.2-beta', '4.6.3'] as $version) {
+        '4.5.0-beta', '4.5.1-beta', '4.5.2-beta', '4.5.3', '4.5.3-beta', '4.5.4', '4.5.4-beta', '4.5.5', '4.5.5-beta', '4.5.6', '4.5.6-beta', '4.5.7', '4.5.7-beta', '4.5.8-beta', '4.5.9-beta', '4.5.10', '4.6.0-beta', '4.6.1-beta', '4.6.2-beta', '4.6.3-beta', '4.6.4'] as $version) {
         $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
         try { requireSupportedClient([]); throw new RuntimeException("Version admise à tort : $version"); }
         catch (PolicyResponse $response) { checkPolicy($response->status === 426, "$mode $version doit être refusé."); }

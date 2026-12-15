@@ -4,9 +4,87 @@ declare(strict_types=1);
 // Keep the existing cue stream and its revision. A prayer is read until the GM
 // dismisses that specific event, independently of the cast and its stored result.
 const XAR_PRAYER_READING_EXPIRY = 253402300799999;
+const XAR_VARSKA_PRAYER_ID = 'ability-2cd21fa7-4e03-4167-b6e0-ccd87c3f4f43';
 
 function applicationPrayerStorable(int $rank): bool {
+    return $rank >= 2 && $rank <= 74;
+}
+
+// Ranks 75–95 may still exist in a reserve saved before they became immediate.
+// Only an existing server-owned charge can produce a release, never a client-supplied rank.
+function applicationPrayerReleasable(int $rank): bool {
     return $rank >= 2 && $rank <= 95;
+}
+
+// An imposed effect must never discard the roll because it would exceed the fatigue cap.
+function applicationPrayerDrawFatigue(int $rank, int|float $current, int|float $reserved): int {
+    return applicationPrayerStorable($rank) ? 0 : (int) max(0, min(5, 150 - $current - $reserved));
+}
+
+// A long rest resets both the allowance and the reserve, independently of HP recovery.
+// Linked tokens share the sheet across scenes. An independent token is scoped to its own scene.
+function applicationResetRestPrayers(array &$state, array $units): void {
+    $owners = [];
+    foreach ($units as $unit) {
+        $key = ($unit['unitKind'] ?? '') === 'token'
+            ? 'token:' . $unit['unitSceneId'] . ':' . $unit['unitTokenId'] : 'character:' . $unit['id'];
+        $owners[$key] = [XAR_VARSKA_PRAYER_ID=>true];
+        foreach ($unit['abilities'] ?? [] as $ability) {
+            if (!empty($ability['visualD75']) && isset($ability['id'])) $owners[$key][$ability['id']] = true;
+        }
+    }
+    $now = (int) floor(microtime(true) * 1000);
+    $clear = static function (array &$entity, string $key) use ($owners, $now): void {
+        if (empty($entity['prayerCharges']) || !isset($owners[$key])) return;
+        $entity['prayerCharges'] = [];
+        $entity['_updatedAt'] = max($now, (int) ($entity['_updatedAt'] ?? 0));
+    };
+    foreach ($state['characters'] ?? [] as $i => $sheet) {
+        if (!empty($sheet['prayerCharges'])) $clear($state['characters'][$i], 'character:' . $sheet['id']);
+    }
+    $clearMap = static function (array &$map, string $sceneId) use ($clear): void {
+        foreach ($map['tokens'] ?? [] as $i => $token) {
+            if (empty($token['prayerCharges'])) continue;
+            $clear($map['tokens'][$i], unitUsesCharacterSheet($token)
+                ? 'character:' . $token['characterId'] : 'token:' . $sceneId . ':' . $token['id']);
+        }
+    };
+    if (isset($state['map'])) $clearMap($state['map'], $state['activeSceneId'] ?? '');
+    foreach ($state['scenes'] ?? [] as $i => $scene) {
+        if (isset($scene['combat']['map'])) $clearMap($state['scenes'][$i]['combat']['map'], $scene['id']);
+    }
+    $deleted = [];
+    foreach ($state['actionTimers'] ?? [] as $i => $timer) {
+        if (!in_array($timer['restRecharge'] ?? '', ['short','long'], true)) continue;
+        $key = ($timer['characterId'] ?? '') !== '' ? 'character:' . $timer['characterId']
+            : 'token:' . ($timer['sceneId'] ?? '') . ':' . ($timer['tokenId'] ?? '');
+        if (!isset($owners[$key][$timer['abilityId'] ?? ''])) continue;
+        $deleted[$timer['id']] = ['id'=>$timer['id'], 'deletedAt'=>gmdate('c')];
+        unset($state['actionTimers'][$i]);
+    }
+    // An immediate prayer has no stock delta. Match the actual fatigue holder or
+    // the cleared timer (even at the fatigue cap), preserving everyone else's undo.
+    foreach ($state['combatActions'] ?? [] as $i => $action) {
+        if (!empty($action['cancelled']) || !empty($action['undoUnavailable'])) continue;
+        $stock = $draw = $settled = false;
+        foreach ($action['patches'] ?? [] as $patch) {
+            $domain = $patch['domain'] ?? '';
+            $field = $patch['path'][0] ?? '';
+            if ($domain === 'activity') {
+                if ($field === 'abilityCueEvents' && !empty($patch['after']['prayerReading'])
+                    && ($patch['after']['completionCue']['visual']['theme'] ?? null) === 'prayer-d100') $draw = true;
+                if ($field === 'actionTimers' && isset($deleted[$patch['path'][1]['id'] ?? ''])) $settled = true;
+            } elseif (isset($owners[$domain])) {
+                if ($field === 'prayerCharges') $stock = true;
+                if ($field === 'fatigue') $settled = true;
+            }
+        }
+        if ($stock || ($draw && $settled)) $state['combatActions'][$i] = combatUndoCompactRecord($action);
+    }
+    if (!$deleted) return;
+    $state['actionTimers'] = array_values($state['actionTimers']);
+    $existing = array_column($state['actionTimerTombstones'] ?? [], null, 'id');
+    $state['actionTimerTombstones'] = array_slice(array_values(array_replace($existing, $deleted)), -1000);
 }
 
 function applicationPrayerTheme(mixed $theme): bool {
@@ -74,7 +152,7 @@ function validApplicationPrayerCharges(mixed $charges): bool {
     foreach ($charges as $charge) {
         if (!is_array($charge) || count($charge) !== 3 || !validApplicationDomainIdentifier($charge['id'] ?? null, 120)
             || isset($ids[$charge['id']]) || !validApplicationDomainIdentifier($charge['abilityId'] ?? null, 120)
-            || !is_int($charge['rank'] ?? null) || !applicationPrayerStorable($charge['rank'])) return false;
+            || !is_int($charge['rank'] ?? null) || !applicationPrayerReleasable($charge['rank'])) return false;
         $ids[$charge['id']] = true;
     }
     return true;
@@ -170,30 +248,39 @@ function onlineUsePrayer(PDO $connection, array &$records, array &$pending, arra
         $id = $arguments['prayerChargeId'];
         if (!validApplicationDomainIdentifier($id, 120)) rejectOnlineCommand($connection, 400, 'Choisissez une prière.', 'prayer_charge_invalid');
         $index = findEntryIndex($charges, $id);
-        if ($index < 0 || $charges[$index]['abilityId'] !== $ability['id']) {
+        if ($index < 0 || $charges[$index]['abilityId'] !== $ability['id']
+            || !is_int($charges[$index]['rank'] ?? null) || !applicationPrayerReleasable($charges[$index]['rank'])) {
             rejectOnlineCommand($connection, 409, 'Cette prière n’est plus en réserve.', 'prayer_charge_unavailable');
         }
-        try { dsAssertActions($mechanics, $source, $sceneId); }
-        catch (RuntimeException $error) { rejectOnlineCommand($connection, $error->getCode() ?: 409, $error->getMessage(), 'timed_action_block'); }
+        // Only fatigue is due now. The draw already spent an allowance and any other costs.
+        $release = ['id'=>$ability['id'], 'name'=>$ability['name'], 'effect'=>'movement', 'castingStatId'=>'',
+            'visualD75'=>true, 'restRecharge'=>'none', 'fatigueCost'=>$ability['fatigueCost'] ?? 5,
+            'fatigueCostIncludesPassive'=>$ability['fatigueCostIncludesPassive'] ?? false];
+        $plan = onlinePrepareAbilityCasting($connection, $release, $source, $sceneId, $initiative,
+            [...$activity, 'actionTimers'=>[]], mechanicsState:$mechanics);
         $rank = $charges[$index]['rank'];
         array_splice($charges, $index, 1);
-        $cue = applicationPrayerD100Cue($rank, true);
-        $eventId = appendApplicationAbilityCueEvent($activity, $cue, $sceneId, $layerId, $source['id'], $public ? 'public' : 'gm');
-        queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
         $cast = ['visualD75'=>true, 'prayerRank'=>$rank, 'prayerReleased'=>true, 'success'=>null, 'statId'=>'',
-            'statLabel'=>'', 'outcome'=>null, 'roll'=>null, 'manaSpent'=>0, 'hpSpent'=>0, 'fatigueGained'=>0,
-            'cooldownRounds'=>0, 'remainingRounds'=>0, 'completionCue'=>$cue, 'completionCueEventId'=>$eventId,
+            'statLabel'=>'', 'outcome'=>null, 'roll'=>null,
             ...(!$public ? ['prayerPrivate'=>true] : [])];
     } else {
-        $plan = onlinePrepareAbilityCasting($connection, $ability, $source, $sceneId, $initiative, $activity, mechanicsState:$mechanics);
+        $draw = [...$ability, 'fatigueCost'=>0, 'fatigueCostIncludesPassive'=>true];
+        $plan = onlinePrepareAbilityCasting($connection, $draw, $source, $sceneId, $initiative, $activity, mechanicsState:$mechanics);
         $cast = onlineAbilityCastingRoll($plan, $source, $identity, $arguments, $layerId, $character ?: null, $public, $source['id']);
-        $cast = onlineCommitAbilityCasting($connection, $records, $pending, $plan, $cast, $source, $identity);
         $rank = $cast['prayerRank'];
+        $plan['fatigueCost'] = $plan['fatigueGained'] = applicationPrayerDrawFatigue($rank,
+            normalizeApplicationFatigue($source['fatigue'] ?? null)['current'], applicationReservedOverdriveFatigue($source, $activity, $sceneId));
         if (applicationPrayerStorable($rank)) $charges[] = ['id'=>'prayer-' . randomToken(16), 'abilityId'=>$ability['id'], 'rank'=>$rank];
     }
+    $cast = onlineCommitAbilityCasting($connection, $records, $pending, $plan, $cast, $source, $identity, recordRoll:!$released);
     if ($released || applicationPrayerStorable($rank)) onlineWritePrayerCharges($records, $pending, $source, $sceneId, $charges);
     $bundle = onlineAbilityRollBundle($cast);
-    $summary = $released ? 'libération' : (applicationPrayerStorable($rank) ? 'en réserve' : 'effet immédiat');
+    $summary = match (true) {
+        $released => 'libération',
+        applicationPrayerStorable($rank) => 'en réserve',
+        $rank >= 75 && $rank <= 95 => 'contrecoup',
+        default => 'effet immédiat',
+    };
     $action = onlineAppendPlayerAction($connection, $records, $pending, $identity, $sceneId, ['kind'=>'ability',
         'characterName'=>$source['name'] ?? 'Personnage', 'summary'=>'Prière · ' . $summary,
         'detail'=>$public ? sprintf('Prière n° %02d', $rank) : '']);

@@ -660,6 +660,73 @@ try {
     assertWallet(walletCommand($db, $ada, $isolate)['wallet'] === $view($ada) && !isset($view($ada)['pouch']),
         'A late retry cannot restore a pocket coin already removed by the MJ.');
 
+    // The GM sorts the real purse, even when the owner last saw a different amount.
+    $write($gm, 'set-balance', ['coins'=>['gold'=>8, 'silver'=>6], 'expectedActual'=>$view($gm)['actual']]);
+    $write($gm, 'set-counterfeit', ['coins'=>['gold'=>2, 'silver'=>3, 'copper'=>1]]);
+    $count = $write($ada, 'request-count')['pendingCount'];
+    $shown = $view($ada);
+    $real = $write($gm, 'steal', ['coins'=>['gold'=>3]]);
+    $transfer = static fn(array $source, array $coins): array => walletTestCommand('isolate-counterfeit', [
+        'coins'=>$coins, 'expectedActual'=>$source['actual'], 'expectedCounterfeit'=>$source['counterfeit'],
+        'expectedPouch'=>$source['pouch'] ?? walletZeroCoins(),
+    ]);
+    $amount = ['copper'=>1, 'silver'=>2, 'gold'=>1];
+    $oneCopper = ['copper'=>1, 'silver'=>0, 'gold'=>0];
+    $oneSilver = ['copper'=>0, 'silver'=>1, 'gold'=>0];
+    $sort = $transfer($real, $oneCopper);
+    assertWallet($shown === $view($ada) && $real['actual'] === ['copper'=>100, 'silver'=>5, 'gold'=>5],
+        'A fake copper alongside 99 genuine copper remains a separate physical denomination.');
+    foreach ([$ada, $boris, $gmAsPlayer, $fakeGm] as $actor) {
+        refusesWallet(fn() => walletCommand($db, $actor, $sort), 403, 'wallet_mj_only',
+            'Only an effective and permanent MJ can sort the physical purse.');
+    }
+    foreach ([['coins'=>walletZeroCoins()], ['coins'=>['silver'=>1]], ['coins'=>[...$amount,'silver'=>-1]],
+        ['coins'=>$amount], ['coins'=>[...$oneGold,'gold'=>2]],
+        ['coins'=>[...$amount,'gold'=>0.5]], ['requestId'=>'short'], ['expectedPouch'=>null],
+        ['expectedCounterfeit'=>['gold'=>2]], ['expectedActual'=>[]]] as $invalid) {
+        refusesWallet(fn() => walletCommand($db, $gm, [...$sort, ...$invalid]), 422, 'invalid_wallet_request',
+            'The inspected coin must be unique, with a receipt ID and all three snapshots.');
+    }
+    $changedSnapshots = [['expectedActual'=>walletCanonicalCoins($real['actual'])],
+        ['expectedCounterfeit'=>walletZeroCoins()], ['expectedPouch'=>$oneGold]];
+    foreach ($changedSnapshots as $changed) {
+        refusesWallet(fn() => walletCommand($db, $gm, [...$sort, ...$changed]), 409, 'wallet_balance_changed',
+            'The physical quantities of each metal must still match, even at equal total value.');
+    }
+    assertWallet($view($gm) === $real && $view($ada) === $shown, 'An invalid selection moves nothing at all.');
+    assertWallet(walletTestParallel($db, $schema, [$sort, $sort], 'gm') === [200,200],
+        'A double submission of the same MJ transfer has a single effect.');
+    assertWallet($view($gm)['pouch'] === $oneCopper, 'Only the inspected copper moved.');
+    refusesWallet(fn() => walletCommand($db, $gm, $transfer($view($gm), $oneCopper)),
+        409, 'wallet_coin_genuine', 'Neither genuine copper nor a counterfeit of another metal can substitute for this coin.');
+    foreach ([$oneSilver, $oneSilver, $oneGold] as $coin) walletCommand($db, $gm, $transfer($view($gm), $coin));
+    $sorted = $view($gm);
+    $known = $view($ada);
+    assertWallet($sorted['actual'] === ['copper'=>99, 'silver'=>3, 'gold'=>4]
+        && $sorted['counterfeit'] === ['copper'=>0, 'silver'=>1, 'gold'=>1]
+        && $sorted['pouch'] === $amount && $sorted['pouchCounterfeit'] === $amount
+        && walletReadState($db, 'character:ada')['pouchMint'] === ['copper'=>1, 'silver'=>200, 'gold'=>10000]
+        && $known['coins'] === ['copper'=>99, 'silver'=>3, 'gold'=>7] && $known['pouch'] === $amount
+        && $known['coinFaces'] === walletCoinFaces($known['coins'], 10100)
+        && $known['countedAt'] === $shown['countedAt'] && $known['pendingCount'] === $count
+        && !array_intersect(['actual','counterfeit','observedMintValue','pouchCounterfeit','pouchMint'], array_keys($known)),
+        'Both purses reflect the same delta, without revealing the theft or approving a count.');
+    foreach ([...$changedSnapshots, ['coins'=>$oneGold]] as $changed) {
+        refusesWallet(fn() => walletCommand($db, $gm, [...$sort, ...$changed]), 409, 'wallet_request_conflict',
+            'The receipt binds quantities and all physical snapshots.');
+    }
+    $sorted = walletCommand($db, $gm, $transfer($sorted, $oneSilver))['wallet'];
+    $remaining = $transfer($sorted, $oneGold);
+    $duplicate = $transfer($sorted, $oneGold);
+    assertWallet(walletTestParallel($db, $schema, [$remaining, $duplicate], 'gm') === [200,409]
+        && $view($gm)['pouch'] === $real['counterfeit'] && $view($gm)['counterfeit'] === walletZeroCoins()
+        && !isset($view($ada)['coinFaces']), 'Only one MJ can move the same remaining fake.');
+    $write($gm, 'approve-count', ['countRequestId'=>$count['id']]);
+    assertWallet($view($ada)['coins'] === $view($gm)['actual'], 'The owner can still reconcile the purse after sorting.');
+    $write($gm, 'debit-pouch', ['expectedPouch'=>$real['counterfeit'], 'coins'=>$real['counterfeit']]);
+    assertWallet(walletCommand($db, $gm, $sort)['wallet'] === $view($gm) && !isset($view($ada)['pouch']),
+        'A late reply cannot restore counterfeits already removed from the pouch.');
+
     $setOwner(['id'=>'']);
     $beforeAssignment = $view($gm);
     $write($gm, 'set-balance', ['coins'=>['copper'=>10], 'expectedActual'=>$beforeAssignment['actual']]);
@@ -696,6 +763,8 @@ try {
             'A clone or note cannot spend from an old wallet.');
         refusesWallet(fn() => $write($gm, 'credit', ['coins'=>['silver'=>1]]), 404, 'wallet_not_found',
             'The MJ cannot credit a clone or note.');
+        refusesWallet(fn() => walletCommand($db, $gm, $sort), 404, 'wallet_not_found',
+            'A previously valid transfer receipt cannot access a clone or note.');
         assertWallet(walletView($db, $gm, null) === ['pendingCounts'=>[], 'pendingDeposits'=>[]],
             'Requests from a clone or note are hidden from the MJ queue.');
     }

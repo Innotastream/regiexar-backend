@@ -19,8 +19,7 @@ foreach ([
     ['function clientPolicy(', 'function databaseConnection('],
     ['function acquireMaintenanceLock(', 'function ensureCurrentSchema('],
     ['function backendReleaseState(', 'function readJsonBody('],
-    ['function utcAfter(', 'function publicAccount('],
-    ['function resolveSession(', 'function rateBucket('],
+    ['function randomToken(', 'function rateBucket('],
 ] as [$start, $end]) {
     $from = strpos($source, $start);
     $to = $from === false ? false : strpos($source, $end, $from);
@@ -53,14 +52,14 @@ try {
         activated_at DATETIME(3) NOT NULL, drain_completed_at DATETIME(3) NULL) ENGINE=InnoDB');
     $db->exec('CREATE TABLE accounts (id VARCHAR(128) PRIMARY KEY, username VARCHAR(190), display_name VARCHAR(190),
         permanent_role VARCHAR(16), can_administrate TINYINT, auth_revision INT, revoked_at DATETIME(3) NULL,
-        takeover_requested_at DATETIME(3) NULL, takeover_request_id BINARY(16) NULL) ENGINE=InnoDB');
+        takeover_requested_at DATETIME(3) NULL, takeover_request_id BINARY(16) NULL, password_verifier VARCHAR(255) NULL) ENGINE=InnoDB');
     $db->exec('CREATE TABLE auth_sessions (token_hash BINARY(32) PRIMARY KEY, account_id VARCHAR(128),
         effective_mode VARCHAR(16), auth_revision INT, backend_version VARCHAR(40) NOT NULL,
-        expires_at DATETIME(3) NOT NULL, last_seen_at DATETIME(3) NOT NULL,
+        expires_at DATETIME(3) NOT NULL, last_seen_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
         KEY account_generation (account_id, backend_version)) ENGINE=InnoDB');
     $db->exec('CREATE TABLE live_connections (id VARCHAR(128) PRIMARY KEY, session_token_hash BINARY(32) NOT NULL) ENGINE=InnoDB');
-    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.47', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
-    $account = $db->prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, NULL)');
+    $db->exec("INSERT INTO backend_release_state VALUES (1, '0.19.48', UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))");
+    $account = $db->prepare('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL)');
     $session = $db->prepare("INSERT INTO auth_sessions VALUES (?, ?, ?, 1, ?, DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 10 MINUTE),
         DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 45 SECOND))");
     $stream = $db->prepare('INSERT INTO live_connections VALUES (?, ?)');
@@ -80,6 +79,8 @@ try {
         ['l', 'previous-gm', 'gm', '0.19.47'],
         ['m', 'previous-player', 'player', '0.19.47'],
         ['n', 'new-player', 'player', XAR_BACKEND_VERSION],
+        ['o', 'departing-gm', 'gm', '0.19.48'],
+        ['p', 'departing-player', 'player', '0.19.48'],
     ];
     foreach ($sessions as [$letter, $id, $mode, $generation]) {
         if (!in_array($letter, ['d', 'f', 'g', 'i', 'k'], true)) $account->execute([$id, $id, $id, $mode, $mode === 'gm' ? 1 : 0]);
@@ -99,17 +100,17 @@ try {
     sessionCheck($currentIdentity['takeover_requested_at'] === null && !backendSessionNeedsHandoff($currentIdentity),
         'Une session de la génération courante ne reçoit pas de relève à cause d’un ancien jeton du même compte.');
     sessionCheck(backendSessionNeedsHandoff(resolveSession($db, str_repeat('f', 43))), 'L’ancien jeton du même compte reçoit sa propre relève.');
-    foreach (['b', 'g', 'h', 'i', 'j', 'k', 'l', 'm'] as $token) {
+    foreach (['b', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'o', 'p'] as $token) {
         $identity = resolveSession($db, str_repeat($token, 43));
         sessionCheck($identity['takeover_requested_at'] !== null && backendSessionNeedsHandoff($identity),
             "La session antérieure $token doit se reconnecter.");
     }
 
-    foreach (['a', 'b', 'e', 'h', 'j', 'l', 'm', 'n'] as $letter) {
+    foreach (['a', 'b', 'e', 'h', 'j', 'l', 'm', 'n', 'o', 'p'] as $letter) {
         $_SERVER['HTTP_X_XAR_SESSION'] = str_repeat($letter, 43);
         $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = XAR_RELEASE_ANNOUNCEMENT_VERSION;
         requireSupportedClient([]);
-        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.2', '4.5.3', '4.5.4', '4.5.5', '4.5.6', '4.5.7', '4.5.8', '4.5.9', '4.5.10', '4.6.0', '4.6.1', '4.6.3', '', '4.5.8-beta', '4.5.9-beta', '4.6.0-beta', '4.6.1-beta', '4.6.2-beta'] as $version) {
+        foreach (['4.4.9', '4.5.0', '4.5.1', '4.5.2', '4.5.3', '4.5.4', '4.5.5', '4.5.6', '4.5.7', '4.5.8', '4.5.9', '4.5.10', '4.6.0', '4.6.1', '4.6.2', '4.6.4', '', '4.5.8-beta', '4.5.9-beta', '4.6.0-beta', '4.6.1-beta', '4.6.2-beta', '4.6.3-beta'] as $version) {
             $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = $version;
             try {
                 requireSupportedClient([]);
@@ -131,8 +132,18 @@ try {
         sessionCheck($identity['session_backend_version'] === $generation && !backendSessionNeedsHandoff($identity),
             "Le jeton de la génération $generation reste utilisable après le drainage.");
     }
-    foreach (['a', 'b', 'c', 'd', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'] as $letter) {
+    foreach (['a', 'b', 'c', 'd', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'o', 'p'] as $letter) {
         sessionCheck(resolveSession($db, str_repeat($letter, 43), false) === null, "Le jeton obsolète $letter est révoqué.");
+    }
+    unset($_SERVER['HTTP_X_XAR_SESSION']);
+    $_SERVER['HTTP_X_XAR_CLIENT_VERSION'] = XAR_RELEASE_ANNOUNCEMENT_VERSION;
+    foreach (['gm', 'player'] as $mode) {
+        requireSupportedClient([]);
+        $login = createExclusiveSession($db, ['id' => 'departing-' . $mode, 'permanent_role' => $mode, 'auth_revision' => 1], $mode);
+        $identity = resolveSession($db, $login['session']['token'], false);
+        sessionCheck($identity['session_backend_version'] === XAR_BACKEND_VERSION && $identity['effective_mode'] === $mode
+            && $identity['takeover_requested_at'] === null && !backendSessionNeedsHandoff($identity),
+            "Le compte $mode précédemment connecté peut revenir avec le client à jour.");
     }
     $state = backendReleaseState($db);
     synchronizeBackendRelease($db);

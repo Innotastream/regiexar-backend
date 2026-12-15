@@ -434,16 +434,37 @@ function walletTakeCoin(array &$state, string $action, array $selection): void
         throw new WalletError(409, 'wallet_coin_genuine', 'Seules les pièces contrefaites peuvent être mises de côté.');
     }
     [$metal] = $selection;
-    foreach (['actual', 'coins'] as $balance) {
-        $state[$balance] = walletCoinsForValue(walletCoinValue($state[$balance]) - XAR_WALLET_COIN_VALUES[$metal]);
-    }
     if ($action === 'isolate-coin') {
-        ++$state['pouch'][$metal];
-        ++$state['knownPouch'][$metal];
-        $state['pouchMint'][$metal] += $part;
+        walletIsolateCounterfeit($state, $metal);
+        return;
     }
-    $state['observedMintValue'] -= $part;
-    $state['counterfeit'] = walletCoinsForValue(walletCoinValue($state['counterfeit']) - $part);
+    walletRemoveSelectedValue($state, XAR_WALLET_COIN_VALUES[$metal], $part);
+}
+
+function walletRemoveSelectedValue(array &$state, int $value, int $forged): void
+{
+    // Never reveal a hidden theft or increase the remembered total to fund a transfer.
+    if ($value > walletCoinValue($state['coins'])) {
+        throw new WalletError(409, 'wallet_balance_changed', 'Le solde connu est insuffisant. Faites compter les pièces avant de réessayer.');
+    }
+    foreach (['actual', 'coins'] as $balance) {
+        $state[$balance] = walletCoinsForValue(walletCoinValue($state[$balance]) - $value);
+    }
+    $state['observedMintValue'] = max(0, $state['observedMintValue'] - $forged);
+    $state['counterfeit'] = walletCoinsForValue(walletCoinValue($state['counterfeit']) - $forged);
+}
+
+function walletIsolateCounterfeit(array &$state, string $metal): void
+{
+    // The inspected coin must actually exist in this metal. Never make change.
+    if (!$state['counterfeit'][$metal]) {
+        throw new WalletError(409, 'wallet_coin_genuine', 'Seules les pièces contrefaites peuvent être mises de côté.');
+    }
+    $value = XAR_WALLET_COIN_VALUES[$metal];
+    walletRemoveSelectedValue($state, $value, $value);
+    ++$state['pouch'][$metal];
+    ++$state['knownPouch'][$metal];
+    $state['pouchMint'][$metal] += $value;
 }
 
 function walletDebitPouch(array &$state, array $coins): void
@@ -581,12 +602,13 @@ function walletCommand(PDO $connection, array $identity, array $body, ?callable 
     $recovering = $action === 'import-balance';
     $setting = $action === 'set-balance';
     $discardPouch = $action === 'discard-pouch';
-    if ($discardPouch && strlen($requestId) < 16) walletInvalid();
-    $boundPouch = $discardPouch || $action === 'debit-pouch' || ($action === 'refill' && array_key_exists('expectedPouch', $body));
+    $isolate = $action === 'isolate-counterfeit';
+    if (($discardPouch || $isolate) && strlen($requestId) < 16) walletInvalid();
+    $boundPouch = $discardPouch || $isolate || $action === 'debit-pouch' || ($action === 'refill' && array_key_exists('expectedPouch', $body));
     $guardedRefill = $action === 'refill' && ($boundPouch || array_key_exists('expectedActual', $body) || array_key_exists('expectedRefill', $body));
     $taking = in_array($action, ['isolate-coin', 'discard-coin'], true);
     $playerOnly = $taking || $discardPouch || in_array($action, ['withdraw', 'request-count', 'request-deposit', 'request-payment'], true);
-    if (!$recovering && !$playerOnly && !in_array($action, ['credit', 'set-balance', 'refill', 'steal', 'set-counterfeit', 'debit-pouch',
+    if (!$recovering && !$playerOnly && !in_array($action, ['credit', 'set-balance', 'refill', 'steal', 'set-counterfeit', 'isolate-counterfeit', 'debit-pouch',
         'approve-count', 'reject-count', 'approve-deposit', 'reject-deposit', 'approve-payment', 'reject-payment'], true)) {
         walletInvalid();
     }
@@ -594,11 +616,14 @@ function walletCommand(PDO $connection, array $identity, array $body, ?callable 
     if (!$recovering && !$playerOnly && !$canManage) walletGmOnly();
     $coins = match ($action) {
         'set-balance' => walletRequestBalance($body['coins'] ?? null),
-        'withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit', 'request-payment', 'import-balance', 'debit-pouch' =>
+        'withdraw', 'credit', 'steal', 'set-counterfeit', 'request-deposit', 'request-payment', 'import-balance', 'debit-pouch', 'isolate-counterfeit' =>
             walletRequestCoins($body['coins'] ?? null, $recovering || $action === 'set-counterfeit'),
         default => [],
     };
     $selection = $taking ? walletSelection($body) : null;
+    if ($isolate && (count($body['coins']) !== count(XAR_WALLET_COIN_VALUES) || array_sum($coins) !== 1)) walletInvalid();
+    $expectedPhysical = $isolate ? walletCoinSnapshot($body['expectedActual'] ?? null) : null;
+    $expectedCounterfeit = $isolate ? walletCoinSnapshot($body['expectedCounterfeit'] ?? null) : null;
     $expectedPouch = $boundPouch ? walletCoinSnapshot($body['expectedPouch'] ?? null) : null;
     $expectedActual = $setting || $guardedRefill ? walletCoinValue(walletRequestBalance($body['expectedActual'] ?? null)) : null;
     $expectedRefill = $guardedRefill ? walletCoinValue(walletRequestBalance($body['expectedRefill'] ?? null)) : null;
@@ -613,6 +638,7 @@ function walletCommand(PDO $connection, array $identity, array $body, ?callable 
     };
     $signatureData = match (true) {
         $taking => [$action, ...$selection],
+        $isolate => [$action, $coins, $expectedPhysical, $expectedCounterfeit, $expectedPouch],
         $discardPouch => [$action, $expectedPouch],
         $action === 'debit-pouch' => [$action, $coins, $expectedPouch],
         $boundPouch => [$action, $coins, $expectedActual, $expectedRefill, $expectedPouch],
@@ -645,11 +671,14 @@ function walletCommand(PDO $connection, array $identity, array $body, ?callable 
                 throw new WalletError(409, 'wallet_balance_changed', 'La pochette a changé. Vérifiez le nouveau montant.');
             }
             if (($expectedActual !== null && walletCoinValue($state['actual']) !== $expectedActual)
+                || ($isolate && (walletActualCoins($state) !== $expectedPhysical || $state['counterfeit'] !== $expectedCounterfeit))
                 || ($guardedRefill && walletRefillValue($character) !== $expectedRefill)) {
                 throw new WalletError(409, 'wallet_balance_changed', 'La bourse ou la recharge a changé. Vérifiez le nouveau montant.');
             }
             if ($taking) {
                 walletTakeCoin($state, $action, $selection);
+            } elseif ($isolate) {
+                walletIsolateCounterfeit($state, array_search(1, $coins, true));
             } elseif ($action === 'approve-payment' || $action === 'reject-payment') {
                 walletDecidePayment($connection, $state, $character, $identity['id'], $decisionId,
                     $action === 'approve-payment', $now, $draw ?? 'random_int');

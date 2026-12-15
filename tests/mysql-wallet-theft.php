@@ -146,9 +146,9 @@ try {
     ] && array_column($contacts['targets'],'id') === ['b'], 'Player sees active peers by name and only a valid non-owned theft target.');
     $contacts = privateTableContacts($db, $gm);
     assertPrivate($gmPeers === $contacts, 'The same lightweight lookup preserves MJ contacts.');
-    assertPrivate(array_column($contacts['contacts'],'id') === ['alice','bob']
-        && array_column($contacts['contacts'],'role') === ['player','player'] && $contacts['targets'] === [],
-        'The MJ directory excludes other MJ and revoked accounts.');
+    assertPrivate(array_column($contacts['contacts'],'id') === ['alice','bob','second']
+        && array_column($contacts['contacts'],'role') === ['player','player','gm'] && $contacts['targets'] === [],
+        'The GM directory includes the other GM, excluding self and revoked accounts.');
     $send = static fn(string $peer, string $text): array => privateRequest('send',['text'=>$text,'peerId'=>$peer]);
     foreach ([[$alice,'gone'],[$gm,'second'],[$gm,'gone'],[$bob,'missing']] as [$who,$peer]) {
         refusesPrivate(fn()=>privateTableCommand($db, $who, $send($peer, 'Non')), 404, 'private_contact_missing');
@@ -315,7 +315,7 @@ try {
     foreach (['admin','p','',null,[]] as $role) {
         refusesPrivate(fn()=>privateTableCommand($db,$alice,[...$send('bob','Test'),'peerRole'=>$role]),422,'invalid_private_request');
     }
-    foreach ([[$alice,'bob','gm'],[$alice,'first','player'],[$gm,'second','gm'],[$gm,'bob','gm']] as [$who,$id,$role]) {
+    foreach ([[$alice,'bob','gm'],[$alice,'first','player'],[$gm,'gone','gm'],[$gm,'bob','gm']] as [$who,$id,$role]) {
         refusesPrivate(fn()=>privateTableCommand($db,$who,$for($id,$role,'Interdit')),404,'private_contact_missing');
     }
     $gmBefore = [$read($gm), $read($other), $read($secondary)];
@@ -396,6 +396,40 @@ try {
     assertPrivate($view($gm,'a')['actual'] === $ten['actual'] && $view($gm,'b')['actual'] === $ten['actual']
         && $view($alice,'a')['coins'] === walletCoinsForValue(12) && $view($bob,'b')['coins'] === walletCoinsForValue(12),
         'Opposite thefts and a duplicate retry conserve both balances and keep opposite debits hidden.');
+    // Two GMs can exchange messages even when the recipient is currently in player mode.
+    $secondary = $switch('player');
+    $unchanged = [$read($alice), $read($bob), $read($secondary), $cursor('second')];
+    $firstCursor = $cursor('first')['privateCursor'];
+    $secondCursor = privateTableInbox($db, $other, 0)['cursor'];
+    $note = $for('second','gm','Préparons la suite.');
+    privateTableCommand($db, $gm, $note);
+    privateTableCommand($db, $gm, $note);
+    refusesPrivate(fn()=>privateTableCommand($db,$gm,[...$note,'peerRole'=>'player']),409,'private_request_conflict');
+    foreach (['gm','player'] as $peerMode) {
+        refusesPrivate(fn()=>privateTableCommand($db,$gm,$for('first',$peerMode,'Moi-même')),422,'invalid_private_request');
+    }
+    assertPrivate($unchanged === [$read($alice), $read($bob), $read($secondary), $cursor('second')]
+        && !in_array('second',array_column(privateTableContacts($db, $secondary, false)['contacts'],'id'),true),
+        'The GM note and cursor are absent in every player inbox, including the recipient in player mode.');
+    $other = $switch('gm');
+    $received = $read($other, $secondCursor);
+    assertPrivate(count($received) === 1 && !$received[0]['read'] && !$received[0]['outgoing']
+        && $received[0]['peerId'] === 'first' && $received[0]['peerRole'] === 'gm' && $received[0]['text'] === $note['text']
+        && $cursor('second')['privateCursor'] === $secondCursor + 1,
+        'Only the other GM receives one unread message in the correct role.');
+    privateTableCommand($db,$other,privateRequest('read',['peerId'=>'first','peerRole'=>'gm','throughId'=>$received[0]['id']]));
+    privateTableCommand($db,$other,$for('first','gm','Bien reçu.'));
+    $sent = $read($gm, $firstCursor);
+    assertPrivate($read($other,$secondCursor)[0]['read'] && array_column($sent,'peerRole') === ['gm','gm']
+        && $sent[0]['outgoing'] && !$sent[1]['outgoing'] && !$sent[1]['read'], 'GM reply stays on its own thread.');
+    $playerThread = array_values(array_filter($read($gm),static fn(array $m): bool =>
+        $m['peerId'] === 'second' && $m['peerRole'] === 'player'));
+    privateTableCommand($db,$gm,privateRequest('clear',['peerId'=>'second','peerRole'=>'gm','throughId'=>$sent[1]['id']]));
+    assertPrivate($read($gm,$firstCursor) === [] && count($read($other,$secondCursor)) === 2
+        && count($playerThread) === 2 && $playerThread === array_values(array_filter($read($gm),static fn(array $m): bool =>
+            $m['peerId'] === 'second' && $m['peerRole'] === 'player'))
+        && $unchanged === [$read($alice), $read($bob), $read($switch('player')), $cursor('second')],
+        'Clearing the GM thread preserves the recipient copy and the separate player conversation.');
     require __DIR__ . '/fixtures/creature-wallets.php';
     echo "Local MySQL wallet theft integration passed.\n";
 } finally {

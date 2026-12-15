@@ -79,9 +79,7 @@ function privateTableContacts(PDO $db, array $identity, bool $includeTargets = t
     foreach ($db->query('SELECT id,display_name,permanent_role FROM accounts WHERE revoked_at IS NULL ORDER BY display_name,id') as $row) {
         if ($row['id'] === $identity['id']) continue;
         if ($includeTargets) $active[$row['id']] = true;
-        if (!$gm || $row['permanent_role'] === 'player') {
-            $contacts[] = ['id'=>$row['id'],'name'=>$row['display_name'],'role'=>$row['permanent_role']];
-        }
+        $contacts[] = ['id'=>$row['id'],'name'=>$row['display_name'],'role'=>$row['permanent_role']];
     }
     if ($includeTargets) {
         foreach ($db->query("SELECT domain_key, JSON_UNQUOTE(JSON_EXTRACT(payload,'$.name')) AS name,
@@ -123,10 +121,11 @@ function privateTableRecipient(PDO $db, string $owner, string $role, string $pee
     $other->execute([$peer]);
     $account = $other->fetch();
     if ($account) {
+        // Legacy GM replies without a role addressed the peer's player inbox. Never reroute them to a GM inbox.
         $destination = $requested ?? ($role === 'g' ? 'player' : $account['permanent_role']);
         if ($destination === 'player' && $account['permanent_role'] === 'player') return ['p', $account['display_name']];
         if ($account['permanent_role'] === 'gm') {
-            if ($destination === 'gm' && $role === 'p') return ['g', $account['display_name']];
+            if ($destination === 'gm') return ['g', $account['display_name']];
             if ($destination === 'player') {
                 // Only an incoming message in this exact conversation opens the secondary player inbox.
                 $prior = $db->prepare("SELECT 1 FROM private_table_messages

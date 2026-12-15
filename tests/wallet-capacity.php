@@ -288,4 +288,39 @@ $act('approve-count', [], $state['pendingCount']['id']);
 checkWalletCapacity($state['coins'] === $coins(0, 0, 2) && $state['observedMintValue'] === 0
     && walletSelectedCoinShare($state, $missing) === null,
     'A confirmed count clears the stale engraving without reviving an old selection');
+
+// The MJ sees 2 real fakes, while the owner still remembers 6. Isolating either or both must preserve the gap.
+$state = walletInitialState();
+$act('credit', $coins(10));
+$act('set-counterfeit', $coins(6));
+$act('steal', $coins(8));
+walletIsolateCounterfeit($state, 'gold');
+walletIsolateCounterfeit($state, 'gold');
+checkWalletCapacity($state['actual'] === $coins(0) && $state['counterfeit'] === $coins(0)
+    && $state['coins'] === $coins(8) && $state['observedMintValue'] === 40000
+    && $state['pouch'] === $coins(2) && $state['knownPouch'] === $coins(2) && $state['countedAt'] === null,
+    'MJ sorting moves only real forgeries and does not reconcile the owner’s missing coins');
+
+// A hidden pouch theft followed by a refill can make the remembered purse smaller than the physical purse.
+$picker = walletInitialState();
+walletTransferTheft($picker, $state, 2, static fn(int $min, int $max): int => $min);
+$act('refill');
+$act('set-counterfeit', $coins(100));
+for ($i = 0; $i < 98; ++$i) walletIsolateCounterfeit($state, 'gold');
+$snapshot = $state;
+try {
+    walletIsolateCounterfeit($state, 'gold');
+    throw new RuntimeException('An unresolved pouch cannot hold over 100 visible gold');
+} catch (WalletError $error) {
+    checkWalletCapacity($error->status === 409 && $error->reason === 'wallet_balance_changed' && $state === $snapshot
+        && $state['actual'] === $coins(2) && $state['coins'] === $coins(0),
+        'An overfull remembered pouch requires a count before the transfer');
+}
+$act('request-count');
+$act('approve-count', [], $state['pendingCount']['id']);
+walletIsolateCounterfeit($state, 'gold');
+walletIsolateCounterfeit($state, 'gold');
+checkWalletCapacity($state === walletCanonicalState($state) && $state['actual'] === $coins(0)
+    && $state['coins'] === $coins(0) && $state['pouch'] === $coins(100) && $state['knownPouch'] === $coins(100)
+    && $state['pouchMint'] === $coins(1000000), 'The complete transfer fits after the explicit count');
 echo json_encode(['ok'=>true, 'checks'=>$checks], JSON_THROW_ON_ERROR)."\n";

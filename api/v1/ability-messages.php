@@ -6,11 +6,14 @@ function applicationVisualD75Choices():array {
  return ['fantastic'=>'critical-success','good'=>'success','bad'=>'critical-failure'];
 }
 function applicationConfiguredPrayerAbility(array $ability):array {
- if(($ability['id']??'')!=='ability-2cd21fa7-4e03-4167-b6e0-ccd87c3f4f43'||($ability['effect']??'')!=='movement'
-    ||($ability['manualD100']??false)!==true)return $ability;
+ if(($ability['id']??'')!==XAR_VARSKA_PRAYER_ID||($ability['effect']??'')!=='movement'
+    ||(($ability['manualD100']??false)!==true&&($ability['visualD75']??false)!==true))return $ability;
  unset($ability['manualD100']);
  $ability['castingStatId']='';
  $ability['visualD75']=true;
+ $ability['restRecharge']='long';
+ $ability['usesPerRest']=2;
+ $ability['fatigueCost']??=5;
  return $ability;
 }
 function applicationAbilityMessage(mixed $v):array {
@@ -20,7 +23,7 @@ function applicationAbilityMessage(mixed $v):array {
  if($text===''||!is_int($duration)||$duration<500||$duration>30000||!in_array($theme,['neutral','poison','divine','verdant-metal','infernal',
   'prayer-parchment','prayer-divine','prayer-serene','prayer-dread','prayer-d100','prayer-release'],true))throw new RuntimeException('Message, thème ou durée invalides.',400);
  if(applicationPrayerTheme($theme) && ((string)(int)$text !== $text || (int)$text < 1 || (int)$text > 100
-    || $theme === 'prayer-release' && !applicationPrayerStorable((int)$text)
+    || $theme === 'prayer-release' && !applicationPrayerReleasable((int)$text)
     || isset($v['afterPrayerRollId'])))throw new RuntimeException('Résultat de Prière invalide.',400);
  if($theme==='prayer-parchment'&&preg_match('/^(?:[1-9]|[1-6][0-9]|7[0-5])$/D',$text)!==1)throw new RuntimeException('Résultat du parchemin invalide.',400);
  $afterPrayerRollId=$v['afterPrayerRollId']??null;

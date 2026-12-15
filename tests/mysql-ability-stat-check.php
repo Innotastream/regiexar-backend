@@ -338,9 +338,10 @@ try{
     $remaining = applicationDomainPayload($rows,$sourceKey);
     $readings = applicationDomainPayload($rows,'activity')['abilityCueEvents'];
     duelAssert($statuses === [200,409] && domainClockRecord($db)['globalRevision'] === $before + 1
-        && !in_array($charge['id'],array_column($remaining['prayerCharges'],'id'),true) && (float)$remaining['fatigue']['current'] === 5.0
+        && !in_array($charge['id'],array_column($remaining['prayerCharges'],'id'),true)
+        && (float)$remaining['fatigue']['current'] === ($result['prayerRank'] >= 2 && $result['prayerRank'] <= 74 ? 5.0 : 10.0)
         && count(array_filter($readings,static fn(array $e):bool=>!empty($e['prayerReading']))) === 2,
-        'Only one concurrent release succeeds and neither attempt adds fatigue or a second animation');
+        'Only one concurrent release succeeds, costs fatigue and adds an animation');
     $dismiss = ['action'=>'cast','sceneId'=>'duel-scene','prayerDismissId'=>$eventId,'requestId'=>'sql-prayer-dismiss-001'];
     $before = domainClockRecord($db)['globalRevision'];
     $ended = duelCommand($db,$gm,$dismiss);

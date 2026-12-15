@@ -703,7 +703,7 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
     $cueEventId = empty($plan['deferCue'])&&(is_array($completionCue['sound']??null)||($completionCue['visual']['kind']??'')==='message'||applicationAbilityIcon($completionCue['icon']??null)!==null||applicationSpellVisual($completionCue['spell']??null)!==null)
         ? appendApplicationAbilityCueEvent($activity, $completionCue, (string) $plan['sceneId'],
             (string) ($cast['roll']['mapEvent']['layerId'] ?? $source['layerId'] ?? 'ground'), (string) ($source['id'] ?? ''),
-            ($source['hidden'] ?? false) || ($cast['roll']['visibility'] ?? '') === 'gm' ? 'gm' : 'public') : '';
+            !empty($cast['prayerPrivate']) || ($source['hidden'] ?? false) || ($cast['roll']['visibility'] ?? '') === 'gm' ? 'gm' : 'public') : '';
     queueOnlineDomainUpsert($pending, $records, 'activity', $activity);
     $restUseCount = ($plan['restRecharge'] ?? 'none') === 'none' ? 0
         : array_sum(applicationAbilityRestUsesByScene($activity['actionTimers'] ?? [], (string) $plan['abilityId'], $plan, (string) $plan['sceneId']));

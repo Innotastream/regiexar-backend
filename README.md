@@ -1,4 +1,12 @@
-## Backend 0.19.48 — Version exacte de la Régie
+## Backend 0.19.49 pour la Régie 4.6.3 — 15 décembre 2026
+
+Seule la Régie 4.6.3 peut se connecter. Une autre version reçoit HTTP 426 même avec une session ouverte. Après 30 secondes, le serveur retire les anciennes sessions et les flux associés. Les comptes concernés peuvent se reconnecter avec le client à jour. Le schéma reste en version 35.
+
+Varska dispose de deux prières hors combat par repos long. Les résultats 01 et 75 à 100 coûtent immédiatement 5 points de fatigue. Les autres résultats rejoignent la réserve et coûtent de la fatigue à l’utilisation. Le repos long vide la réserve et rétablit les deux prières des personnages concernés.
+
+Le MJ peut mettre en pochette la pièce examinée depuis la bourse d’un personnage. La correspondance privée permet de choisir un autre MJ ou un joueur comme destinataire.
+
+## Historique du backend 0.19.48 — Version exacte de la Régie
 
 Seule la version 4.6.2 peut se connecter. À chaque livraison, la version annoncée détermine à elle seule la version admise, même pendant la diffusion du Store. Les requêtes des autres clients reçoivent HTTP 426, y compris avec une session existante. Les anciennes sessions et les flux associés sont retirés après le délai de 30 secondes. Le schéma reste en version 35.
 

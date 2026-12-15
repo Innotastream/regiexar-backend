@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/passive-rules.php';
+require_once __DIR__.'/prayer-reserve.php';
 require_once __DIR__.'/effect-formula.php';
 require_once __DIR__.'/item-special-effects.php';
 require_once __DIR__.'/item-use-enhancements.php';
@@ -180,8 +181,10 @@ function applicationItemEffectRest(array &$state,array $ids,string $kind):array 
  foreach($state['attackEnhancements']??[] as $e){if(in_array($e['expiry']??'',['long-rest','combat-or-rest'],true)&&in_array($e['holder'],$holders,true)){if($kind==='long'||($e['expiry']??'')==='combat-or-rest'){$expired++;continue;}$next[]=$e;continue;}if(($e['expiry']??'')!=='rests'||!in_array($e['holder'],$holders,true)){$next[]=$e;continue;}$left=$kind==='long'?0:($e['remainingShortRests']??1)-1;if($left<=0)$expired++;else{$e['remainingShortRests']=$left;$next[]=$e;}}
  $state['attackEnhancements']=$next;
  $restHpBonuses = [];
+ $beneficiaries = [];
  if ($kind === 'long') foreach (array_unique($ids) as $unitId) {
   $unit = unitById($state, $unitId, false);
+  if ($unit) $beneficiaries[] = $unit;
   $bonus = $unit ? applicationLongRestHitPointBonus($unit, $kind, $state) : 0;
   $before = $unit['resources']['hp'] ?? null;
   $maximum = $unit['resources']['maxHp'] ?? null;
@@ -194,6 +197,7 @@ function applicationItemEffectRest(array &$state,array $ids,string $kind):array 
   persistUnitResources($state, $unit);
   $restHpBonuses[] = ['unitId'=>$unitId, 'hp'=>$after-$before];
  }
+ if ($beneficiaries) applicationResetRestPrayers($state, $beneficiaries);
  return ['expired'=>$expired, ...($restHpBonuses !== [] ? ['restHpBonuses'=>$restHpBonuses] : [])];
 }
 function applicationAttackPoisonStacks(array &$state,array &$attack,array $source,array $target,callable $id):void {

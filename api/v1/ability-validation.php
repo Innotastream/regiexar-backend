@@ -149,9 +149,9 @@ function onlineValidateAbilityContinuation(PDO $connection, array $records, arra
     $abilities = normalizeOnlineAbilities($rules['abilities'] ?? []);
     $index = findEntryIndex($abilities, $entry['abilityId']);
     $savedAbility = is_array($private['ability'] ?? null) ? applicationElementalPotionAbilityReference($private['ability']) : null;
-    // A previous d75 may already have been paid before the text migration.
-    // Compare its canonical text while retaining every rule and the saved roll.
-    if (!empty($savedAbility['visualD75'])) $savedAbility = applicationConfiguredAbilityText($savedAbility);
+    // A previous d75 may have been paid before the official text and rest migration.
+    // Compare the canonical definition, retaining the actual roll, saved plan and costs.
+    if (!empty($savedAbility['visualD75'])) $savedAbility = applicationConfiguredAbilityText(applicationConfiguredPrayerAbility($savedAbility));
     if ($controller !== ($private['controllerAccountId'] ?? '') || $index < 0
         || $savedAbility === null || $abilities[$index] != $savedAbility) {
         rejectOnlineCommand($connection, 409, 'Le propriétaire ou la capacité a changé.', 'ability_validation_context_changed');
