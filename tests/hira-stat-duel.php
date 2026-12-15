@@ -161,4 +161,41 @@ $r=runCommand($db,'ability.check.respond',[...$context,'action'=>'cancel','reque
 requireTactical($r->status===200&&$r->body['check']['status']==='cancelled'&&!isset($r->body['check']['sourceRoll']),
     'The MJ can cancel a context-pending duel without a fabricated die.');
 
+$db=hiraDuelFixture();
+$sheet=$db->payload('character:character-player');
+$sheet['stats']['instinct']=70;
+$sheet['conditions']=['Endormie'];
+$sheet['fatigue']['current']=0;
+$db->put('character:character-player',$sheet);
+$test=['requestId'=>'perception-sleeping-player','sceneId'=>'scene-one','layerId'=>'ground','kind'=>'stat',
+    'statId'=>'character-stat-instinct','rollOptionId'=>'perception','tokenId'=>'token-player'];
+$r=runCommand($db,'token.roll',$test);
+$outcome=$db->payload('activity')['rolls'][0]['outcome']??[];
+requireTactical($r->status===200 && $outcome['threshold']===40 && $outcome['resultModifier']===10,
+    'Le jet de Perception tient compte de la fiche du personnage endormi. '.json_encode($r->body));
+$db->put('devices',['timedConditions'=>[['sceneId'=>'scene-one','targetCharacterId'=>'character-player',
+    'remainingTurns'=>2,'label'=>'Pétrifié','id'=>'mixture-petrification-fixture']]]);
+$r=runCommand($db,'token.roll',[...$test,'requestId'=>'perception-mixture-player']);
+requireTactical($r->status===200 && !empty($db->payload('activity')['rolls'][0]['outcome']['automatic']),
+    'La pétrification temporaire de la Mixture affecte le pion même si elle ne figure pas sur la fiche.');
+$db->put('devices',['timedConditions'=>[]]);
+$sheet['conditions']=['Endormie','Pétrifiée'];
+$db->put('character:character-player',$sheet);
+$r=runCommand($db,'token.roll',[...$test,'requestId'=>'perception-petrified-player']);
+$roll=$db->payload('activity')['rolls'][0];
+requireTactical($r->status===200 && $roll['outcome']['automatic'] && !$roll['outcome']['success']
+    && $roll['outcome']['raw']===null && !isset($roll['mapEvent']) && applicationRollActivityFields($roll)['detail']==='ÉCHEC AUTOMATIQUE',
+    'La pétrification l’emporte sur le sommeil sans lancer de dé fictif.');
+$actor=['id'=>'independent','characterId'=>'character-player','independentClone'=>true];
+$state=['characters'=>[$sheet],'activeSceneId'=>'scene-one','devices'=>['timedConditions'=>[
+    ['sceneId'=>'scene-one','targetCharacterId'=>'character-player','remainingTurns'=>2,'label'=>'Pétrifié'],
+    ['sceneId'=>'scene-one','targetTokenId'=>'independent','remainingTurns'=>2,'label'=>'Sommeil']]]];
+requireTactical(perceptionConditionModifiers($actor,$state)===['modifier'=>-30,'resultModifier'=>10,'automaticFailure'=>false],
+    'Le clone ne subit que ses effets. Le sommeil temporaire est pris en compte.');
+$state['devices']['timedConditions'][1]['remainingTurns']=0;
+requireTactical(perceptionConditionModifiers($actor,$state)===['modifier'=>0,'resultModifier'=>0,'automaticFailure'=>false],
+    'Le sommeil expiré ne laisse pas de malus.');
+foreach (['Sonné','Assommée','Inconscient','Étourdi','Pétrifié'] as $label) {
+    requireTactical(perceptionConditionModifiers([...$actor,'condition'=>$label],$state)['automaticFailure'],'Échec automatique pour '.$label);
+}
 echo (int)($GLOBALS['checks']??0)." contrôles PHP de duel générique et d’Attirance fatale réussis.\n";

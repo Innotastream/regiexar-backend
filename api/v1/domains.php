@@ -1816,6 +1816,13 @@ function validApplicationRollDomain(array $payload): bool
     }
     $outcome = $payload['outcome'];
     if(is_array($outcome)&&($outcome['manual']??false)===true)return ($payload['formula']??'')==='1d100'&&$rollMode==='normal'&&validApplicationDomainNumber($outcome['raw']??null,1,100)&&($payload['total']??null)===($outcome['raw']??null)&&($outcome['result']??null)===($outcome['raw']??null)&&($outcome['modifier']??null)===0&&($outcome['resultModifier']??null)===0&&($outcome['effect']??null)===false&&in_array($outcome['code']??'',['pending',...array_keys(applicationMessageOutcomes())],true)&&($outcome['success']??null)===in_array($outcome['code'],['success','critical-success'],true);
+    if (is_array($outcome) && ($outcome['automatic'] ?? false) === true && ($outcome['success'] ?? null) === false) {
+        return ($payload['formula'] ?? '') === 'Sans jet' && $payload['total'] === 0 && $rollMode === 'normal'
+            && !isset($payload['attempts']) && !isset($payload['mapEvent']) && ($outcome['raw'] ?? null) === null
+            && ($outcome['code'] ?? '') === 'failure' && ($outcome['label'] ?? '') === 'ÉCHEC AUTOMATIQUE'
+            && ($outcome['effect'] ?? null) === false && ($outcome['breaksOpposition'] ?? false) === true
+            && empty($outcome['requiresGmValidation']) && empty($outcome['joker']) && !isset($outcome['result']);
+    }
     if(is_array($outcome)&&($outcome['joker']??false)===true)return ($outcome['raw']??null)===null&&($outcome['result']??null)===1
         &&($outcome['code']??'')==='success'&&($outcome['success']??false)===true&&($outcome['effect']??false)===true
         &&empty($outcome['automatic'])&&empty($outcome['breaksOpposition'])&&empty($outcome['requiresGmValidation'])

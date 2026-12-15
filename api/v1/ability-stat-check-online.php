@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__ . '/ability-stat-check.php';
+require_once __DIR__ . '/perception-conditions.php';
 
 function onlineStatCheckUnitKey(array $token): string {
     $owner=applicationAbilityCastingOwner($token);
@@ -121,24 +122,32 @@ function onlineGenericStatDuelRoll(PDO $connection, array &$records, array &$pen
             onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId)];
     $rollArguments = array_intersect_key($arguments, array_fill_keys(['rollMode','modifier','modifierMode','useJoker'],true));
     if ($forced) $rollArguments['rollMode'] = 'disadvantage';
+    $failure = null;
     if ($perception) {
-        $penalty = applicationPerceptionTargetPenalty($opponent);
-        if (($rollArguments['modifierMode'] ?? '') === 'result') $plan['threshold'] = max(0, $plan['threshold'] - $penalty);
-        else $rollArguments['modifier'] = normalizeOnlineD100Modifier($rollArguments['modifier'] ?? 0) - $penalty;
+        $conditions = perceptionConditionModifiers($source, ['activeSceneId'=>$sceneId,
+            'devices'=>$pending['devices']['payload'] ?? applicationDomainPayload($records, 'devices')]);
+        $plan['difficultyPenalty'] = applicationPerceptionTargetPenalty($opponent) - $conditions['modifier'];
+        $plan['fixedResultModifier'] = $conditions['resultModifier'];
+        if ($conditions['automaticFailure']) $failure = applicationAutomaticPerceptionFailure();
     }
-    if (applicationRequestsSpecialSuccess($rollArguments))
+    if (!$failure && applicationRequestsSpecialSuccess($rollArguments))
         onlineConsumeSpecialSuccess($connection,$records,$pending,$scope[$side],$sceneId);
     $public = onlineGmTokenVisibleToPlayers($connection,$records,$table,$scope['source'],$sceneId)
         && onlineGmTokenVisibleToPlayers($connection,$records,$table,$scope['target'],$sceneId);
-    $cast = onlineAbilityCastingRoll($plan,$source,$identity,$rollArguments,$check['layerId'],$sheet,$public,$source['id']);
-    $roll = $cast['roll'];
-    $roll['label'] = $duelLabel.' · '.($opposition?'Opposition · ':'').$cast['statLabel'];
-    $roll['mapEvent']['label'] = $opposition ? 'Opposition' : $duelLabel;
-    $roll['mapEvent']['sourceTokenId'] = $source['id'];
-    $roll['mapEvent']['targetTokenId'] = $scope[$opposition?'source':'target']['id'];
-    $roll['mapEvent']['diceAppearance'] = onlineDiceAppearance($source,$source['controllerPlayerId']!=='');
+    if ($failure) {
+        $roll = onlineRollEntry($identity,$failure['rolled'],$duelLabel,$source['name'],$failure['outcome']);
+        $roll = onlineAbilityRollVisibility($roll,$source,$identity,$public,$sceneId,$source['id']);
+    } else {
+        $cast = onlineAbilityCastingRoll($plan,$source,$identity,$rollArguments,$check['layerId'],$sheet,$public,$source['id']);
+        $roll = $cast['roll'];
+        $roll['mapEvent']['label'] = $opposition ? 'Opposition' : $duelLabel;
+        $roll['mapEvent']['sourceTokenId'] = $source['id'];
+        $roll['mapEvent']['targetTokenId'] = $scope[$opposition?'source':'target']['id'];
+        $roll['mapEvent']['diceAppearance'] = onlineDiceAppearance($source,$source['controllerPlayerId']!=='');
+    }
+    $roll['label'] = $duelLabel.' · '.($opposition?'Opposition · ':'').$plan['statLabel'];
     if (!$public) { $roll['visibility']='gm'; $roll['revealed']=false; }
-    onlineAwardNaturalJoker($connection,$records,$pending,$source,$roll,$cast['outcome'],$sceneId);
+    if (!$failure) onlineAwardNaturalJoker($connection,$records,$pending,$source,$roll,$cast['outcome'],$sceneId);
     onlineAppendAbilityEffectRoll($records,$pending,$roll);
     if (($roll['outcome']['raw'] ?? null) !== null)
         onlineRecordCharacterLuckD100($connection,$records,$pending,$identity,$sheet['id']??'',[

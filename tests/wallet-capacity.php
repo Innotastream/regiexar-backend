@@ -81,9 +81,10 @@ foreach ([
     [$coins(3, 4, 5), $coins(0, 2, 2), 'mAE='],
     [$coins(10, 11, 12), $coins(8, 7, 6), '//zhBwA='],
     [$coins(1, 7, 50), $coins(1, 2, 50), 'B////////wM='],
-    [$coins(0, 1), $coins(0, 0, 1), 'AQ=='],
-    [$coins(1), $coins(0, 0, 1), 'AQ=='],
-    [$coins(2, 2, 1), $coins(0, 3, 40), 'HQ=='],
+    [$coins(0, 0, 100), $coins(0, 0, 1), 'AQAAAAAAAAAAAAAAAA=='],
+    [$coins(0, 99, 100), $coins(0, 0, 1), 'AAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAA=='],
+    [$coins(1, 101, 101), $coins(0, 3, 40), 'DgAAAAAAAAAAAAAAwP////8/AAAAAAAAAAA='],
+    [$coins(98,198,198), $coins(0,99,99), 'AAAAAAAAAAAAAAAA/P//////////////HwAAAAAAAAAAAAAAAP///////////////wcAAAAAAAAAAAAAAAA='],
     [$coins(100), $coins(100), '////////////////Dw=='],
     [$coins(99, 99, 99), $coins(99, 99, 99), str_repeat('/', 49).'wE='],
 ] as [$held, $fakes, $faces]) {
@@ -124,9 +125,10 @@ $act('set-counterfeit', $coins(0));
 checkWalletCapacity(!array_key_exists('coinFaces', walletProjection('hero', $character, $state, false)),
     'A GM clearing counterfeit value removes the mask entirely');
 
-// Each selected coin takes its actual share of the forgery, including fractional strikes.
+// Genuine and forged denominations are independent, including for previously merged balances.
 $take = static function (string $metal, int $ordinal, string $action = 'isolate-coin') use (&$state): void {
-    walletTakeCoin($state, $action, [$metal, $ordinal, $state['coins'], walletCoinFaces($state['coins'], $state['observedMintValue'])]);
+    $known = walletObservedCoins($state);
+    walletTakeCoin($state, $action, [$metal, $ordinal, $known, walletCoinFaces($known, $state['observedMintValue'])]);
 };
 foreach ([
     [$coins(2, 3, 4), $coins(1, 2, 3), 'gold', 1, 0],
@@ -134,11 +136,11 @@ foreach ([
     [$coins(2, 3, 4), $coins(1, 2, 3), 'silver', 1, 100],
     [$coins(2, 3, 4), $coins(1, 2, 3), 'copper', 3, 0],
     [$coins(2, 3, 4), $coins(1, 2, 3), 'copper', 2, 1],
-    [$coins(0, 1), $coins(0, 0, 1), 'silver', 0, 1],
-    [$coins(2, 3), $coins(0, 0, 135), 'silver', 1, 35],
-    [$coins(1), $coins(0, 0, 1), 'gold', 0, 1],
-    [$coins(2, 2, 1), $coins(0, 3, 40), 'gold', 0, 139],
-    [$coins(2, 1, 1), $coins(1, 1, 99), 'gold', 1, 98],
+    [$coins(0, 0, 100), $coins(0, 0, 1), 'copper', 0, 1],
+    [$coins(2, 2, 100), $coins(0, 0, 135), 'silver', 1, 0],
+    [$coins(0, 99, 100), $coins(0, 0, 1), 'copper', 0, 1],
+    [$coins(1, 101, 101), $coins(0, 3, 40), 'silver', 2, 100],
+    [$coins(1, 100, 101), $coins(1, 1, 99), 'gold', 0, 10000],
     [$coins(100), $coins(100), 'gold', 99, 10000],
 ] as [$held, $fakes, $metal, $ordinal, $share]) {
     $state = walletInitialState();
@@ -147,18 +149,56 @@ foreach ([
     $selection = [$metal, $ordinal, $held, walletCoinFaces($held, $state['observedMintValue'])];
     checkWalletCapacity(walletSelectedCoinShare($state, $selection) === $share,
         'Inspection matches the exact counterfeit share in '.$metal.' #'.$ordinal);
+    if ($share === 0) {
+        $before = $state;
+        try {
+            $take($metal, $ordinal);
+            throw new RuntimeException('An authentic coin must stay in the purse');
+        } catch (WalletError $error) {
+            checkWalletCapacity($error->status === 409 && $error->reason === 'wallet_coin_genuine' && $state === $before,
+                'Do not isolate genuine '.$metal.' #'.$ordinal);
+        }
+        continue;
+    }
     $take($metal, $ordinal);
     --$held[$metal];
-    $one = walletZeroCoins();
-    ++$one[$metal];
+    $one = walletCoinsForValue($share);
     $known = walletProjection('hero', $character, $state, false);
     $gm = walletProjection('hero', $character, $state, true);
     checkWalletCapacity($known['pouch'] === $one && $gm['pouch'] === $one && $known['coins'] === $held && $gm['actual'] === $held
         && !array_intersect(['pouchMint', 'pouchCounterfeit', 'counterfeit', 'actual'], array_keys($known))
-        && walletCoinValue($gm['pouchCounterfeit']) === $share && $state['pouchMint'][$metal] === $share
+        && walletCoinValue($gm['pouchCounterfeit']) === $share && array_sum($state['pouchMint']) === $share
         && walletCoinValue($state['counterfeit']) === walletCoinValue($fakes) - $share
         && $state['observedMintValue'] === walletCoinValue($fakes) - $share, 'Conserve the selected strike in '.$metal.' #'.$ordinal);
 }
+$state = walletInitialState();
+$act('credit', $coins(1));
+$act('set-counterfeit', $coins(0, 0, 1));
+$take('copper', 0);
+checkWalletCapacity($state['coins'] === $coins(0, 99, 99) && $state['actual'] === $coins(0, 99, 99)
+    && $state['pouch'] === $coins(0, 0, 1) && $state['pouchMint'] === $coins(0, 0, 1),
+    'Isolating a forged copper from a legacy balance worth a gold piece leaves 99 genuine silver and 99 genuine copper.');
+$state = walletInitialState();
+$act('credit', $coins(98, 198, 198));
+$act('set-counterfeit', $coins(0, 99, 99));
+$maximum = walletProjection('hero',$character,$state,false);
+foreach (['silver','copper'] as $metal) {
+    $choice = walletSelection(['metal'=>$metal,'ordinal'=>197,'expectedCoins'=>$maximum['coins'],'expectedFaces'=>$maximum['coinFaces']]);
+    checkWalletCapacity(strlen($maximum['coinFaces']) === 84 && walletSelectedCoinShare($state,$choice) === 0,
+        'The final genuine '.$metal.' is inspectable at maximum physical capacity.');
+}
+$take('copper',197,'discard-coin');
+checkWalletCapacity(walletObservedCoins($state) === $coins(98,198,197) && $state['counterfeit'] === $coins(0,99,99),
+    'Discarding the final genuine copper keeps all forged coins.');
+$state = walletInitialState();
+$act('credit',$coins(0,0,100));
+$act('set-counterfeit',$coins(0,0,1));
+checkWalletCapacity(walletActualCoins($state) === $coins(0,0,100), '99 genuine and 1 fake copper do not make a silver.');
+$act('credit',$coins(0,0,1));
+checkWalletCapacity(walletActualCoins($state) === $coins(0,1,1), '100 genuine copper convert without touching the extra fake.');
+$act('withdraw',$coins(0,1));
+checkWalletCapacity(walletObservedCoins($state) === $coins(0,0,1) && walletActualCoins($state) === $coins(0,0,1)
+    && $state['counterfeit'] === $coins(0,0,1), 'A withdrawal spends genuine money first.');
 $state = walletInitialState();
 $legacy = $state;
 unset($legacy['pouch'], $legacy['pouchMint']);
@@ -176,12 +216,17 @@ $act('set-counterfeit', $coins(1, 0, 1));
 $take('gold', 0, 'discard-coin');
 checkWalletCapacity(walletCoinValue($state['counterfeit']) === 1 && $state['actual'] === $coins(0, 1, 99)
     && $state['pouch'] === walletZeroCoins(), 'Discard takes the selected fake even if genuine coins remain');
+$act('set-counterfeit', $coins(0, 1, 99));
 for ($i = 0; $i < 99; ++$i) $take('copper', 0);
 $act('credit', $coins(0, 0, 1));
+$act('set-counterfeit', $coins(0, 1, 1));
 $take('copper', 0);
 $take('silver', 0);
 checkWalletCapacity($state['actual'] === walletZeroCoins() && $state['pouch'] === $coins(0, 1, 100)
-    && $state['pouchMint'] === $coins(0, 0, 1), 'Raw denominations do not roll across the two compartments');
+    && $state['pouchMint'] === $coins(0, 100, 100), 'Raw denominations do not roll across the two compartments');
+// Existing pockets may still contain genuine coins, which must not be reclassified or discarded.
+$state['pouchMint'] = $coins(0, 0, 1);
+$state = walletCanonicalState($state);
 $act('refill');
 checkWalletCapacity($state['actual'] === $coins(99, 98) && $state['coins'] === $state['actual'],
     'The refill respects the joint physical capacity');

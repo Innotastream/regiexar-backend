@@ -37,11 +37,30 @@ function privateTableAppend(PDO $db, string $owner, string $role, string $peer, 
         ->execute([$peer, $peerRole, $name, (int)$outgoing, (int)$outgoing, $text, $at, $owner, $role]);
 }
 
-function privateTheftAlert(PDO $connection, string $ownerId, string $actorName, string $targetName, string $requestId): void
+function privateTheftAlert(PDO $connection, ?string $ownerId, string $actorName, string $targetName, string $requestId): void
 {
     // Called only inside the wallet transaction, protected by its request receipt.
-    privateTableAppend($connection, $ownerId, 'p', '', '', 'Alerte de vol', false,
-        $actorName . ' a tenté de voler ' . $targetName . '. Aucune pièce n’a été prise.', (int)floor(microtime(true)*1000));
+    $owners = $ownerId !== null ? [$ownerId] : $connection
+        ->query("SELECT id FROM accounts WHERE permanent_role='gm' AND revoked_at IS NULL ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+    $text = $actorName . ' a tenté de voler ' . $targetName . '. Aucune pièce n’a été prise.';
+    $at = (int)floor(microtime(true)*1000);
+    foreach ($owners as $owner) privateTableAppend($connection, $owner, $ownerId !== null ? 'p' : 'g', '', '', 'Alerte de vol', false, $text, $at);
+}
+
+function privatePaymentInfraction(PDO $db, array $character, string $gmId, int $now): void
+{
+    $participants = [$gmId => ['g' => true]];
+    $participants[$character['ownerPlayerId']]['p'] = true;
+    foreach (liveOnlinePresence($db) as $entry) {
+        if (in_array($entry['mode'], ['player','gm'], true)) $participants[$entry['accountId']][$entry['mode'] === 'gm' ? 'g' : 'p'] = true;
+    }
+    ksort($participants, SORT_STRING);
+    $text = ($character['name'] ?? 'Un personnage') . ' a commis une infraction. Paiement annulé.';
+    foreach ($participants as $account => $modes) {
+        foreach (['g','p'] as $role) if (isset($modes[$role])) {
+            privateTableAppend($db, (string)$account, $role, '', '', 'Infraction', false, $text, $now);
+        }
+    }
 }
 
 // Same sheet exclusions as walletCharacterEligible(), for lists that do not load full character sheets.
@@ -91,7 +110,8 @@ function privateTableInbox(PDO $db, array $identity, int $after): array
         if (count($messages) === 80) return ['cursor'=>$cursor,'messages'=>$messages,'more'=>true];
         $messages[] = ['id'=>(int)$row['message_id'], 'peerId'=>$row['peer_id'], 'peerName'=>$row['peer_name'],
             ...($row['peer_id'] === '' ? [] : ['peerRole'=>$row['peer_role'] === 'g' ? 'gm' : 'player']),
-            'kind'=>$row['peer_id'] === '' ? 'theft' : 'chat', 'outgoing'=>(bool)$row['outgoing'],
+            'kind'=>$row['peer_id'] !== '' ? 'chat' : ($row['peer_name'] === 'Infraction' ? 'infraction' : 'theft'),
+            'outgoing'=>(bool)$row['outgoing'],
             'text'=>$row['body'], 'createdAt'=>(int)$row['created_at'], 'read'=>(bool)$row['seen']];
     }
     return ['cursor'=>$cursor,'messages'=>$messages,'more'=>false];

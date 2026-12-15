@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/perception-conditions.php';
 
 function applicationRollModeLabel(mixed $mode): string {
     return normalizeOnlineRollMode($mode) === 'advantage' ? 'Avantage'
@@ -89,6 +90,7 @@ function applicationRollPresentation(array $roll): array {
         : [['total' => $roll['total'] ?? 0]];
     $selectedIndex = count($attempts) > 1 ? max(0, min(count($attempts) - 1, (int) ($roll['selectedIndex'] ?? 0))) : 0;
     $calculations = [];
+    if (!empty($roll['outcome']['automatic']) && ($roll['outcome']['success'] ?? null) === false) $attempts = [];
     foreach ($attempts as $index => $attempt) {
         $value = $attempt['total'] ?? $roll['total'] ?? 0;
         $total = is_numeric($value) ? (string) (0 + $value) : '0';
@@ -321,6 +323,10 @@ function applicationIsTargetedPerception(array $arguments): bool {
     return ($arguments['rollOptionId'] ?? '') === 'targeted-perception';
 }
 
+function applicationIsPerceptionRoll(array $arguments): bool {
+    return ($arguments['rollOptionId'] ?? '') === 'perception' || applicationIsTargetedPerception($arguments);
+}
+
 function onlinePerceptionTarget(PDO $connection, array &$records, array &$pending, array $table, array $source,
     ?array $character, array $map, string $sceneId, string $targetId, string $accountId, bool $isGm): array
 {
@@ -355,14 +361,16 @@ function onlinePerceptionTarget(PDO $connection, array &$records, array &$pendin
 function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments, bool $allowPlayerJoker=false): array {
     $isGm=($identity['effective_mode']??'')==='gm'&&($identity['permanent_role']??'')==='gm';
     $frenzy = ($arguments['frenzy'] ?? false) === true;
-    $perception = applicationIsTargetedPerception($arguments);
+    $perception = applicationIsPerceptionRoll($arguments);
+    $targeted = applicationIsTargetedPerception($arguments);
     if(!$isGm&&!$frenzy&&!$perception&&(!$allowPlayerJoker||!applicationRequestsSpecialSuccess($arguments)))rejectOnlineCommand($connection,403,'Ces jets tactiques sont réservés au MJ.','gm_required');
     $tokenId = (string) ($arguments['tokenId'] ?? ''); $characterId = (string) ($arguments['characterId'] ?? '');
     if ($frenzy && (($arguments['kind'] ?? '') !== 'coin' || applicationRequestsSpecialSuccess($arguments)
         || !empty($arguments['rollOptionId']) || $tokenId === '')) {
         rejectOnlineCommand($connection, 400, 'Lancez une pièce depuis le pion d’Arvin pour vérifier Frénésie.', 'invalid_frenzy_roll');
     }
-    if ($perception && (($arguments['kind'] ?? '') !== 'stat' || $tokenId === '' || !validApplicationDomainIdentifier($arguments['targetTokenId'] ?? null, 80)
+    if ($perception && (($arguments['kind'] ?? '') !== 'stat'
+        || ($targeted ? $tokenId === '' || !validApplicationDomainIdentifier($arguments['targetTokenId'] ?? null, 80) : !empty($arguments['targetTokenId']))
         || applicationRequestsSpecialSuccess($arguments) || normalizeOnlineD100Modifier($arguments['modifier'] ?? 0) !== 0)) {
         rejectOnlineCommand($connection, 400, 'Choisissez une cible pour la Perception avec la caractéristique Instinct.', 'invalid_perception_target');
     }
@@ -425,20 +433,32 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
         if ($stat === null || applicationStatKey($stat) !== 'instinct')
             rejectOnlineCommand($connection, 400, 'La Perception utilise la caractéristique Instinct.', 'perception_stat_invalid');
         unset($specArguments['rollOptionId']);
-        $perceptionTarget = onlinePerceptionTarget($connection, $records, $pending, $table, $source, $character ?? null,
+        if (!$isGm && ($table['tacticalSync']['paused'] ?? false) === true)
+            rejectOnlineCommand($connection, 423, 'La table est verrouillée.', 'table_locked');
+        if (!$targeted && $tokenId !== '' && !in_array($tokenId, applicationDomainPayload($records, 'token-index:' . $sceneId)['order'] ?? [], true))
+            rejectOnlineCommand($connection, 409, 'L’observateur n’est plus sur la carte.', 'perception_source_unavailable');
+        if ($targeted) $perceptionTarget = onlinePerceptionTarget($connection, $records, $pending, $table, $source, $character ?? null,
             $map, $sceneId, $arguments['targetTokenId'], $accountId, $isGm);
     }
     try { $spec = applicationTacticalRollSpecification([...$source,'initiativeBonus'=>applicationEffectiveInitiativeBonus($source,onlineAttackEnhancementState($connection,$records,$pending,$sceneId,$activity),$sceneId),'stats'=>$stats], $specArguments); }
     catch (RuntimeException $error) { rejectOnlineCommand($connection, in_array($error->getCode(),[400,403],true)?$error->getCode():400, $error->getCode()?$error->getMessage():'Vérifiez la statistique, le nom et la formule du jet.', $error->getMessage()); }
     $spec['rollMode'] = $frenzy ? 'normal'
         : applicationOverdriveRollMode($source, $activity, $sceneId, (string) ($arguments['statId'] ?? ''), $spec['rollMode']);
-    if ($perception) $spec = [...$spec, 'label'=>'Perception', 'modifier'=>-applicationPerceptionTargetPenalty($perceptionTarget), 'modifierMode'=>'threshold'];
+    $failure = null;
+    if ($perception) {
+        $conditions = perceptionConditionModifiers($source, ['activeSceneId'=>$sceneId,
+            'devices'=>$pending['devices']['payload'] ?? applicationDomainPayload($records, 'devices')]);
+        $spec = [...$spec, 'label'=>'Perception', 'modifierMode'=>'threshold',
+            'modifier'=>$conditions['modifier'] - ($targeted ? applicationPerceptionTargetPenalty($perceptionTarget) : 0),
+            'resultModifier'=>$conditions['resultModifier'], 'formula'=>$conditions['resultModifier'] ? '1d100+10' : '1d100'];
+        if ($conditions['automaticFailure']) $failure = applicationAutomaticPerceptionFailure();
+    }
     if ($spec['kind'] === 'luck') $spec['threshold'] = onlineUnitLuckThreshold($connection, $records, $pending, $source);
     $joker=applicationRequestsSpecialSuccess($arguments);
-    $rolled = $joker?onlineConsumeSpecialSuccess($connection,$records,$pending,$source,$sceneId):onlineRollFormulaWithMode($spec['formula'], $spec['rollMode'], $spec['threshold'], $spec['modifier'], $spec['d100RollUnder']);
-    $outcome = $joker?applicationSpecialSuccessOutcome($spec['threshold']):($spec['threshold'] !== null || $spec['kind'] === 'luck'
+    $rolled = $failure['rolled'] ?? ($joker?onlineConsumeSpecialSuccess($connection,$records,$pending,$source,$sceneId):onlineRollFormulaWithMode($spec['formula'], $spec['rollMode'], $spec['threshold'], $spec['modifier'], $spec['d100RollUnder']));
+    $outcome = $failure['outcome'] ?? ($joker?applicationSpecialSuccessOutcome($spec['threshold']):($spec['threshold'] !== null || $spec['kind'] === 'luck'
         ? classifyOnlineD100Outcome($rolled['rawD100'] ?? null, $spec['threshold'], $spec['modifier'], $spec['resultModifier'], $spec['kind'] !== 'hit', $spec['kind'] === 'stat' && ($arguments['kind'] ?? '') !== 'custom-stat', applicationRollCriticalFailureProtected($source,$activity,$sceneId))
-        : null);
+        : null));
     applyOnlineD100ResultToRoll($rolled, $outcome);
     if ($outcome !== null && $spec['threshold'] !== null && $spec['kind'] !== 'luck') $outcome['resultCustomized'] = $spec['modifierMode'] === 'result';
     if ($outcome !== null && $spec['kind'] === 'stat') {
@@ -464,9 +484,9 @@ function onlineGmTacticalRoll(PDO $connection, array &$records, array &$pending,
     if (in_array($spec['kind'], ['damage','custom-damage'], true)) $roll = onlineDamageRollPresentation($roll);
     if ($sceneId !== '') $roll['sourceSceneId'] = $sceneId;
     $roll['diceAppearance'] = onlineDiceAppearance($source, !empty($source['controllerPlayerId']), $character ?? null);
-    if ($tokenId !== '' && !in_array($spec['kind'], ['damage', 'custom-damage'], true)) $roll['mapEvent'] = ['kind' => 'roll', 'sceneId' => $sceneId, 'layerId' => onlineTokenLayerId($source, $map), 'anchorTokenId' => $tokenId, 'tokenId' => $tokenId, 'value' => $outcome['result'] ?? $rolled['total'], 'label' => $spec['label'], 'tone' => $outcome['code'] ?? 'normal', 'diceAppearance' => $roll['diceAppearance']];
+    if (!$failure && $tokenId !== '' && !in_array($spec['kind'], ['damage', 'custom-damage'], true)) $roll['mapEvent'] = ['kind' => 'roll', 'sceneId' => $sceneId, 'layerId' => onlineTokenLayerId($source, $map), 'anchorTokenId' => $tokenId, 'tokenId' => $tokenId, 'value' => $outcome['result'] ?? $rolled['total'], 'label' => $spec['label'], 'tone' => $outcome['code'] ?? 'normal', 'diceAppearance' => $roll['diceAppearance']];
     $sourceVisibleToPlayers = $tokenId !== '' && onlineGmTokenVisibleToPlayers($connection, $records, $table, $source, $sceneId);
-    if ($isGm && $perception && $sourceVisibleToPlayers) $sourceVisibleToPlayers = onlineGmTokenVisibleToPlayers($connection, $records, $table, $perceptionTarget, $sceneId);
+    if ($isGm && $targeted && $sourceVisibleToPlayers) $sourceVisibleToPlayers = onlineGmTokenVisibleToPlayers($connection, $records, $table, $perceptionTarget, $sceneId);
     $roll = applicationTacticalRollVisibility($roll, $source, $spec['kind'], $spec['visibility'], $sourceVisibleToPlayers);
     if(!$isGm){$roll['rollerRole']='player';$roll['visibility']='public';$roll['revealed']=true;}
     if ($sceneId !== '' && $sceneId !== onlineActiveSceneId($table)) {

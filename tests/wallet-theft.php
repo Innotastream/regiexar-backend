@@ -48,8 +48,52 @@ foreach ([
         "DEX 75, penalty $penalty, raw $raw vs $defense, adjust only after passing the threshold.");
 }
 checkTheft(XAR_THEFT_SIZES === ['small'=>[0,2,5],'medium'=>[10,6,11],'large'=>[20,12,25]], 'All three inclusive ranges');
+$guard = ['id'=>'guard','maxHp'=>90,'hp'=>90,'fatigue'=>['current'=>65],
+    'stats'=>[['id'=>'dex','label'=>'Dextérité','value'=>'75'],['id'=>'sense','label'=>'Instinct / Perception','value'=>'75']]];
+checkTheft(walletTheftThreshold($guard,'dexterity',true) === 60 && walletTheftThreshold($guard,'instinct',true) === 60,
+    'A creature uses the matching token statistics and fatigue once.');
+foreach (['characterId'=>'hero','linkedTokenId'=>'unit','independentClone'=>true,'cloneSourceTokenId'=>'original',
+    'cloneSourceCharacterId'=>'id','controllerPlayerId'=>'alice','playerControlled'=>true,'controlEffect'=>['controllerId'=>'alice'],
+    'kind'=>'item','deviceId'=>'one','artworkOnly'=>true,'terrainBarrier'=>true,'fixedStructure'=>true,'nonCombatant'=>true,'maxHp'=>0] as $key=>$value) {
+    checkTheft(!walletCreatureEligible([...$guard, $key=>$value]), 'Ineligible creature field ' . $key);
+}
+$peaceful = [...$guard,'bestiaryRole'=>'peaceful','nonCombatant'=>true];
+checkTheft(walletCreatureEligible($peaceful) && walletCreatureMarker($peaceful, false) === ['bestiaryRole'=>'peaceful']
+    && walletCreatureMarker($guard, false) === [] && walletCreatureMarker([...$guard,'cloneSourceTokenId'=>'x'],false) === ['walletExcluded'=>true]
+    && walletCreatureMarker([...$guard,'characterId'=>'x'],true) === [], 'Minimum projection for an ambiguous token and a peaceful NPC.');
+foreach ([[26,20],[36,31]] as [$attack,$defense]) {
+    checkTheft(!walletWinsTheft($sheet,$guard,0,theftDraws($attack,$defense),[],false,true)
+        && walletWinsTheft($sheet,[...$guard,'condition'=>'Endormie'],0,theftDraws($attack,$defense),[],false,true),
+        'Sleep affects both the opposing score and the adjusted defense.');
+}
+foreach (['Assommé','Inconsciente','Pétrifié'] as $label) {
+    $knockedOut = [...$guard, 'conditions'=>[$label]];
+    checkTheft(walletWinsTheft($guard,$knockedOut,0,theftDraws(60),[],true,true)
+        && !walletWinsTheft($guard,$knockedOut,0,theftDraws(61),[],true,true),
+        'No defense draw and no free success for a failed attempt against ' . $label);
+}
 $coins = static fn(int $gold, int $silver = 0, int $copper = 0): array =>
     ['copper'=>$copper,'silver'=>$silver,'gold'=>$gold];
+$tender = static function(array $actual, array $forged, int $price, int ...$values): array {
+    return walletPaymentTender(['actual'=>$actual, 'coins'=>$actual, 'counterfeit'=>$forged],$price,theftDraws(...$values));
+};
+checkTheft($tender($coins(1,0,3),$coins(0,0,3),1023) === ['handed'=>$coins(1),'forged'=>0,'modifier'=>0],
+    'No false copper is handed over when one genuine gold covers the bill with change.');
+checkTheft($tender($coins(1,1,3),$coins(0,1,3),25) === ['handed'=>$coins(0,1),'forged'=>100,'modifier'=>-10],
+    'If exact change is impossible, take a silver before a gold and no extra copper.');
+checkTheft($tender($coins(1,2,3),$coins(1,2,3),10101) === ['handed'=>$coins(1,1,1),'forged'=>10101,'modifier'=>-20],
+    'The highest forged denomination determines one penalty across multiple denominations.');
+checkTheft($tender($coins(0,0,4),$coins(0,0,2),3,3,2)['forged'] === 1
+    && $tender($coins(0,0,4),$coins(0,0,2),3,0,0)['forged'] === 2,
+    'Mixed stacks are sampled without replacement, with no draws once every remaining coin matches.');
+foreach ([[5,4],[4,5]] as [$real,$known]) {
+    try {
+        walletPaymentTender(['actual'=>walletCoinsForValue($real),'coins'=>walletCoinsForValue($known),'counterfeit'=>walletCoinsForValue(1)],5,theftDraws());
+        throw new RuntimeException('Unexpected payment');
+    } catch (WalletError $error) {
+        checkTheft($error->reason === 'wallet_insufficient', 'Check both balances before drawing the first coin.');
+    }
+}
 foreach ([2, 1, 0] as $physical) {
     $snapshot = [...walletInitialState(), 'pouch'=>$coins($physical), 'knownPouch'=>$coins(2)];
     $ownerView = walletProjection('target', $sheet, $snapshot, false);
@@ -106,6 +150,7 @@ checkTheft(walletTransferTheft($actor, $target, 5, theftDraws(76)) === $coins(0)
     'No fitting denomination cannot consume any coin.');
 $actor = walletInitialState();
 $target = [...walletInitialState(), 'actual'=>$coins(1), 'coins'=>$coins(1), 'counterfeit'=>$coins(0,0,1), 'observedMintValue'=>1];
-checkTheft(walletTransferTheft($actor, $target, 2, theftDraws(76,0,1)) === $coins(1) && $actor['counterfeit'] === $coins(0,0,1)
-    && $target['counterfeit'] === $coins(0), 'A partial forgery cannot become a wholly false gold coin.');
+checkTheft(walletTransferTheft($actor, $target, 2, theftDraws(76,0,1,0)) === $coins(0,0,2) && $actor['counterfeit'] === $coins(0,0,1)
+    && $target['counterfeit'] === $coins(0) && $target['actual'] === $coins(0,99,98),
+    'A legacy gold balance with one counterfeit copper contains no physical gold, and two draws take two copper.');
 echo json_encode(['ok'=>true,'checks'=>$checks], JSON_THROW_ON_ERROR)."\n";

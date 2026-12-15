@@ -162,6 +162,25 @@ try{
     duelAssert($duelRolls[$judged['rolls'][0]['id']]['outcome']['threshold']===70
         &&$duelRolls[$observing['rolls'][0]['id']]['outcome']['threshold']===50,
         'En duel, seul le choix explicite de la Perception applique le malus');
+    $perceptionSource='token:duel-scene:duel-source';
+    upsertApplicationDomain($db,$perceptionSource,[...$source,'conditions'=>['Endormi']],5,null);
+    $sleepDirect=duelCommand($db,$owner,[...$direct,'requestId'=>'sql-sleeping-direct-0001','rollOptionId'=>'perception']);
+    $sleepAimed=duelCommand($db,$owner,[...$aimed,'requestId'=>'sql-sleeping-aimed-0001']);
+    $sleepPlain=duelCommand($db,$gm,[...$direct,'requestId'=>'sql-sleeping-plain-0001']);
+    duelAssert($sleepDirect['roll']['outcome']['threshold']===40 && $sleepDirect['roll']['outcome']['resultModifier']===10
+        && $sleepAimed['roll']['outcome']['threshold']===20 && $sleepAimed['roll']['outcome']['resultModifier']===10
+        && $sleepPlain['roll']['outcome']['threshold']===70, 'Sommeil et flou de Hira se cumulent uniquement en Perception');
+    $sleepDuel=duelCommand($db,$owner,[...$ordinaryDuel,'requestId'=>'sql-sleeping-duel-0001','sourcePerception'=>true]);
+    $duelRolls=array_column(applicationDomainPayload(applicationDomainRecords($db),'activity')['rolls'],null,'id');
+    $outcome=$duelRolls[$sleepDuel['rolls'][0]['id']]['outcome'];
+    duelAssert($outcome['threshold']===20 && $outcome['resultModifier']===10, 'Le même malus est appliqué en duel');
+    upsertApplicationDomain($db,$perceptionSource,[...$source,'conditions'=>['Endormi','Assommé']],6,null);
+    $automatic=duelCommand($db,$owner,[...$aimed,'requestId'=>'sql-stunned-aimed-0001']);
+    $lostDuel=duelCommand($db,$owner,[...$ordinaryDuel,'requestId'=>'sql-stunned-duel-0001','sourcePerception'=>true,'useJoker'=>true]);
+    duelAssert($automatic['roll']['outcome']['automatic'] && $automatic['roll']['outcome']['raw']===null && !isset($automatic['roll']['mapEvent'])
+        && $lostDuel['check']['status']==='completed' && !$lostDuel['check']['sourceWon'],
+        'Assommé, échec sans dé ni consommation de Joker, sans ouvrir de demande de défense');
+    upsertApplicationDomain($db,$perceptionSource,$source,7,null);
     upsertApplicationDomain($db,'token:duel-scene:duel-target',[...$target,'hidden'=>true],5,null);
     $status=0;try{duelCommand($db,$owner,[...$aimed,'requestId'=>'sql-instinct-perception-hidden']);}catch(RuntimeException $e){$status=$e->getCode();}
     duelAssert($status===403,'Le Joueur ne dispose pas de la Perception ciblée sur un pion masqué');

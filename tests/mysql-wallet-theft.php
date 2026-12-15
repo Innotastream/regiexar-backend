@@ -63,6 +63,20 @@ if (($argv[1] ?? '') === 'parallel') {
     if (!preg_match('/^regie_theft_[a-f0-9]{16}$/D', $schema)) throw new RuntimeException('Unexpected fixture schema.');
     $db->exec("USE $schema");
     $id = $argv[3];
+    if ($id === 'loot' || $id === 'loot-player') {
+        $who = resolveSession($db, $argv[5], false);
+        $result = walletPickpocket($db, $who, $argv[6], $argv[4],
+            ['sceneId'=>'ruins_1', 'size'=>'all', ...($id === 'loot' ? ['targetTokenId'=>'g1'] : ['targetId'=>'b'])], privateDraws());
+        echo walletCoinValue($result['theft']['coins']);
+        exit(0);
+    }
+    if ($id === 'creature') {
+        $who = resolveSession($db, 'first', false);
+        $result = walletPickpocket($db, $who, '', $argv[4],
+            ['sceneId'=>'ruins_1', 'sourceTokenId'=>'g2', 'targetTokenId'=>'g1', 'size'=>'small'], privateDraws(1,1,2,75,0,76,0));
+        echo walletCoinValue($result['theft']['coins']);
+        exit(0);
+    }
     $who = resolveSession($db, $id === 'a' ? 'alice' : 'bob', false);
     privateTableCommand($db, $who, ['action'=>'send','requestId'=>'dm-'.$argv[4],'peerId'=>$id === 'a' ? 'bob' : 'alice',
         'peerRole'=>'player','text'=>'DM-'.$id]);
@@ -382,6 +396,7 @@ try {
     assertPrivate($view($gm,'a')['actual'] === $ten['actual'] && $view($gm,'b')['actual'] === $ten['actual']
         && $view($alice,'a')['coins'] === walletCoinsForValue(12) && $view($bob,'b')['coins'] === walletCoinsForValue(12),
         'Opposite thefts and a duplicate retry conserve both balances and keep opposite debits hidden.');
+    require __DIR__ . '/fixtures/creature-wallets.php';
     echo "Local MySQL wallet theft integration passed.\n";
 } finally {
     if ($db->inTransaction()) $db->rollBack();

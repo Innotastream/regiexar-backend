@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 require_once __DIR__ . '/private-table.php';
+require_once __DIR__ . '/wallet-creatures.php';
 require_once __DIR__.'/friendly-fire.php';
 require_once __DIR__.'/attack-knockback.php';
 require_once __DIR__.'/attack-approach.php';
@@ -123,6 +124,10 @@ function normalizeOnlineCondition(mixed $value): string
         'etourdie' => 'Étourdi',
         'sonne' => 'Étourdi',
         'sonnee' => 'Étourdi',
+        'assomme' => 'Étourdi',
+        'assommee' => 'Étourdi',
+        'assommes' => 'Étourdi',
+        'assommees' => 'Étourdi',
         'frightened' => 'Effrayé',
         'effraye' => 'Effrayé',
         'effrayee' => 'Effrayé',
@@ -1214,6 +1219,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             'detailsVisible' => $details,
             'tacticalDetailsShared' => ($token['revealDetailsToPlayers'] ?? false) === true,
             'hasHealth' => onlineResourceNumber($maxHp) > 0,
+            ...walletCreatureMarker($token, $allied),
             'publicHealth' => onlineHealthState($token['hp'] ?? null, $maxHp, $allied, onlineManualDeath($token))['code'],
             'ownedByYou' => $owned,
             ...($owned?['specialSuccessStock'=>normalizeSpecialSuccessStock($token['specialSuccessStock']??0)]:[]),
@@ -8328,7 +8334,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
         } elseif ($command === 'token.initiative.batch') {
             $result = onlineGmInitiativeBatch($connection, $records, $pending, $table, $identity, $arguments);
             $commandActionAlreadyLogged = true;
-        } elseif ($command === 'token.roll' && (($arguments['frenzy'] ?? false) === true || applicationIsTargetedPerception($arguments))) {
+        } elseif ($command === 'token.roll' && (($arguments['frenzy'] ?? false) === true || applicationIsPerceptionRoll($arguments))) {
             $result = onlineGmTacticalRoll($connection, $records, $pending, $table, $identity, $arguments);
             $commandActionAlreadyLogged = true;
         } elseif ($command === 'token.roll' && ($arguments['kind'] ?? '') === 'ability') {

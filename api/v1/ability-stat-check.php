@@ -60,7 +60,7 @@ function applicationResolveGenericStatCheckSource(array $check, array $roll, int
     }
     elseif (($roll['outcome']['breaksOpposition'] ?? false) === true || ($roll['outcome']['code'] ?? '') === 'critical-failure') {
         $check['status'] = 'completed';
-        $check['sourceWon'] = ($roll['outcome']['code'] ?? '') !== 'critical-failure';
+        $check['sourceWon'] = ($roll['outcome']['success'] ?? true) === true && ($roll['outcome']['code'] ?? '') !== 'critical-failure';
         $check['resolvedAt'] = $now;
     } else $check['status'] = 'awaiting-opposition';
     return $check;
