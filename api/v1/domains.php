@@ -1518,7 +1518,8 @@ function validApplicationAbilities(mixed $value): bool
         return false;
     }
     foreach ($value as $entry) {
-        if (!validApplicationAbilityEffects($entry)
+        if (applicationPrayerTheme($entry['completionCue']['visual']['theme'] ?? null)
+            || !validApplicationAbilityEffects($entry)
             || !validApplicationDomainIdentifier($entry['id'] ?? null, 120)
             || !validApplicationDomainText($entry['name'] ?? null, 120, false)
             || (array_key_exists('name', $entry) && !validApplicationDomainText($entry['name'], 120, false))
@@ -1560,6 +1561,7 @@ function validApplicationWeaponAttacks(mixed $value): bool
 
 function validApplicationTokenDomain(array $payload): bool
 {
+    if (array_key_exists('prayerCharges', $payload) && !validApplicationPrayerCharges($payload['prayerCharges'])) return false;
     if (array_key_exists('bloodTrackingSourceTokenId', $payload)
         && !validApplicationDomainIdentifier($payload['bloodTrackingSourceTokenId'], 80)) return false;
     if (array_key_exists('experimentalMixture', $payload) && !validApplicationExperimentalMixture($payload['experimentalMixture'])) return false;
@@ -1893,6 +1895,7 @@ function validApplicationDiceAppearance(mixed $value): bool
 
 function validApplicationCharacterDomain(array $payload): bool
 {
+    if (array_key_exists('prayerCharges', $payload) && !validApplicationPrayerCharges($payload['prayerCharges'])) return false;
     if (array_key_exists('elementalResistances', $payload) && !validApplicationElementalResistances($payload['elementalResistances'])) return false;
     if(array_key_exists('sizeCategory',$payload)&&!applicationUnitSizeCategoryValid($payload['sizeCategory']))return false;
     if(array_key_exists('honorificTitles',$payload)&&!validApplicationHonorificTitles($payload['honorificTitles']))return false;
@@ -2269,15 +2272,19 @@ function validApplicationAbilityCueEvents(mixed $events): bool
 {
     if (!validApplicationDomainObjectList($events, 40)) return false;
     $seen = [];
+    $readings = 0;
     foreach ($events as $event) {
         $id = $event['id'] ?? null;
+        $reading = applicationPrayerTheme($event['completionCue']['visual']['theme'] ?? null);
+        if (($event['prayerReading'] ?? false) !== $reading
+            || ($reading && (++$readings > 39 || ($event['expiresAt'] ?? null) !== XAR_PRAYER_READING_EXPIRY))) return false;
         if (!validApplicationDomainIdentifier($id, 80) || isset($seen[$id])
             || !validApplicationDomainIdentifier($event['sceneId'] ?? null, 80)
             || !in_array($event['layerId'] ?? null, ['basement', 'ground', 'upper'], true)
             || (($event['sourceTokenId'] ?? null) !== '' && !validApplicationDomainIdentifier($event['sourceTokenId'] ?? null, 180))
             || !in_array($event['visibility'] ?? null, ['public', 'gm'], true)
             || !is_int($event['createdAt'] ?? null) || !is_int($event['expiresAt'] ?? null)
-            || $event['expiresAt'] <= $event['createdAt'] || $event['expiresAt'] - $event['createdAt'] > 30000
+            || $event['expiresAt'] <= $event['createdAt'] || (!$reading && $event['expiresAt'] - $event['createdAt'] > 30000)
             || !validApplicationAbilityCompletionCue($event['completionCue'] ?? null)
             || !is_array($event['completionCue']['sound'] ?? null)&&($event['completionCue']['visual']['kind']??'')!=='message'&&applicationAbilityIcon($event['completionCue']['icon']??null)===null&&applicationSpellVisual($event['completionCue']['spell']??null)===null) return false;
         $seen[$id] = true;
@@ -2636,6 +2643,7 @@ function applicationDomainEntityTimestamp(array $payload, string $field): int
 
 function preserveApplicationTokenPrivateState(array $payload, array $current): array
 {
+    $payload = preserveApplicationPrayerCharges($payload, unitIdForToken($payload) === unitIdForToken($current) ? $current : []);
     unset($payload['concealed'], $payload['_allHarmImmunity'], $payload['_mixtureDamageImmunity'], $payload['mixturePetrified'], $payload['mixtureLightning'], $payload['mixtureAcid']);
     unset($payload['concealment'], $payload['experimentalMixture'], $payload['experimentalMixtureCharges'], $payload['bloodTrackingSourceTokenId']);
     if (isset($current['concealment'])) $payload['concealment'] = $current['concealment'];
@@ -2647,6 +2655,7 @@ function preserveApplicationTokenPrivateState(array $payload, array $current): a
 
 function protectApplicationDomainAgainstStaleEntityWrite(string $key, array $payload, ?array $current): array
 {
+    if (str_starts_with($key, 'character:')) $payload = preserveApplicationPrayerCharges($payload, $current['payload'] ?? []);
     if (str_starts_with($key, 'token:')) $payload = preserveApplicationTokenPrivateState($payload, $current['payload'] ?? []);
     if (!is_array($current) || !is_array($current['payload'] ?? null)) {
         return $payload;
@@ -3538,6 +3547,7 @@ function applicationDomainReadResponse(PDO $connection, int $since, string $pref
         $payload = applicationDomainFatiguePayload($key, $records[$key]['payload']);
         if ($key === 'activity') {
             $diceFailureId = applicationDiscordDiceFailureId($payload, $accountId);
+            $payload = applicationCompatiblePrayerActivity($payload);
             unset($payload['discordDiceFailures']);
         }
         $entries[] = [
@@ -4092,7 +4102,8 @@ function listApplicationDomainHistory(PDO $connection, bool $headOnly = false): 
         'domainRevision' => (int) $entry['domain_revision'],
         'globalRevision' => (int) $entry['global_revision'],
         'operation' => (string) $entry['operation'],
-        'payload' => jsonColumn($entry['payload'] ?? null),
+        'payload' => $key === 'activity' && is_array($history = jsonColumn($entry['payload'] ?? null))
+            ? applicationCompatiblePrayerActivity($history) : jsonColumn($entry['payload'] ?? null),
         'createdAt' => (string) $entry['created_at'],
     ], $statement->fetchAll());
     sendJson(200, ['ok' => true, 'key' => $key, 'history' => $entries], $headOnly);
@@ -4157,6 +4168,7 @@ function restoreApplicationDomainHistory(PDO $connection): never
         if(str_starts_with($key,'map:'))$payload=preserveApplicationMapTimeWeather($payload,$current['payload']??[]);
         if (str_starts_with($key, 'map:')) $payload = preserveApplicationMapAnimation($payload, $current['payload'] ?? []);
         if (str_starts_with($key, 'token:')) $payload = preserveApplicationTokenPrivateState($payload, $current['payload'] ?? []);
+        if (str_starts_with($key, 'character:')) $payload = preserveApplicationPrayerCharges($payload, $current['payload'] ?? []);
         if (str_starts_with($key, 'token:') && applicationIsObstacleDoor($payload) && applicationIsObstacleDoor($current['payload'] ?? [])) {
             $reference = $current['payload']['terrainBarrier']['referenceGridSize'] ?? null;
             if (applicationValidDoorReferenceGridSize($reference)) $payload['terrainBarrier']['referenceGridSize'] = $reference;

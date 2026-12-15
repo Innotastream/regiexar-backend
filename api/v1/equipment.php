@@ -269,9 +269,15 @@ function applyEquipmentCommand(array $state,array $items,array $identity,string 
         validateEquipmentSlots($items,$unitId,$args['itemIds']??null,true);
         $name=trim(itemText($args['name']??'',120));if(!equipmentId($args['setId']??null)||$name==='')equipmentFailure('Donnez un nom et un identifiant à ce set.',400);
         $set=['id'=>$args['setId'],'name'=>$name,'itemIds'=>$args['itemIds']];$found=false;foreach($next['sets'] as &$entry)if($entry['id']===$set['id']){$entry=$set;$found=true;}unset($entry);if(!$found)$next['sets'][]=$set;
+        if($next['activeSetId']===$set['id'])$next['equippedItemIds']=$set['itemIds'];
     }elseif($command==='item.equipment.set.delete'){
-        if(!in_array($args['setId']??'',array_column($next['sets'],'id'),true))equipmentFailure('Ce set n’existe plus.',404);
-        $next['sets']=array_values(array_filter($next['sets'],static fn($set)=>$set['id']!==$args['setId']));if($next['activeSetId']===$args['setId'])$next['activeSetId']='';
+        $index=array_search($args['setId']??'',array_column($next['sets'],'id'),true);
+        if($index===false)equipmentFailure('Ce set n’existe plus.',404);
+        if($next['activeSetId']===$args['setId']){
+            $next['equippedItemIds']=$next['sets'][$index]['itemIds'];
+            $next['activeSetId']='';
+        }
+        array_splice($next['sets'],$index,1);
     }elseif($command==='item.equipment.equip'){
         $set=null;foreach($next['sets'] as $candidate)if($candidate['id']===($args['setId']??''))$set=$candidate;
         if(!empty($args['setId'])&&$set===null)equipmentFailure('Ce set n’existe plus.',404);

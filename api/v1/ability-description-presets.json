@@ -109,10 +109,11 @@
   },
   "ability-2cd21fa7-4e03-4167-b6e0-ccd87c3f4f43": {
     "from": [
+      "Un 1d75 brut défile sur un parchemin. Le MJ lit le nombre dans son tableau, arbitre les conséquences et choisit la manifestation visuelle Fantastique, Bon ou Mauvais. Le jet se fait sans statistique ni modificateur et le choix du visuel ne change pas le nombre.",
       "Lance simplement un d100, sans statistique ni modificateur. Le MJ arbitre le résultat et les conséquences manuellement. À sa décision, affiche pendant cinq secondes le message configuré pour la réussite critique, la réussite ou l’échec critique. Coûte 5 fatigue, deux utilisations par repos court.",
       "Lancez un d100 brut, sans statistique ni modificateur. Le MJ lit le résultat de son tableau et arbitre les conséquences.\n\nAprès son arbitrage, une anomalie se rassemble autour du pion, puis l’illustration s’éveille et laisse brièvement déborder sa magie. Les trois manifestations restent Magie sauvage, Magie sauvage angélique et Magie sauvage démoniaque, selon le résultat choisi par le MJ. L’animation ne détermine ni les dégâts ni les autres conséquences du tableau."
     ],
-    "template": "Un 1d75 brut défile sur un parchemin. Le MJ lit le nombre dans son tableau, arbitre les conséquences et choisit la manifestation visuelle Fantastique, Bon ou Mauvais. Le jet se fait sans statistique ni modificateur et le choix du visuel ne change pas le nombre."
+    "template": "Hors combat, Varska lance un 1d100 brut. Le 01 et les échecs critiques (96 à 100) prennent effet immédiatement. Les autres prières se conservent et peuvent être libérées, même en combat, sans nouveau coût ni jet. Les résultats de 01 à 05 sont des miracles. Le 55 reste ordinaire. Le MJ arbitre les effets."
   },
   "ability-93fa3849-3fbf-43fa-84cb-0c0c9d7f4189": {
     "from": [

@@ -30,8 +30,13 @@ function deleteItemTemplate(array &$items,array &$state,array $args):array {
     $items['templates']=array_values(array_filter($items['templates'],static fn($t)=>$t['id']!==$template['id']));
     $items['instances']=array_values(array_filter($items['instances'],static fn($i)=>!isset($ids[$i['id']])));
     foreach($items['inventoryCatalog']??[] as $unit=>$catalog)$items['inventoryCatalog'][$unit]=array_values(array_filter($catalog,static fn($id)=>$id!==$template['id']));
+    $deletedIds=array_keys($ids);
     foreach($items['equipmentLoadouts']??[] as $unit=>$loadout){
-        $loadout['sets']=array_values(array_filter($loadout['sets'],static fn($set)=>!array_intersect($set['itemIds'],array_keys($ids))));
+        $active=array_search($loadout['activeSetId'],array_column($loadout['sets'],'id'),true);
+        if($active!==false&&array_intersect($loadout['sets'][$active]['itemIds'],$deletedIds)){
+            $loadout['equippedItemIds']=$loadout['sets'][$active]['itemIds'];
+        }
+        $loadout['sets']=array_values(array_filter($loadout['sets'],static fn($set)=>!array_intersect($set['itemIds'],$deletedIds)));
         $loadout['equippedItemIds']=array_values(array_filter($loadout['equippedItemIds'],static fn($id)=>!isset($ids[$id])));
         if(!in_array($loadout['activeSetId'],array_column($loadout['sets'],'id'),true))$loadout['activeSetId']='';
         $items['equipmentLoadouts'][$unit]=$loadout;

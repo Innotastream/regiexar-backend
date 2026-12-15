@@ -1265,6 +1265,10 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             $visible['concealed'] = true;
             if ($owned && !$streamPov) $visible['concealment'] = $token['concealment'];
         }
+        if ($owned && !$streamPov) {
+            $holder = unitUsesCharacterSheet($token) ? ($charactersById[$token['characterId']] ?? []) : $token;
+            if (!empty($holder['prayerCharges'])) $visible['prayerCharges'] = $holder['prayerCharges'];
+        }
         if ($owned && !$streamPov && (isset($token['experimentalMixtureCharges']) || isset($token['experimentalMixture']))) {
             $charges = array_filter(applicationExperimentalMixtureCharges($token), static fn(array $charge): bool => $charge['accountId'] === $accountId);
             if ($charges !== []) $visible['experimentalMixtureCharges'] = array_values(array_map('applicationPublicExperimentalMixture', $charges));
@@ -1545,6 +1549,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
             && (int) ($event['expiresAt'] ?? 0) > (int) floor(microtime(true) * 1000)));
     foreach (is_array($fullState['abilityCueEvents'] ?? null) ? $fullState['abilityCueEvents'] : [] as $event) {
         if (!is_array($event) || ($event['sceneId'] ?? '') !== $visibleSceneId
+            || (!empty($event['prayerReading']) && applicationLegacyPrayerClient())
             || ($event['layerId'] ?? '') !== $visibleLayerId
             || (int) ($event['expiresAt'] ?? 0) <= $nowMilliseconds
             || ($event['visibility'] ?? 'gm') !== 'public'
@@ -1553,7 +1558,7 @@ function publicPlayerState(array $fullState, array $identity, array $presence, b
         $cue=normalizeApplicationAbilityCompletionCue($event['completionCue']);
         if(isset($cue['spell'])){$spell=applicationPublicSpellVisual($cue['spell'],['sceneId'=>$visibleSceneId,'layerId'=>$visibleLayerId,'sourceTokenId'=>$event['sourceTokenId']??'','visibleTokenIds'=>$visibleAttackTokenIds,'visible'=>static fn($x,$y)=>!$strictPointIsHidden($x,$y),'paused'=>$paused]);if($spell!==null)$cue['spell']=$spell;else{unset($cue['spell']);$cue['sound']=null;}}
         if(!is_array($cue['sound']??null)&&($cue['visual']['kind']??'')!=='message'&&applicationAbilityIcon($cue['icon']??null)===null&&applicationSpellVisual($cue['spell']??null)===null)continue;
-        $visibleAbilityCueEvents[]=[...array_intersect_key($event,array_flip(['id','sceneId','layerId','sourceTokenId','visibility','createdAt','expiresAt'])),'completionCue'=>$cue];
+        $visibleAbilityCueEvents[]=[...array_intersect_key($event,array_flip(['id','sceneId','layerId','sourceTokenId','visibility','createdAt','expiresAt','prayerReading'])),'completionCue'=>$cue];
     }
     $visibleMapPings = [];
     foreach (is_array($fullState['mapPings'] ?? null) ? $fullState['mapPings'] : [] as $ping) {
@@ -1776,7 +1781,7 @@ function readOnlineState(PDO $connection, bool $headOnly = false): never
     $state = sanitizeStateImageReferences($record['state']);
     $state['revision'] = $record['revision'];
     $state['chrono'] = applicationChronoProjection($state['chrono'] ?? null);
-    $visible = $streamPov ? publicPlayerState($state, $identity, [], true) : ((string) $identity['effective_mode'] === 'gm' ? $state : publicPlayerState($state, $identity, $presence, false, true));
+    $visible = $streamPov ? publicPlayerState($state, $identity, [], true) : ((string) $identity['effective_mode'] === 'gm' ? applicationCompatiblePrayerActivity($state) : publicPlayerState($state, $identity, $presence, false, true));
     unset($visible['discordDiceFailures']);
     sendJson(200, ['ok' => true, ...$inbox, 'state' => $visible, 'revision' => $record['revision'], 'presence' => $presence], $headOnly);
 }
@@ -4732,7 +4737,7 @@ function publicOnlineAttackRoll(mixed $value, bool $detailsVisible = false, stri
         'id', 'rollId', 'raw', 'total', 'formula', 'breakdown', 'rollMode', 'selectedIndex',
         'visibility', 'revealed', 'rollerName', 'rollerRole', 'characterName', 'defenderName', 'createdAt',
         'skipped', 'reason', 'requiresGmValidation', 'cancelled', 'sourceTokenId', 'sourceSceneId', 'initiativeBatchId',
-        'frenzy', 'frenzyStarted', 'coinRevealAt',
+        'frenzy', 'frenzyStarted', 'coinRevealAt', 'prayerRank',
     ]);
     $resourceLabel = $phase === 'roll' && in_array($source['mapEvent']['label'] ?? null, ['Ajout de PV', 'Retrait de PV'], true)
         ? (string) $source['mapEvent']['label'] : null;
@@ -6539,6 +6544,9 @@ function synchronizeOnlineCharacterToken(array $token, array $character, ?array 
     }
     if(unitUsesCharacterSheet($token))$token['friendlyFire']=($character['friendlyFire']??false)===true;
     if (unitUsesCharacterSheet($token)) $token['specialSuccessStock'] = normalizeSpecialSuccessStock($character['specialSuccessStock'] ?? 0);
+    if (unitUsesCharacterSheet($token) && (isset($token['prayerCharges']) || isset($character['prayerCharges']))) {
+        $token = preserveApplicationPrayerCharges($token, $character);
+    }
     if(array_key_exists('honorificTitles',$character)||array_key_exists('honorificTitle',$token))$token['honorificTitle']=applicationDisplayedHonorificTitle($character);
     if(array_key_exists('fortune',$character)||array_key_exists('fortune',$token))$token['fortune']=normalizeApplicationFortune($character['fortune']);
     if (array_key_exists('passiveAbilities', $character)) $token['passiveAbilities'] = applicationPassiveAbilities($character['passiveAbilities']);
@@ -9074,7 +9082,7 @@ function commandOnlineState(PDO $connection, array $configuration): never
             }
         }
 
-        if (!in_array($command, ['ability.cooldown.start', 'map.blood-tracking'], true)
+        if (empty($result['prayerDismissed']) && !in_array($command, ['ability.cooldown.start', 'map.blood-tracking'], true)
             && ($command !== 'ability.mixture' || ($arguments['action'] ?? null) !== 'discard')) {
             applicationDeferNewFatigue($connection,$pending,$records);
             applicationSettleOverdriveDebts($connection,$pending,$records);

@@ -343,7 +343,7 @@ function applyOnlineTokenCloneCommand(PDO $connection, array &$records, array &$
         'cloneSourceCharacterId' => $source['characterId'] ?? ($source['cloneSourceCharacterId'] ?? null),
         'cloneSourceTokenId' => $source['id'], 'layerId' => onlineTokenLayerId($source, $map), 'libraryTemplateId' => null,
         'initiative' => null, 'resourcePulse' => null, '_updatedAt' => (int) floor(microtime(true) * 1000), '_movedAt' => (int) floor(microtime(true) * 1000)]);
-    unset($clone['transformation'], $clone['concealment'], $clone['concealed'], $clone['experimentalMixture'], $clone['experimentalMixtureCharges'], $clone['bloodTrackingSourceTokenId']);
+    unset($clone['transformation'], $clone['concealment'], $clone['concealed'], $clone['experimentalMixture'], $clone['experimentalMixtureCharges'], $clone['bloodTrackingSourceTokenId'], $clone['prayerCharges']);
     if (applicationReleaseCosmeticForm($clone, $clone, false)) unset($clone['appearanceState']);
     if (applicationUnitScalesWithMap($clone)) $clone['sizeCategory'] = applicationUnitSizeCategory($source);
     $clone = applicationScaleUnitForMap($clone, $map, $clone['layerId']);

@@ -265,6 +265,72 @@ try{
         &&$after['sql-provocation-existing']['introduced']===false&&$after['sql-doubt-existing']['introduced']===true
         &&applicationDomainPayload($rows,$targetKey)['conditions']===['Provocation','Doute'],
         'Le compteur précédemment introduit ne retirera pas la provocation manuelle et les autres états sont intacts');
+    // The GM and the player can both see a stored prayer. Two open windows
+    // must not spend that charge twice, even if they submit different IDs.
+    $prayerId = 'ability-2cd21fa7-4e03-4167-b6e0-ccd87c3f4f43';
+    $prayer = ['id'=>$prayerId,'name'=>'Prière SQL','effect'=>'movement','formula'=>'0','manualD100'=>true,
+        'fatigueCost'=>5,'cooldownRounds'=>0,'restRecharge'=>'short','usesPerRest'=>2,'castingStatId'=>''];
+    $sourceKey = 'token:duel-scene:duel-source';
+    $charge = ['id'=>'sql-stored-55','abilityId'=>$prayerId,'rank'=>55];
+    upsertApplicationDomain($db,$sourceKey,[...$source,'stats'=>[],'abilities'=>[$prayer],'prayerCharges'=>[$charge]],50,null);
+    upsertApplicationDomain($db,'initiative:duel-scene',['active'=>false,'round'=>1,'order'=>[]],50,null);
+    $args = ['action'=>'cast','sceneId'=>'duel-scene','sourceTokenId'=>'duel-source','targetTokenId'=>'duel-source',
+        'abilityId'=>$prayerId,'requestId'=>'sql-prayer-initial-0001'];
+    $before = domainClockRecord($db)['globalRevision'];
+    $result = duelCommand($db,$owner,$args);
+    $new = applicationDomainReadResponse(duelDb($schema),$before,'',$gm['id']);
+    $keys = array_column($new['domains'],'key');
+    sort($keys);
+    $eventId = $result['cast']['completionCueEventId'];
+    duelAssert(!$new['reset'] && $keys === ['activity',$sourceKey] && $new['revision'] === $before + 1
+        && str_contains(json_encode($new),'prayer-d100') && str_contains(json_encode($new),$eventId),
+        'SQL prayer emits just one revision, source and activity, including the reading');
+    $_SERVER['HTTP_X_XAR_CLIENT_VERSION']='4.6.0';
+    $legacy = applicationDomainReadResponse(duelDb($schema),$before,'',$gm['id']);
+    duelAssert(!str_contains(json_encode($legacy),'prayer-d100'), 'Older GM delta omits the unsupported theme');
+    unset($_SERVER['HTTP_X_XAR_CLIENT_VERSION']);
+    $retry = duelCommand(duelDb($schema),$owner,$args);
+    duelAssert($retry['deduplicated'] && $retry['prayerRank'] === $result['prayerRank']
+        && domainClockRecord($db)['globalRevision'] === $new['revision'], 'A different SQL connection reuses the draw and cannot roll again');
+    $db->beginTransaction();
+    $before = domainClockRecord($db,true)['globalRevision'];
+    foreach ([1,2] as $i) {
+        $process = proc_open([PHP_BINARY,__FILE__,'context-worker',$schema],
+            [0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,__DIR__,getenv());
+        if (!is_resource($process)) throw new RuntimeException('Unable to start a local SQL worker.');
+        $workers[] = [$process,$pipes];
+        stream_set_timeout($pipes[1],12);
+        duelAssert(trim((string)fgets($pipes[1])) === 'READY','Prayer SQL worker waiting on the shared transaction lock');
+        fwrite($pipes[0],json_encode([...$args,'prayerChargeId'=>$charge['id'],'requestId'=>'sql-prayer-release-000'.$i],JSON_THROW_ON_ERROR)."\n");
+        fflush($pipes[0]);
+    }
+    $db->commit();
+    $replies = [];
+    foreach ($workers as [$process,$pipes]) {
+        $replies[] = json_decode((string)fgets($pipes[1]),true,512,JSON_THROW_ON_ERROR);
+        $stderr = stream_get_contents($pipes[2]);
+        foreach ($pipes as $pipe) fclose($pipe);
+        duelAssert(proc_close($process) === 0 && $stderr === '', 'Prayer SQL worker terminates cleanly');
+    }
+    $workers = [];
+    $statuses = array_column($replies,'status');
+    sort($statuses);
+    $rows = applicationDomainRecords($db,['activity',$sourceKey]);
+    $remaining = applicationDomainPayload($rows,$sourceKey);
+    $readings = applicationDomainPayload($rows,'activity')['abilityCueEvents'];
+    duelAssert($statuses === [200,409] && domainClockRecord($db)['globalRevision'] === $before + 1
+        && !in_array($charge['id'],array_column($remaining['prayerCharges'],'id'),true) && (float)$remaining['fatigue']['current'] === 5.0
+        && count(array_filter($readings,static fn(array $e):bool=>!empty($e['prayerReading']))) === 2,
+        'Only one concurrent release succeeds and neither attempt adds fatigue or a second animation');
+    $dismiss = ['action'=>'cast','sceneId'=>'duel-scene','prayerDismissId'=>$eventId,'requestId'=>'sql-prayer-dismiss-001'];
+    $before = domainClockRecord($db)['globalRevision'];
+    $ended = duelCommand($db,$gm,$dismiss);
+    $retry = duelCommand(duelDb($schema),$gm,$dismiss);
+    $delta = applicationDomainReadResponse(duelDb($schema),$before,'',$gm['id']);
+    duelAssert($ended['prayerDismissed'] && $retry['deduplicated'] && $delta['revision'] === $before + 1
+        && array_column($delta['domains'],'key') === ['activity']
+        && !in_array($eventId,array_column($delta['domains'][0]['payload']['abilityCueEvents'],'id'),true),
+        'Dismissing a reading publishes activity alone, with no second write or reset on a second PC');
     echo "Local MySQL stat check integration passed.\n";
 }finally{
     if($db?->inTransaction())$db->rollBack();

@@ -131,6 +131,7 @@ function applicationAbilityRequestSignature(string $route, string $sceneId, arra
         ...(applicationRequestsSpecialSuccess($arguments)?['joker']:[]),
         ...(array_key_exists('variantId',$arguments)?[['variantId'=>$arguments['variantId']]]:[]),
         ...(array_key_exists('areaVariantId',$arguments)?[['areaVariantId'=>$arguments['areaVariantId']]]:[]),
+        ...($route === 'ability.use' && array_key_exists('prayerChargeId',$arguments)?[['prayerChargeId'=>$arguments['prayerChargeId']]]:[]),
         ...($route === 'ability.use' && $abilityId === XAR_BLOOD_ASSIMILATION_ABILITY_ID ? [[
             'bloodAssimilationType'=>$arguments['bloodAssimilationType'] ?? null,
             'bloodAssimilationStatId'=>$arguments['bloodAssimilationStatId'] ?? null,
@@ -300,12 +301,16 @@ function onlineAbilityCastingRoll(array $plan, array $source, array $identity, a
     $joker=applicationRequestsSpecialSuccess($arguments);
     if($joker&&$plan['statId']==='')throw new RuntimeException('Cette capacité ne demande aucun jet à remplacer par un Joker.',409);
     if (($plan['visualD75'] ?? false) === true) {
-        $rolled = onlineRollFormulaWithMode('1d75', 'normal');
+        $rolled = onlineRollFormulaWithMode('1d100', 'normal');
+        // A table lookup, never a stat test. No natural Joker or luck statistic, even on 55.
+        unset($rolled['rawD100'], $rolled['_naturalJokerProof']);
         $roll = onlineRollEntry($identity, $rolled, $plan['label'], (string) ($source['name'] ?? 'Personnage'));
         $roll = onlineAbilityRollVisibility($roll, $source, $identity, $sourceVisibleToPlayers, (string) $plan['sceneId'], $sourceTokenId);
         $roll['sourceTokenId'] = $sourceTokenId;
         $roll['sourceSceneId'] = $plan['sceneId'];
-        return ['visualD75'=>true,'success'=>null,'statId'=>'','statLabel'=>'','outcome'=>null,'roll'=>$roll];
+        $roll['prayerRank'] = (int) $roll['total'];
+        return ['visualD75'=>true,'prayerRank'=>(int)$roll['total'],'prayerReleased'=>false,
+            'success'=>null,'statId'=>'','statLabel'=>'','outcome'=>null,'roll'=>$roll];
     }
     if ($plan['statId'] === ''&&empty($plan['manualD100'])) return ['success' => true, 'statId' => '', 'statLabel' => '', 'outcome' => null, 'roll' => null];
     $modifierValue = normalizeOnlineD100Modifier($arguments['hitModifier'] ?? $arguments['castingModifier'] ?? $arguments['modifier'] ?? 0);
@@ -399,10 +404,12 @@ function appendApplicationAbilityCueEvent(array &$activity, mixed $cue, string $
     foreach($activity['abilityCueEvents']??[] as $event)if(($event['id']??'')===$id)return $id;
     $events = array_values(array_filter(is_array($activity['abilityCueEvents'] ?? null) ? $activity['abilityCueEvents'] : [],
         static fn (mixed $event): bool => is_array($event) && (int) ($event['expiresAt'] ?? 0) > $now));
+    $reading = applicationPrayerTheme($cue['visual']['theme'] ?? null);
     $events[] = ['id' => $id, 'sceneId' => $sceneId, 'layerId' => $layerId, 'sourceTokenId' => $sourceTokenId,
         'visibility' => $visibility === 'gm' ? 'gm' : 'public',
-        'createdAt' => $now, 'expiresAt' => $now + (applicationSpellVisualDuration($cue['spell']??null)?:((($cue['visual']['kind']??'')==='message'?$cue['visual']['durationMs']:30000))), 'completionCue' => $cue];
-    $activity['abilityCueEvents'] = array_slice($events, -40);
+        ...($reading ? ['prayerReading'=>true] : []),
+        'createdAt' => $now, 'expiresAt' => $reading ? XAR_PRAYER_READING_EXPIRY : $now + (applicationSpellVisualDuration($cue['spell']??null)?:((($cue['visual']['kind']??'')==='message'?$cue['visual']['durationMs']:30000))), 'completionCue' => $cue];
+    $activity['abilityCueEvents'] = applicationLimitAbilityCueEvents($events);
     return $id;
 }
 
@@ -523,7 +530,7 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
     if(isset($plan['itemRequirement']))$cast['consumedItemIds']=onlineConsumeAbilityItems($connection,$records,$pending,$source,$plan['itemRequirement']);
     onlineCloseFixedEscapeWindows($connection,$records,$pending,(string)($source['id']??''),(string)$plan['sceneId']);
     if(($cast['outcome']['joker']??false)===true)onlineConsumeSpecialSuccess($connection,$records,$pending,$source,$plan['sceneId']);
-    onlineRecordCharacterLuckD100(
+    if (!isset($cast['prayerRank'])) onlineRecordCharacterLuckD100(
         $connection,
         $records,
         $pending,
@@ -607,7 +614,7 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
         }
     }
     }
-    if($payCosts&&is_array($cast['roll']??null))onlineAwardNaturalJoker($connection,$records,$pending,$source,$cast['roll'],$cast['outcome']??null,(string)$plan['sceneId']);
+    if($payCosts&&!isset($cast['prayerRank'])&&is_array($cast['roll']??null))onlineAwardNaturalJoker($connection,$records,$pending,$source,$cast['roll'],$cast['outcome']??null,(string)$plan['sceneId']);
     if ($applyRecharge && !($cast['success'] ?? false)
         && ($plan['reducedFailureFatigueRefund'] ?? $plan['reducedFailureEnabled'] ?? false) === true
         && ($plan['statId'] ?? '') !== '') {
@@ -629,7 +636,7 @@ function onlineCommitAbilityCasting(PDO $connection, array &$records, array &$pe
     }
     unset($cast['pendingValidation']);
     $countsUse=($cast['success']??false)||!empty($plan['manualD100'])&&($cast['outcome']['code']??'pending')!=='pending'
-        ||($cast['visualD75']??false)===true&&isset($cast['visualChoice']);
+        ||($cast['visualD75']??false)===true&&(isset($cast['visualChoice'])||isset($cast['prayerRank']));
     if (($cast['success'] ?? false) && ($plan['attackEnhancement'] ?? null) !== null) {
         $enchantment = $plan['enchantment'] ?? [];
         $equipmentState = null;

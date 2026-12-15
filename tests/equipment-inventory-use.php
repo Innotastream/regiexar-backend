@@ -178,4 +178,32 @@ $swing = end($cloneAttacks)['attack'];
 specialCheck($resolved->status === 200 && $swing['damageFormula'] === '1d70+20' && $swing['damageType'] === 'physical'
     && $swing['echoAttackContext']['equipmentTemplateIds'] === [$chainTemplate] && $db->payload('items') === $legacyStore,
     'Configured weapon damage comes from the fallback chain and does not touch the player’s equipment.');
+$db=inventoryGearFixture();
+$gear=$db->payload('items');
+$gear['templates'][]=[...$gear['templates'][0],'id'=>'template-third','name'=>'Main droite'];
+$gear['instances'][]=[...$gear['instances'][0],'id'=>'second'];
+$gear['instances'][]=[...$gear['instances'][0],'id'=>'third','templateId'=>'template-third'];
+$pair=['id'=>'pair','name'=>'Paire','itemIds'=>['blade','second']];
+$gear['equipmentLoadouts']['character-player']=['sets'=>[$pair],'activeSetId'=>'pair','equippedItemIds'=>$pair['itemIds']];
+$db->put('items',normalizeItemStore($gear));
+$configure=static function(string $command,string $setId,array $selection=[])use($db):array{
+    $args=['requestId'=>'equip-'.randomToken(20),'characterId'=>'character-player','expectedLoadout'=>$db->payload('items')['equipmentLoadouts']['character-player'],'setId'=>$setId];
+    if($selection)$args+=['itemIds'=>$selection,'name'=>'Nouvelle paire'];
+    $response=runCommand($db,'item.equipment.'.$command,$args);
+    specialCheck($response->status===200,'The player can update their own weapon set.');
+    return $db->payload('items')['equipmentLoadouts']['character-player'];
+};
+specialCheck($configure('set','spare',['second','third'])['equippedItemIds']===$pair['itemIds'],'Adding an inactive pair preserves both hands.');
+specialCheck($configure('set.delete','spare')['equippedItemIds']===$pair['itemIds'],'Deleting an inactive pair preserves both hands.');
+$updated=$configure('set','pair',['blade','third']);
+specialCheck($updated['equippedItemIds']===['blade','third']&&$updated['activeSetId']==='pair','Editing the equipped pair updates the hands.');
+$legacy=$db->payload('items');
+$legacy['equipmentLoadouts']['character-player']['equippedItemIds']=$pair['itemIds'];
+$db->put('items',$legacy);
+$removed=$configure('set.delete','pair');
+specialCheck($removed['activeSetId']===''&&$removed['equippedItemIds']===['blade','third'],'Deleting the active pair keeps the hands from the set even on a legacy sheet.');
+$state=[];
+deleteItemTemplate($legacy,$state,['templateId'=>'template-third','expectedTemplate'=>$legacy['templates'][2],'expectedInstanceRevisions'=>['third'=>1]]);
+$survivor=$legacy['equipmentLoadouts']['character-player'];
+specialCheck($survivor['equippedItemIds']===['blade']&&$survivor['activeSetId']===''&&$survivor['sets']===[],'Deleting one template from a stale active pair keeps only the surviving weapon.');
 fwrite(STDOUT,json_encode(['ok'=>true,'checks'=>$specialChecks],JSON_UNESCAPED_UNICODE)."\n");

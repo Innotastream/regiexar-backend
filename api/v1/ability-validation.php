@@ -5,6 +5,7 @@ declare(strict_types=1);
 // commands supply a validation identifier and decision, never a saved cast.
 function onlineAssertAbilityReceiptVisibility(PDO $connection, array $result, bool $isGm): void {
     if ($isGm) return;
+    if (!empty($result['cast']['prayerPrivate'])) rejectOnlineCommand($connection, 403, 'Ce reçu privé nécessite le mode MJ.', 'ability_receipt_forbidden');
     $rolls = [...($result['rolls'] ?? []), $result['cast']['roll'] ?? null, $result['roll'] ?? null, $result['castRoll'] ?? null, $result['effectRoll'] ?? null];
     foreach ($rolls as $roll) if (is_array($roll) && ($roll['visibility'] ?? '') === 'gm') {
         rejectOnlineCommand($connection, 403, 'Ce reçu privé nécessite le mode MJ.', 'ability_receipt_forbidden');
@@ -54,7 +55,7 @@ function onlineAssertAbilityValidationAvailable(PDO $connection, array $activity
     onlineAssertAbilityOwnerValidationAvailable($connection, $activity, $ability, applicationAbilityCastingOwner($source));
     // Reserve both the attempt receipt and its terminal decision before any
     // random outcome can distinguish ordinary and remarkable attempts.
-    if (!$forAttack && (trim((string) ($ability['castingStatId'] ?? '')) !== '' || !empty($ability['manualD100']) || !empty($ability['visualD75']))) {
+    if (!$forAttack && (trim((string) ($ability['castingStatId'] ?? '')) !== '' || !empty($ability['manualD100']))) {
         onlineAssertAbilityValidationCapacity($connection, $activity);
     }
 
@@ -147,8 +148,12 @@ function onlineValidateAbilityContinuation(PDO $connection, array $records, arra
     }
     $abilities = normalizeOnlineAbilities($rules['abilities'] ?? []);
     $index = findEntryIndex($abilities, $entry['abilityId']);
+    $savedAbility = is_array($private['ability'] ?? null) ? applicationElementalPotionAbilityReference($private['ability']) : null;
+    // A previous d75 may already have been paid before the text migration.
+    // Compare its canonical text while retaining every rule and the saved roll.
+    if (!empty($savedAbility['visualD75'])) $savedAbility = applicationConfiguredAbilityText($savedAbility);
     if ($controller !== ($private['controllerAccountId'] ?? '') || $index < 0
-        || !is_array($private['ability']??null) || $abilities[$index] != applicationElementalPotionAbilityReference($private['ability'])) {
+        || $savedAbility === null || $abilities[$index] != $savedAbility) {
         rejectOnlineCommand($connection, 409, 'Le propriétaire ou la capacité a changé.', 'ability_validation_context_changed');
     }
     if (!empty($entry['targetTokenId'])) {

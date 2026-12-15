@@ -33,6 +33,9 @@ function planApplicationMetamorphosis(array $source, array $characters, array $t
 }
 
 function onlineUseAbility(PDO $connection, array &$records, array &$pending, array $table, array $identity, array $arguments, bool $isGm, ?array $continuation = null): array {
+    if ($continuation === null && array_key_exists('prayerDismissId', $arguments)) {
+        return onlineDismissPrayer($connection, $records, $pending, $arguments, $isGm);
+    }
     $accountId = (string) $identity['id']; $sceneId = (string) ($arguments['sceneId'] ?? '');
     $requestId = (string) ($arguments['requestId'] ?? '');
     $records = applicationDomainRecords($connection);
@@ -43,7 +46,15 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     // Preserve a healing receipt created by the preceding 3.2.3 candidate.
     $receipt = $continuation === null ? onlineAbilityReceipt($connection, $activity, $requestId, $accountId,
         $receiptSignature, $isGm, ['sceneId' => $sceneId, 'targetTokenId' => $arguments['targetTokenId'] ?? '']) : null;
-    if ($receipt !== null) return $receipt;
+    if ($receipt !== null) {
+        if (isset($receipt['prayerRank'])) {
+            onlineAssertPrayerClient($connection);
+            if (!in_array($receipt['cast']['completionCueEventId'] ?? '', array_column($activity['abilityCueEvents'] ?? [], 'id'), true)) {
+                unset($receipt['cast']['completionCue'], $receipt['cast']['completionCueEventId']);
+            }
+        }
+        return $receipt;
+    }
     if ($sceneId === '' || (!$isGm && $sceneId !== onlineActiveSceneId($table))) rejectOnlineCommand($connection, 409, 'La scène a changé. Rouvrez la capacité.', 'stale_scene');
     if (($table['tacticalSync']['paused'] ?? false)) rejectOnlineCommand($connection, 423, 'La table est verrouillée.', 'table_locked');
     $map = [...applicationDomainPayload($records, 'map:' . $sceneId), 'tokens'=>onlineSceneTokensForLights($connection,$records,$pending,$sceneId)];
@@ -67,6 +78,10 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     $isPersonalRecovery = ($ability['healingMode'] ?? '') === 'self-max-hp-percent';
     $assimilationStat = null;
     $initiative = applicationDomainPayload($records, 'initiative:' . $sceneId);
+    if ($continuation === null && (!empty($ability['visualD75']) || array_key_exists('prayerChargeId', $arguments))) {
+        return onlineUsePrayer($connection, $records, $pending, $identity, $arguments, $rules, $character, $ability,
+            $initiative, $map, $table, $isGm);
+    }
     if (($ability['id'] ?? null) === XAR_BLOOD_ASSIMILATION_ABILITY_ID && $isPersonalRecovery) {
         if (!unitUsesCharacterSheet($source) || ($character['id'] ?? null) !== XAR_BLOOD_ASSIMILATION_CHARACTER_ID
             || (!$isGm && ($character['ownerPlayerId'] ?? null) !== $accountId)) {
@@ -85,9 +100,6 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
         if ($assimilationStat === null) {
             rejectOnlineCommand($connection, 400, 'Choisissez le type de sang et une caractéristique correspondante.', 'blood_assimilation_stat_invalid');
         }
-    }
-    if ($continuation === null && ($ability['visualD75'] ?? false) === true && onlineIsPreviousStoreRelease()) {
-        rejectOnlineCommand($connection, 409, 'La Prière au d75 nécessite la Régie 4.4.6. Mettez aussi à jour le client MJ pour choisir le visuel.', 'visual_d75_client_update');
     }
     if(($isPersonalRecovery||isset($ability['attackEnhancement']['aura'])||($ability['attackEnhancement']['target']??'')==='self')&&($arguments['targetTokenId']??'')!==$source['id'])rejectOnlineCommand($connection,400,'Cette compétence s’applique sur son lanceur.','ability_self_only');
     $returning = ($arguments['returnForm'] ?? false) === true;
@@ -193,7 +205,7 @@ function onlineUseAbility(PDO $connection, array &$records, array &$pending, arr
     }
     $signature = applicationAbilityRequestSignature('ability.use', $sceneId, $arguments, trim((string) ($cast['statId'] ?? '')) !== '');
     $visualD75 = ($cast['visualD75'] ?? false) === true;
-    if ($continuation === null && (($cast['outcome']['requiresGmValidation'] ?? false) === true || $visualD75)) {
+    if ($continuation === null && ($cast['outcome']['requiresGmValidation'] ?? false) === true) {
         return onlineDeferAbilityCasting($connection, $records, $pending, 'ability.use', $identity, $arguments, $isGm, $ability, $rules, $plan, $cast, $signature, $target);
     }
     if ($infusion !== null && $infusion['refundOnMiss'] && !$cast['success']) {

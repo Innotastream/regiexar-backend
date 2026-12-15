@@ -21,6 +21,9 @@ function combatUndoView(array $domains):array{
      if($key==='activity'){$result[$key]=[];foreach($collections as$k)$result[$key][$k]=$value[$k]??[];continue;}
      if(!in_array($key,['items','devices','luck'],true)&&!preg_match('/^(character|token|map|initiative):/',$key))continue;
      $result[$key]=$value;
+     if (str_starts_with($key,'character:') || str_starts_with($key,'token:')) {
+         $result[$key]['prayerCharges'] = $value['prayerCharges'] ?? [];
+     }
      if($key==='devices'){
          unset($result[$key]['receipts']);
          $result[$key]['pendingStationMana'] ??= [];
@@ -28,7 +31,10 @@ function combatUndoView(array $domains):array{
      if(str_starts_with($key,'token:')){
          $result[$key]['experimentalMixtureCharges']=applicationExperimentalMixtureCharges($value);
          unset($result[$key]['experimentalMixture']);
-         if(combatUndoLinked($value))foreach($derived as$field)unset($result[$key][$field]);
+         if(combatUndoLinked($value)){
+             unset($result[$key]['prayerCharges']);
+             foreach($derived as$field)unset($result[$key][$field]);
+         }
      }
  }
  return $result;
@@ -270,6 +276,9 @@ function combatUndoRecord(array $beforeDomains,array &$afterDomains,string $comm
 // Undo patches address the original document, including its scene identity.
 function combatUndoRead(array $domains,array $p):array{$key=$p['domain'];if(!array_key_exists($key,$domains))return [false,null];$current=$domains[$key];foreach($p['path']as$part){if(!is_array($current))return [false,null];if(combatUndoSelector($part)){$index=array_search($part['id'],array_column($current,'id'),true);if($index===false)return [false,null];$current=$current[$index];}else{if(!array_key_exists($part,$current))return [false,null];$current=$current[$part];}}return [true,$current];}
 function combatUndoPut(array &$domains,array $p,mixed $value,bool $exists):void{
+ if ($exists && ($p['path'][0] ?? '') === 'prayerCharges' && isset($domains[$p['domain']])) {
+     $domains[$p['domain']]['prayerCharges'] ??= [];
+ }
  $key=$p['domain'];$path=$p['path'];if($path===[]){if($exists)$domains[$key]=$value;else unset($domains[$key]);return;}if(!array_key_exists($key,$domains))return;$current=&$domains[$key];$last=array_pop($path);foreach($path as$part){if(!is_array($current))return;if(combatUndoSelector($part)){$i=array_search($part['id'],array_column($current,'id'),true);if($i===false)return;$current=&$current[$i];}else{if(!array_key_exists($part,$current))return;$current=&$current[$part];}}
  if(combatUndoSelector($last)){$i=array_search($last['id'],array_column($current,'id'),true);if($i===false){if($exists)$current[]=$value;}elseif($exists)$current[$i]=$value;else array_splice($current,$i,1);}elseif($exists)$current[$last]=$value;else unset($current[$last]);
 }

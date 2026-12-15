@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/prayer-reserve.php';
 require_once __DIR__.'/terrain-effects.php';
 require_once __DIR__.'/spell-visuals.php';
 
@@ -36,6 +37,6 @@ function applicationApplyExplosionPresentation(array &$state,array $device,strin
     if($stroke!==null){$next=[...$effects,$stroke];if(isset($map['layers'][$layerId]))$map['layers'][$layerId]['terrainEffects']=$next;if(($map['activeLayerId']??'ground')===$layerId)$map['terrainEffects']=$next;}
     $spell=applicationSpellVisual(['version'=>1,'presetId'=>'timed-flux-explosion','placement'=>'area','sceneId'=>$sceneId,'layerId'=>$layerId,'source'=>['x'=>$device['x'],'y'=>$device['y'],'size'=>$device['size']??20],'targetPoint'=>['x'=>$device['x'],'y'=>$device['y']],'radiusCells'=>$device['definition']['radiusCells']]);
     $eventId='cue-'.$key;$cue=function_exists('normalizeApplicationAbilityCompletionCue')?normalizeApplicationAbilityCompletionCue(['version'=>1,'spell'=>$spell]):['version'=>1,'trigger'=>'completed','sound'=>null,'visual'=>['version'=>1,'kind'=>'none'],'spell'=>$spell];
-    $events=array_values(array_filter($state['abilityCueEvents']??[],static fn($e)=>$e['expiresAt']>$now));if(!in_array($eventId,array_column($events,'id'),true))$events[]=['id'=>$eventId,'sceneId'=>$sceneId,'layerId'=>$layerId,'sourceTokenId'=>$device['id'],'visibility'=>'public','createdAt'=>$now,'expiresAt'=>$now+applicationSpellVisualDuration($spell),'completionCue'=>$cue];$state['abilityCueEvents']=array_slice($events,-40);
+    $events=array_values(array_filter($state['abilityCueEvents']??[],static fn($e)=>$e['expiresAt']>$now));if(!in_array($eventId,array_column($events,'id'),true))$events[]=['id'=>$eventId,'sceneId'=>$sceneId,'layerId'=>$layerId,'sourceTokenId'=>$device['id'],'visibility'=>'public','createdAt'=>$now,'expiresAt'=>$now+applicationSpellVisualDuration($spell),'completionCue'=>$cue];$state['abilityCueEvents']=applicationLimitAbilityCueEvents($events);
     $result=['completionCueEventId'=>$eventId,'terrainEffectIds'=>$stroke!==null?[$stroke['id']]:[],'deduplicated'=>false];$state['devices']['receipts'][]=['requestId'=>$key,'actorId'=>'mechanics-authority','role'=>'gm','signature'=>'flux-presentation-v1','result'=>$result,'at'=>gmdate('c',intdiv($now,1000))];$state['devices']['receipts']=array_slice($state['devices']['receipts'],-2048);return $result;
 }
